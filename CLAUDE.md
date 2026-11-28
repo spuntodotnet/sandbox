@@ -47,6 +47,15 @@ A worker has **no KVM**: the daemon and boxes run on a throwaway GCP machine —
 only make, reach and delete machines and disks named `sbx-*` (its key: the project's secret
 `GCP_SERVICE_ACCOUNT_KEY_B64`). Go is in `~/.local/go/bin` (`scripts/init.sh`).
 
+## Who reads the site
+
+OpenObserve's RUM, service `sandbox-docs` (`docs/lib/rum.ts`): views, clicks, errors, replays (inputs masked), and
+`video: play` / `video: ended` actions on the « From zero » chapters, read by the Visitors page of
+obs.hammerbot.fr (`spuntodotnet/observability`, `RUM_APPS`). `env` is `production` on sandbox.spunto.net,
+`preview` on a worker (`*.spunto.net`), nothing elsewhere. The browser writes to `/o2/rum/v1/<org>/<stream>` on the
+site itself, relayed to OpenObserve by `docs/nginx.conf` (and `scripts/serve.mjs` on a worker), the visitor's address
+in `True-Client-IP`. In SQL: `SELECT … FROM "_rumdata" WHERE service = 'sandbox-docs' AND env = 'production'`.
+
 ## Releases
 
 A tag `v<version>` (= package.json) → `.github/workflows/release.yml`: the tarball

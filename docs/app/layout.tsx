@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { Geist, JetBrains_Mono } from 'next/font/google';
 import { Provider } from '@/components/provider';
+import { Rum } from '@/components/rum';
 import { appName, siteUrl } from '@/lib/shared';
 import './global.css';
 import './brand-fonts.css';
@@ -21,6 +22,7 @@ export default function Layout({ children }: LayoutProps<'/'>) {
     <html lang="en" className={`${sans.variable} ${mono.variable}`} suppressHydrationWarning>
       <body className="flex flex-col min-h-screen font-sans">
         <Provider>{children}</Provider>
+        <Rum />
       </body>
     </html>
   );
