@@ -1,6 +1,8 @@
 import { createGetUrl } from 'fumadocs-core/source';
 
 export const appName = 'Spunto Sandbox';
+/** Where the site is served: absolute URLs (Open Graph, canonical, sitemap) are made from it. */
+export const siteUrl = 'https://sandbox.spunto.net';
 export const docsRoute = '/docs';
 export const docsImageRoute = '/og/docs';
 
