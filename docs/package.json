@@ -9,6 +9,8 @@
     "types:check": "next typegen && tsc --noEmit"
   },
   "dependencies": {
+    "@openobserve/browser-logs": "^0.4.3",
+    "@openobserve/browser-rum": "^0.4.3",
     "@spunto/brand-kit": "^0.11.0",
     "@spunto/design-system": "^0.88.0",
     "cn": "^0.5.2",
