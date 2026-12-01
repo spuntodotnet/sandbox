@@ -8,6 +8,7 @@ import { sha256Of } from "./host"
 import { ms, q, run, sh } from "./host-commands"
 import { vmmPath } from "./memory"
 import { Launch } from "./vmm"
+import { stepOf } from "./trace"
 
 // ── The jail: a chroot and a uid per VMM ───────────────────────────────────
 
@@ -55,7 +56,7 @@ export function blockDeviceOf(stat: string): { major: number; minor: number } | 
  *    stay root's;
  *  - a file (the unpacker's read-only root, the kernel) is bound in, readable by all, never the VMM's.
  */
-export async function makeJail(l: Launch, uid: number) {
+export const makeJail = stepOf("jail.make", (l: Launch, uid: number) => ({ "sandbox.handle": l.handle, "jail.uid": uid }))(async function makeJail(l: Launch, uid: number) {
   await unjail(l.handle)
   const root = jailOf(l.handle)
   mkdirSync(join(root, dirname(DRIVE_ROOT)), { recursive: true, mode: 0o755 })
@@ -81,7 +82,7 @@ export async function makeJail(l: Launch, uid: number) {
     writeFileSync(b.at, "")
     await run("mount", ["--bind", ...(b.readOnly ? ["-o", "ro"] : []), b.from, b.at])
   }
-}
+})
 
 /**
  * A jail gone: what is mounted in it unmounted (the deepest first, lazily — a mapping keeps its

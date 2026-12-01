@@ -11,12 +11,17 @@ import { cpuLimits, ensureJailer, jailIdOf, jailSockOf, kernelPathOf, makeJail, 
 import { ensureNet, netOf } from "./network"
 import { Snapshot, Vm, reg, save } from "./registry"
 import { dev, ds } from "./zfs"
+import { step, stepOf } from "./trace"
 
 // ── Firecracker API (HTTP over the box's unix socket) ───────────────────────
 
 export const unitOf = (handle: string) => `spunto-fc-${handle}`
 
 export function fc(handle: string, method: string, path: string, body?: unknown, timeoutMs = 60_000): Promise<any> {
+  return step(`firecracker ${method} ${path}`, { "http.request.method": method, "url.path": path, "sandbox.handle": handle }, () => fcCall(handle, method, path, body, timeoutMs))
+}
+
+function fcCall(handle: string, method: string, path: string, body: unknown, timeoutMs: number): Promise<any> {
   return new Promise((resolve, reject) => {
     const payload = body === undefined ? undefined : JSON.stringify(body)
     const req = http.request(
@@ -104,7 +109,7 @@ export type Launch = {
  * uid and every capability, and execs Firecracker — the unit's main process from then on, so systemd
  * still sees how it ends (`EXITED`). No cgroup of the jailer's own: the unit is the VMM's cgroup.
  */
-export async function spawn(l: Launch) {
+export const spawn = stepOf("vmm.spawn", (l: Launch) => ({ "sandbox.handle": l.handle, "vmm.jailed": JAILED }))(async function spawn(l: Launch) {
   const uid = uidOf(l.net)
   if (JAILED) await ensureJailer()
   await ensureNet(l, JAILED ? uid : undefined)
@@ -142,7 +147,7 @@ export async function spawn(l: Launch) {
   ])
   for (let i = 0; i < 200 && !existsSync(sock); i++) await new Promise((r) => setTimeout(r, 10))
   if (!existsSync(sock)) throw new SandboxError(`firecracker did not start — journalctl -u ${unitOf(l.handle)}`)
-}
+})
 
 export async function spawnVmm(vm: Vm) {
   const size = sizeOf(vm.size)
@@ -236,7 +241,7 @@ export async function addBalloon(handle: string) {
   }
 }
 
-export async function coldBoot(vm: Vm) {
+export const coldBoot = stepOf("vmm.boot", (vm: Vm) => ({ "sandbox.handle": vm.handle, "sandbox.size": vm.size }))(async function coldBoot(vm: Vm) {
   const size = sizeOf(vm.size)
   await spawnVmm(vm)
   const h = vm.handle
@@ -255,9 +260,9 @@ export async function coldBoot(vm: Vm) {
   vm.sinceBoot = true
   vm.base = undefined
   vm.kernel = kernelId
-}
+})
 
-export async function loadSnapshot(vm: Vm, snap: Snapshot, opts: { reidentify?: boolean } = {}) {
+export const loadSnapshot = stepOf("vmm.load", (vm: Vm, snap: Snapshot, opts: { reidentify?: boolean } = {}) => ({ "sandbox.handle": vm.handle, "vmm.snapshot.own": snap.own, "vmm.reidentify": opts.reidentify === true }))(async function loadSnapshot(vm: Vm, snap: Snapshot, opts: { reidentify?: boolean } = {}) {
   await spawnVmm(vm)
   const h = vm.handle
   // Its own RAM is its VMM's to read; a model's is shared, read-only (`withVmmPaths`).
@@ -289,7 +294,7 @@ export async function loadSnapshot(vm: Vm, snap: Snapshot, opts: { reidentify?: 
   vm.base = snap.own ? undefined : snap.mem
   vm.kernel = snap.kernel
   knock(vm)
-}
+})
 
 /**
  * A running box's disks changed size (grown under it): Firecracker re-reads their size and tells
@@ -314,13 +319,13 @@ export function knock(vm: Vm) {
   })()
 }
 
-export async function stopVmm(handle: string) {
+export const stopVmm = stepOf("vmm.stop", (handle: string) => ({ "sandbox.handle": handle }))(async function stopVmm(handle: string) {
   await run("systemctl", ["stop", unitOf(handle)], { timeoutMs: 30_000 }).catch(() => {})
   for (const sock of [plainSockOf(handle), jailSockOf(handle)]) rmSync(sock, { force: true })
   await unjail(handle).catch((err) => console.warn(`[firecracker] ${handle}: its jail stays (${err instanceof Error ? err.message : err})`))
   // Stopped on purpose: nothing to report about how it ended.
   rmSync(exitFileOf(handle), { force: true })
-}
+})
 
 /**
  * Why a box's VMM is gone when nobody stopped it, from its unit's `ExecStopPost` (`EXITED`) — or

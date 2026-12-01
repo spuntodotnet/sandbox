@@ -5,7 +5,10 @@
 import { EventEmitter } from "node:events"
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { SpanKind, SpanStatusCode, context, trace } from "@opentelemetry/api"
+import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks"
+import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor, type ReadableSpan } from "@opentelemetry/sdk-trace-base"
 
 const host = vi.hoisted(() => {
   const { mkdtempSync } = require("node:fs") as typeof import("node:fs")
@@ -2053,5 +2056,164 @@ describe("Firecracker backend — the network, the disks and the host's measures
     expect(unitCgroups("Id=spunto-fc-a.service\nControlGroup=/vms.slice/spunto-fc-a.service\n\nId=spunto-fc-b.service\nControlGroup=\n")).toEqual(new Map([["spunto-fc-a", "/vms.slice/spunto-fc-a.service"]]))
     expect(objsetStats("name type data\ndataset_name 7 p/x\nwrites 4 3\nnwritten 4 12\nreads 4 1\nnread 4 4\n")).toEqual({ dataset: "p/x", reads: 1, nread: 4, writes: 3, nwritten: 12 })
     expect(objsetStats("name type data\n")).toBeUndefined()
+  })
+})
+
+describe("Firecracker backend — traces (OpenTelemetry)", () => {
+  const image = "img:otel"
+  const env = { SPUNTO_SANDBOX_TOKEN: "sbx_x" }
+  const fresh = () => {
+    const id = _test.imageIdOf(image)
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: {}, templates: {}, images: { [id]: { id, image, state: "ready", createdAt: "t" } }, builds: {} }))
+    _test.restart()
+  }
+
+  it("without an SDK: no trace id in the answers, the boxes made, paused and forked as before", async () => {
+    fresh()
+    const made = await fc.create({ sandboxId: "ot0", name: "ot0", image, bootstrap: "true", env })
+    expect(made).toEqual({ handle: "sbx-ot0" })
+    await until(() => registry().vms["sbx-ot0"].state === "running")
+    expect(registry().vms["sbx-ot0"].state).toBe("running")
+    const fork = await fc.fork({ handle: "sbx-ot0" })
+    expect(fork).not.toHaveProperty("asyncTraceId")
+    await until(() => registry().templates[fork.ref]?.state === "ready")
+    expect(await fc.pause({ handle: "sbx-ot0" })).toEqual({})
+    await until(() => registry().vms["sbx-ot0"].state === "stopped")
+    expect(registry().vms["sbx-ot0"].snapshot.loadable).toBe(true)
+  })
+
+  describe("with an SDK loaded by the host", () => {
+    const exporter = new InMemorySpanExporter()
+    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] })
+    beforeAll(() => {
+      context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())
+      trace.setGlobalTracerProvider(provider)
+    })
+    afterAll(() => {
+      trace.disable()
+      context.disable()
+    })
+    beforeEach(() => exporter.reset())
+
+    const spans = () => exporter.getFinishedSpans()
+    const one = (name: string) => {
+      const found = spans().filter((s) => s.name === name)
+      expect(found, name).toHaveLength(1)
+      return found[0]!
+    }
+    const idOf = (s: ReadableSpan) => s.spanContext().spanId
+    const traceOf = (s: ReadableSpan) => s.spanContext().traceId
+    /** Every span under `s`, by name. */
+    const under = (s: ReadableSpan): string[] => spans().filter((c) => c.parentSpanContext?.spanId === idOf(s)).flatMap((c) => [c.name, ...under(c)])
+    /** The host's own span around a call, as the daemon's `node.<op>` would be. */
+    const asCaller = <T>(name: string, fn: () => Promise<T>) =>
+      trace.getTracer("host").startActiveSpan(name, async (span) => {
+        try {
+          return await fn()
+        } finally {
+          span.end()
+        }
+      })
+
+    it("create: its synchronous part under the caller's span; the boot, a root of its own linked to it, whose trace id is in the answer", async () => {
+      fresh()
+      const made = await asCaller("node.create", () => fc.create({ sandboxId: "ot1", name: "ot1", image, bootstrap: "true", env }))
+      await until(() => spans().some((s) => s.name === "sandbox.boot"))
+      expect(registry().vms["sbx-ot1"].state).toBe("running")
+
+      const node = one("node.create")
+      const create = one("engine.create")
+      expect(create.parentSpanContext?.spanId).toBe(idOf(node))
+      expect(traceOf(create)).toBe(traceOf(node))
+      expect(create.attributes).toMatchObject({ "sandbox.id": "ot1", "sandbox.handle": "sbx-ot1", "sandbox.image": image })
+      // What it waits for before answering: the host, the pool, the memory, the registry.
+      expect(under(create)).toEqual(expect.arrayContaining(["engine.ensure_host", "engine.pool_room", "zfs get", "engine.memory_room", "registry.save"]))
+      expect(under(create)).not.toContain("vmm.boot")
+
+      const boot = one("sandbox.boot")
+      expect(boot.parentSpanContext).toBeUndefined()
+      expect(boot.kind).toBe(SpanKind.CONSUMER)
+      expect(traceOf(boot)).not.toBe(traceOf(node))
+      expect(made).toEqual({ handle: "sbx-ot1", asyncTraceId: traceOf(boot) })
+      expect(create.attributes).toMatchObject({ "async.trace_id": traceOf(boot), "async.span_id": idOf(boot) })
+      expect(boot.links).toEqual([{ context: create.spanContext(), attributes: { "spunto.link": "triggered_by" } }])
+      expect(boot.attributes).toMatchObject({ "sandbox.id": "ot1", "sandbox.size": "small", "sandbox.source": "image", "async.outcome": "running" })
+      // Every step of the boot in its own trace, none in the caller's.
+      expect(under(boot)).toEqual(expect.arrayContaining(["engine.source", "image.ensure", "image.resolve", "zfs clone", "vmm.boot", "vmm.spawn", "network.ensure", "jail.make", "systemd-run", "firecracker PUT /boot-source", "firecracker PUT /actions", "registry.save"]))
+      expect(spans().filter((s) => s.name === "vmm.boot").every((s) => traceOf(s) === traceOf(boot))).toBe(true)
+      expect(boot.events.map((e) => e.name)).toEqual(expect.arrayContaining(["creating disks", "booting"]))
+      // A probe that answers no (an interface not there yet) is not an error of the trace.
+      const probes = spans().filter((s) => s.attributes["error.type"])
+      expect(probes.length).toBeGreaterThan(0)
+      expect(probes.every((s) => s.status.code === SpanStatusCode.UNSET)).toBe(true)
+      // `zfs` spans say what they ran; a script's text is never on a span.
+      expect(spans().find((s) => s.name === "zfs clone")!.attributes["process.command_args"]).toEqual(["zfs", "clone", `default/spunto/images/${_test.imageIdOf(image)}@ready`, "default/spunto/vms/sbx-ot1-root"])
+    })
+
+    it("pause, then start: the RAM written in a trace of its own, the load in the caller's", async () => {
+      const handle = "sbx-ot1"
+      const paused = await asCaller("node.pause", () => fc.pause({ handle }))
+      await until(() => spans().some((s) => s.name === "sandbox.pause"))
+      const pause = one("engine.pause")
+      const root = one("sandbox.pause")
+      expect(paused).toEqual({ asyncTraceId: traceOf(root) })
+      expect(root.parentSpanContext).toBeUndefined()
+      expect(root.links[0]).toMatchObject({ context: pause.spanContext(), attributes: { "spunto.link": "triggered_by" } })
+      expect(root.attributes["async.outcome"]).toBe("paused")
+      expect(under(root)).toEqual(expect.arrayContaining(["vmm.save_ram", "memory.prepare_base", "firecracker PATCH /vm", "firecracker PUT /snapshot/create", "memory.merge", "vmm.stop"]))
+      expect(under(pause)).not.toContain("vmm.save_ram")
+
+      exporter.reset()
+      expect(await asCaller("node.start", () => fc.start({ handle }))).toBeUndefined()
+      const start = one("engine.start")
+      expect(start.parentSpanContext?.spanId).toBe(idOf(one("node.start")))
+      expect(start.attributes["sandbox.start.how"]).toBe("RAM loaded")
+      expect(under(start)).toEqual(expect.arrayContaining(["engine.memory_room", "vmm.load", "firecracker PUT /snapshot/load"]))
+      // Done before the answer: no trace of its own.
+      expect(spans().filter((s) => s.name.startsWith("sandbox."))).toEqual([])
+    })
+
+    it("fork: the source's pause in the caller's trace, the copy's memory in `sandbox.fork`", async () => {
+      const handle = "sbx-ot1"
+      const forked = await asCaller("node.fork", () => fc.fork({ handle }))
+      await until(() => spans().some((s) => s.name === "sandbox.fork"))
+      const fork = one("engine.fork")
+      const root = one("sandbox.fork")
+      expect(forked.asyncTraceId).toBe(traceOf(root))
+      expect(under(fork)).toEqual(expect.arrayContaining(["vmm.freeze", "firecracker PUT /snapshot/create", "zfs snapshot"]))
+      expect(root.links[0]?.context.spanId).toBe(idOf(fork))
+      expect(root.attributes).toMatchObject({ "sandbox.template.ref": forked.ref, "sandbox.template.kind": "fork", "async.outcome": "ready" })
+      expect(under(root)).toEqual(expect.arrayContaining(["memory.merge", "zfs clone", "zpool sync"]))
+      expect(registry().templates[forked.ref].asyncTraceId).toBeUndefined()
+    })
+
+    it("stop: the clean shutdown in `sandbox.stop`, ended `stopped`", async () => {
+      const stopped = await asCaller("node.stop", () => fc.stop({ handle: "sbx-ot1" }))
+      await until(() => spans().some((s) => s.name === "sandbox.stop"))
+      const root = one("sandbox.stop")
+      expect(stopped).toEqual({ asyncTraceId: traceOf(root) })
+      expect(root.links[0]?.context.spanId).toBe(idOf(one("engine.stop")))
+      expect(root.attributes["async.outcome"]).toBe("stopped")
+      expect(under(root)).toEqual(expect.arrayContaining(["vmm.clean_shutdown", "firecracker PUT /actions", "vmm.wait_exit"]))
+      // Waiting for the guest to power off is one span, not one per look at its unit.
+      expect(under(one("vmm.wait_exit"))).toEqual([])
+      // Stopped already: nothing goes on after the answer, no trace id.
+      expect(await fc.stop({ handle: "sbx-ot1" })).toEqual({})
+    })
+
+    it("errors: the code on the operation's span; `describe` and `list`, polled, make no span", async () => {
+      await expect(asCaller("node.start", () => fc.start({ handle: "sbx-nope" }))).rejects.toThrow(/no such sandbox/)
+      const start = one("engine.start")
+      expect(start.status).toMatchObject({ code: SpanStatusCode.ERROR, message: "no such sandbox sbx-nope" })
+      expect(start.attributes["error.type"]).toBe("not_found")
+
+      exporter.reset()
+      await asCaller("node.describe", async () => {
+        await fc.describe({ handle: "sbx-ot1" })
+        await fc.list()
+        await fc.templateStatus({ ref: "nope" })
+      })
+      expect(spans().map((s) => s.name)).toEqual(["node.describe"])
+    })
   })
 })

@@ -12,7 +12,8 @@ journalctl -u spunto-fc-sbx-<id>        # the same, from systemd
 ```
 
 The engine's lines say what took how long: `sbx-az95j38feo: Boot snapshot in 728 ms (RAM written in 96 ms)`,
-`fork frk-… paused 63 ms (Diff, RAM written in 24 ms), memory ready in 268 ms`.
+`fork frk-… paused 63 ms (Diff, RAM written in 24 ms), memory ready in 268 ms`. A process that runs
+the engine with an OpenTelemetry SDK gets each of those steps as a span: [Traces](/docs/tracing).
 
 ## Upgrades
 

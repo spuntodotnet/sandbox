@@ -71,7 +71,7 @@ Not macOS, not ARM — not yet.
 
 | | |
 |---|---|
-| `src/engine/` | the engine: ZFS, the jailer, networks, the guest's init, snapshots, forks, builds |
+| `src/engine/` | the engine: ZFS, the jailer, networks, the guest's init, snapshots, forks, builds — traced against `@opentelemetry/api` ([traces](https://sandbox.spunto.net/docs/tracing)) |
 | `src/daemon/` | `spunto-sandboxd`: the engine behind a REST API on a unix socket ([openapi.yaml](openapi.yaml)) |
 | `src/client/` | `@spunto/sandbox`, the TypeScript SDK |
 | `src/cli/` | `sbx` |

@@ -4,6 +4,7 @@ import { SandboxError } from "./types"
 import { GUEST_IP, GW_IP, GW_MAC, IFB_DOWN, IFB_UP, NET_FIRST, NET_LIMITS, SYSFS_NET, positiveEnv } from "./config"
 import { ok, run, sh } from "./host-commands"
 import { reg } from "./registry"
+import { stepOf } from "./trace"
 
 // ── Network ─────────────────────────────────────────────────────────────────
 
@@ -114,10 +115,10 @@ export function tapOwnerOf(ipLink: string) {
  * another uid (root's, before the jailer; a network number another box had) is made again for this
  * one: the rules on `tap0` are by name, they stay.
  */
-export async function ensureNet(vm: { net: number; sandboxId?: string }, owner?: number) {
+export const ensureNet = stepOf("network.ensure", (vm: { net: number }) => ({ "network.index": vm.net }))(async function ensureNet(vm: { net: number; sandboxId?: string }, owner?: number) {
   await makeNet(vm, owner)
   await guardNet(vm.net, vm.sandboxId)
-}
+})
 
 export async function makeNet(vm: { net: number }, owner?: number) {
   const n = netOf(vm.net)
@@ -151,11 +152,11 @@ export async function makeNet(vm: { net: number }, owner?: number) {
   `)
 }
 
-export async function removeNet(vm: { net: number }) {
+export const removeNet = stepOf("network.remove", (vm: { net: number }) => ({ "network.index": vm.net }))(async function removeNet(vm: { net: number }) {
   const n = netOf(vm.net)
   await sh(`ip netns del ${n.netns} 2>/dev/null || true; ip link del ${n.hostIf} 2>/dev/null || true`)
   await unshape(vm.net)
-}
+})
 
 // ── Network: a fair share of the uplink, and no SMTP (RFC 0039 § 22) ─────────
 //

@@ -10,6 +10,7 @@ import { removeVm } from "./lifecycle"
 import { ensureMemRoot, ensureScratch, sweepMem } from "./memory"
 import { ensureHostNetwork, guardNet, netOf } from "./network"
 import { reg, save, serial } from "./registry"
+import { detached, step } from "./trace"
 import { finishStop, migrateLegacyMemory, sweepForks } from "./snapshots"
 import { EXITED, LAUNCH, settleDeadVms, settleIfDead, unitActive, unitOf } from "./vmm"
 import { exists } from "./zfs"
@@ -138,6 +139,13 @@ export async function ensureZvolRule() {
 export let hostReady: Promise<void> | null = null
 /** Directories, the launch script, the kernel, the datasets and the network rules — idempotent, at first use. */
 export function ensureHost(): Promise<void> {
+  // A span on every call, the setup's steps only under the first: the others wait for it, or not at all.
+  return step("engine.ensure_host", undefined, (span) => {
+    if (!hostReady) span?.setAttribute("host.setup", true)
+    return setUpHost()
+  })
+}
+function setUpHost(): Promise<void> {
   hostReady ??= (async () => {
     for (const d of [STATE, RUN, `${STATE}/vms`, `${STATE}/templates`, `${STATE}/builds`, `${STATE}/drive`]) mkdirSync(d, { recursive: true, mode: 0o700 })
     for (const f of [DRIVE_ROOT, DRIVE_WS]) if (!existsSync(f)) writeFileSync(f, "")
@@ -160,31 +168,38 @@ export function ensureHost(): Promise<void> {
     await ensureHostNetwork()
     await ensureJailer().catch((err) => console.error(`[firecracker] ${err instanceof Error ? err.message : err}`))
     await settleRunningVmms()
-    // What the previous daemon left halfway: its background work died with it.
-    for (const vm of Object.values(reg().vms)) {
-      if (vm.state === "destroying") void removeVm(vm, vm.keepVolumes === true).catch((err) => console.error(`[firecracker] destroy ${vm.handle}:`, err))
-      // The RAM may be half written: finishStop writes it again if the VMM is still there (paused).
-      else if (vm.state === "stopping") void serial(vm.handle, () => finishStop(vm))
-      else if (vm.state === "creating") {
-        vm.state = "error"
-        vm.error = `interrupted at "${vm.step ?? "creating"}" by a restart of the node daemon — rebuild or destroy it`
-        save()
-      }
-      // "running" with no VMM: the machine rebooted under it (Canada, 2026-10-11 15:51), or the VMM
-      // died while no daemon was there to see it. Stopped — its next start boots the disk (its RAM
-      // was consumed when loaded). One the OOM killer took too: `describe` says so, from `died`.
-      else if (vm.state === "running") await settleIfDead(vm, "its microVM was not running when the node daemon started (the machine restarted?)")
-    }
-    // A box that dies while nobody asks about it is settled within 10 min, not at the next describe.
-    setInterval(() => void settleDeadVms().then(sweepForks).then(sweepMem).catch(() => {}), 10 * 60_000).unref()
-    if (process.env.SPUNTO_FC_MEM_MIGRATE !== "0") void migrateLegacyMemory()
-    // A builder outlives the daemon (its own unit): its end is read from its console.
-    for (const b of Object.values(reg().builds)) if (b.state === "running") startBuild(b, null)
+    // What the previous daemon left halfway: its background work died with it. Taken up out of the
+    // trace of the operation that set the host up — as are the timers below, which would otherwise
+    // keep its context for good.
+    await detached(() => resume())
   })().catch((err) => {
     hostReady = null
     throw err
   })
   return hostReady
+}
+
+/** What a previous daemon left running or halfway, taken up. */
+async function resume() {
+  for (const vm of Object.values(reg().vms)) {
+    if (vm.state === "destroying") void removeVm(vm, vm.keepVolumes === true).catch((err) => console.error(`[firecracker] destroy ${vm.handle}:`, err))
+    // The RAM may be half written: finishStop writes it again if the VMM is still there (paused).
+    else if (vm.state === "stopping") void serial(vm.handle, () => finishStop(vm))
+    else if (vm.state === "creating") {
+      vm.state = "error"
+      vm.error = `interrupted at "${vm.step ?? "creating"}" by a restart of the node daemon — rebuild or destroy it`
+      save()
+    }
+    // "running" with no VMM: the machine rebooted under it (Canada, 2026-10-11 15:51), or the VMM
+    // died while no daemon was there to see it. Stopped — its next start boots the disk (its RAM
+    // was consumed when loaded). One the OOM killer took too: `describe` says so, from `died`.
+    else if (vm.state === "running") await settleIfDead(vm, "its microVM was not running when the node daemon started (the machine restarted?)")
+  }
+  // A box that dies while nobody asks about it is settled within 10 min, not at the next describe.
+  setInterval(() => void settleDeadVms().then(sweepForks).then(sweepMem).catch(() => {}), 10 * 60_000).unref()
+  if (process.env.SPUNTO_FC_MEM_MIGRATE !== "0") void migrateLegacyMemory()
+  // A builder outlives the daemon (its own unit): its end is read from its console.
+  for (const b of Object.values(reg().builds)) if (b.state === "running") startBuild(b, null)
 }
 
 /** As after a restart of the daemon: the host is set up again at the next operation (a test's restart). */

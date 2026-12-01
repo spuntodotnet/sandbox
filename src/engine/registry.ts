@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { SandboxError } from "./types"
 import { STATE } from "./config"
+import { stepSync } from "./trace"
 import type { RamKind } from "./types"
 
 // ── Registry ────────────────────────────────────────────────────────────────
@@ -153,10 +154,12 @@ export function reg(): Registry {
 }
 
 export function save() {
-  mkdirSync(STATE, { recursive: true, mode: 0o700 })
-  const tmp = `${registryFile()}.tmp`
-  writeFileSync(tmp, JSON.stringify(reg(), null, 2), { mode: 0o600 })
-  renameSync(tmp, registryFile())
+  stepSync("registry.save", undefined, () => {
+    mkdirSync(STATE, { recursive: true, mode: 0o700 })
+    const tmp = `${registryFile()}.tmp`
+    writeFileSync(tmp, JSON.stringify(reg(), null, 2), { mode: 0o600 })
+    renameSync(tmp, registryFile())
+  })
 }
 
 export function vmOf(handle: string): Vm {

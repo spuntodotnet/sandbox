@@ -1,7 +1,7 @@
 import { kernelId } from "./host"
 import { existsSync, renameSync, rmSync, statSync, truncateSync } from "node:fs"
 import { join } from "node:path"
-import type { RamKind } from "./types"
+import type { AsyncTrace, RamKind } from "./types"
 import { SandboxError } from "./types"
 
 import { BIN, STATE, sizeOf } from "./config"
@@ -14,6 +14,7 @@ import { allocatedOf, commitMem, destroyMem, inMem, memClone, memDir, memEnsure,
 import { Snapshot, Template, Vm, reg, save, serial, vmOf } from "./registry"
 import { fc, loadSnapshot, stopVmm, unitActive } from "./vmm"
 import { destroyDataset, dev, ds, scratchOf } from "./zfs"
+import { asyncTrace, background, stepOf, type Background } from "./trace"
 
 /**
  * Freeze a running box for a copy of it, the shortest pause possible:
@@ -31,7 +32,7 @@ import { destroyDataset, dev, ds, scratchOf } from "./zfs"
  * The source's memory file may back its RAM (a warm start: `MAP_PRIVATE`): the Diff only touches
  * pages the guest wrote, which it holds privately already — it never sees the merge.
  */
-export async function freeze(vm: Vm, ref: string) {
+export const freeze = stepOf("vmm.freeze", (vm: Vm, ref: string) => ({ "sandbox.handle": vm.handle, "sandbox.template.ref": ref }))(async function freeze(vm: Vm, ref: string) {
   const kind = await prepareBase(vm)
   // Refused before the pause, the box untouched: its RAM would go into the pool its disks are in.
   const full = await noRoomFor(await ramBytesOf(vm))
@@ -79,14 +80,14 @@ export async function freeze(vm: Vm, ref: string) {
     await commitMem()
   }
   return { pauseMs, ramMs, kind, finish, disks: { root: `${ds.root(vm.handle)}@${ref}`, ws: `${ds.ws(vm.sandboxId)}@${ref}` } }
-}
+})
 
 /**
  * A copy of a running box, as a template `create({ from })` takes: answered once the source runs
  * again (the pause); the memory of the copy is made after, and `create` waits for it.
  * `kind: "fork"` is for one copy; `user` and `prebuild` stay, their disks cloned for themselves.
  */
-export async function freezeTemplate(handle: string, kind: NonNullable<Template["kind"]>): Promise<Template> {
+export async function freezeTemplate(handle: string, kind: NonNullable<Template["kind"]>): Promise<Template & AsyncTrace> {
   await ensureHost()
   const vm = vmOf(handle)
   if (vm.state !== "running" || !(await unitActive(handle))) throw new SandboxError(`only a running sandbox can be copied (this one is ${vm.state})`, "invalid")
@@ -99,40 +100,60 @@ export async function freezeTemplate(handle: string, kind: NonNullable<Template[
   save()
   let paused!: () => void
   const resumed = new Promise<void>((r) => (paused = r))
+  // The copy's memory, made after the answer: a trace of its own (`sandbox.fork`, `sandbox.snapshot`),
+  // begun as the source runs again — the pause itself is the call's.
+  let memory: Background | undefined
+  const failed = async (err: unknown) => {
+    tpl.state = "error"
+    tpl.error = err instanceof Error ? err.message : String(err)
+    console.error(`[firecracker] ${kind} ${ref} failed:`, err)
+    paused()
+    // What it had made: the snapshots of the source's disks and memory (a clone holds them: then
+    // they stay), the copy's memory, this instant's device state.
+    for (const snap of [`${ds.root(handle)}@${ref}`, `${ds.ws(vm.sandboxId)}@${ref}`]) await run("zfs", ["destroy", snap]).catch(() => {})
+    await destroyMem(ref).catch(() => {})
+    await run("zfs", ["destroy", `${ds.mem(handle)}@${ref}`]).catch(() => {})
+    rmSync(join(memDir(handle), `vmstate.${ref}`), { force: true })
+  }
   void serial(handle, async () => {
     const t0 = performance.now()
+    let frozen: Awaited<ReturnType<typeof freeze>>
     try {
       if (vm.state !== "running") throw new SandboxError(`the sandbox stopped before it could be copied (${vm.state})`, "invalid")
-      const frozen = await freeze(vm, ref)
+      frozen = await freeze(vm, ref)
       Object.assign(tpl, { pauseMs: frozen.pauseMs, ramKind: frozen.kind, disks: kind === "fork" ? frozen.disks : undefined })
       save()
-      paused()
-      await frozen.finish()
-      // Deleted while its memory was being made (`deleteTemplate` does not wait for the source's
-      // lock): what was made goes, below, instead of staying with nothing to name it.
-      if (reg().templates[ref] !== tpl) throw new SandboxError("deleted while it was being made")
-      if (kind !== "fork") {
-        for (const [part, snap] of [["root", frozen.disks.root], ["ws", frozen.disks.ws]] as const) {
-          await run("zfs", ["clone", snap, ds.tpl(ref, part)])
-          await run("zfs", ["snapshot", `${ds.tpl(ref, part)}@ready`])
-        }
-        // What the boxes from it clone their own base from (`prepareBase`).
-        await run("zfs", ["snapshot", `${ds.mem(ref)}@ready`])
-      }
-      tpl.state = "ready"
-      console.log(`[firecracker] ${kind} ${ref} of ${handle}: paused ${frozen.pauseMs} ms (${frozen.kind}, RAM written in ${frozen.ramMs} ms), memory ready in ${ms(t0)} ms`)
     } catch (err) {
-      tpl.state = "error"
-      tpl.error = err instanceof Error ? err.message : String(err)
-      console.error(`[firecracker] ${kind} ${ref} failed:`, err)
-      paused()
-      // What it had made: the snapshots of the source's disks and memory (a clone holds them: then
-      // they stay), the copy's memory, this instant's device state.
-      for (const snap of [`${ds.root(handle)}@${ref}`, `${ds.ws(vm.sandboxId)}@${ref}`]) await run("zfs", ["destroy", snap]).catch(() => {})
-      await destroyMem(ref).catch(() => {})
-      await run("zfs", ["destroy", `${ds.mem(handle)}@${ref}`]).catch(() => {})
-      rmSync(join(memDir(handle), `vmstate.${ref}`), { force: true })
+      await failed(err)
+      return save()
     }
+    memory = background(kind === "fork" || kind === "user" ? "sandbox.fork" : "sandbox.snapshot", { "sandbox.id": vm.sandboxId, "sandbox.handle": handle, "sandbox.template.ref": ref, "sandbox.template.kind": kind, "vmm.ram_kind": frozen.kind, "vmm.pause_ms": frozen.pauseMs })
+    paused()
+    await memory
+      .run(
+        async () => {
+          try {
+            await frozen.finish()
+            // Deleted while its memory was being made (`deleteTemplate` does not wait for the source's
+            // lock): what was made goes, below, instead of staying with nothing to name it.
+            if (reg().templates[ref] !== tpl) throw new SandboxError("deleted while it was being made")
+            if (kind !== "fork") {
+              for (const [part, snap] of [["root", frozen.disks.root], ["ws", frozen.disks.ws]] as const) {
+                await run("zfs", ["clone", snap, ds.tpl(ref, part)])
+                await run("zfs", ["snapshot", `${ds.tpl(ref, part)}@ready`])
+              }
+              // What the boxes from it clone their own base from (`prepareBase`).
+              await run("zfs", ["snapshot", `${ds.mem(ref)}@ready`])
+            }
+            tpl.state = "ready"
+            console.log(`[firecracker] ${kind} ${ref} of ${handle}: paused ${frozen.pauseMs} ms (${frozen.kind}, RAM written in ${frozen.ramMs} ms), memory ready in ${ms(t0)} ms`)
+          } catch (err) {
+            await failed(err)
+          }
+        },
+        () => (tpl.state === "ready" ? { outcome: "ready" } : { outcome: "error", detail: tpl.error }),
+      )
+      .catch(() => {})
     save()
   })
   // Once the source runs again — or within the platform's budget, whatever a Full takes (a box
@@ -140,7 +161,8 @@ export async function freezeTemplate(handle: string, kind: NonNullable<Template[
   await Promise.race([resumed, new Promise((r) => setTimeout(r, 7_000))])
   // Failed before answering (the box stopped meanwhile, a snapshot refused): an error, not a ref.
   if (tpl.state === "error") throw new SandboxError(`the sandbox could not be frozen: ${tpl.error}`)
-  return tpl
+  // A copy: the template itself stays as the registry holds it.
+  return { ...tpl, ...asyncTrace(memory?.traceId) }
 }
 
 /**
@@ -216,7 +238,7 @@ export async function readyTemplateOf(ref: string): Promise<Template | undefined
  * box whose RAM is saved, loses what the guest's page cache had not written yet — seen on the first
  * rebuild: a file written 2 s before was gone. A box whose RAM is saved is loaded first.
  */
-export async function cleanShutdown(vm: Vm, waitMs = 15_000) {
+export const cleanShutdown = stepOf("vmm.clean_shutdown", (vm: Vm) => ({ "sandbox.handle": vm.handle }))(async function cleanShutdown(vm: Vm, waitMs = 15_000) {
   const t0 = performance.now()
   if (!(await unitActive(vm.handle))) {
     // Not running, and no RAM that matches the disk: there is no page cache left to write.
@@ -241,7 +263,7 @@ export async function cleanShutdown(vm: Vm, waitMs = 15_000) {
   await stopVmm(vm.handle)
   vm.snapshot = undefined
   vm.timings = { ...vm.timings, shutdownMs: ms(t0) }
-}
+})
 
 /** Where a box's memory files were before the datasets (`memDir`): read, copied in, never written. */
 export const vmDir = (handle: string) => join(STATE, "vms", handle)
@@ -379,7 +401,7 @@ export function forgetDirtySince(vm: Vm) {
  * Anything failing here makes it a Full, written into the box's dataset: never a Diff over a base
  * that is not all there.
  */
-export async function prepareBase(vm: Vm): Promise<RamKind> {
+export const prepareBase = stepOf("memory.prepare_base", (vm: Vm) => ({ "sandbox.handle": vm.handle }))(async function prepareBase(vm: Vm): Promise<RamKind> {
   let kind = ramKindOf(vm)
   try {
     // A model whose memory is still a file from before the datasets: moved in once (`moveTemplateIn`,
@@ -397,7 +419,7 @@ export async function prepareBase(vm: Vm): Promise<RamKind> {
     await memEnsure(vm.handle)
   }
   return kind
-}
+})
 
 /**
  * A memory file from before the datasets copied into a fresh dataset `name` (`mem`, and its
@@ -437,7 +459,7 @@ export function fullLength(file: string, vm: Pick<Vm, "size">) {
  * pages the guest has privately, a rename leaves the mapped inode as it was. The caller deletes
  * `written`.
  */
-export async function mergeInto(vm: Vm, kind: RamKind, written: string) {
+export const mergeInto = stepOf("memory.merge", (vm: Vm, kind: RamKind) => ({ "sandbox.handle": vm.handle, "vmm.ram_kind": kind }))(async function mergeInto(vm: Vm, kind: RamKind, written: string) {
   const mem = join(memDir(vm.handle), "mem")
   // Checked again with what was really written (the check before the pause was an upper bound,
   // other boxes may have written since).
@@ -451,13 +473,13 @@ export async function mergeInto(vm: Vm, kind: RamKind, written: string) {
     await run("cp", ["--sparse=always", written, `${mem}.new`], { timeoutMs: 30 * 60_000 })
     renameSync(`${mem}.new`, mem)
   }
-}
+})
 
 /**
  * Pause, write RAM and device state, then let the process go: only the pages the box dirtied when
  * there is a base to merge them into, or nothing before them (`ramKindOf`); a Full otherwise.
  */
-export async function saveRam(vm: Vm) {
+export const saveRam = stepOf("vmm.save_ram", (vm: Vm) => ({ "sandbox.handle": vm.handle, "sandbox.size": vm.size }))(async function saveRam(vm: Vm) {
   const t0 = performance.now()
   const kind = await prepareBase(vm)
   // Before anything is paused or forgotten: a box the pool cannot take the RAM of is shut down
@@ -493,7 +515,7 @@ export async function saveRam(vm: Vm) {
   vm.snapshot = { vmstate, mem, own: true, loadable: true, kernel: vm.kernel, at: new Date().toISOString() }
   vm.timings = { ...vm.timings, pauseMs: tPause, stopRamMs: ramMs, [`stop${kind}Ms`]: ms(t0) }
   console.log(`[firecracker] ${vm.handle}: ${kind} snapshot in ${ms(t0)} ms (RAM written in ${ramMs} ms)`)
-}
+})
 
 /** A stop that cannot keep the RAM: no room for it in the pool. */
 export class NoRoom extends SandboxError {

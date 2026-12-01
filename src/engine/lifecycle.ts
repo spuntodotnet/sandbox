@@ -10,6 +10,7 @@ import { Build, Snapshot, Template, Vm, reg, save, serial } from "./registry"
 import { cleanShutdown, copyIn, readyTemplateOf, sameKernel, vmDir } from "./snapshots"
 import { coldBoot, loadSnapshot, stopVmm } from "./vmm"
 import { destroyDataset, dev, ds, exists, growTo, waitDev } from "./zfs"
+import { annotate, mark, stepOf } from "./trace"
 
 // ── Creation ────────────────────────────────────────────────────────────────
 
@@ -27,7 +28,7 @@ export async function ensureWorkspace(ws: string) {
  * passed over — every time, not only the first — and the box boots the plain image: the recipe
  * runs in place, slower, instead of a `zfs clone … dataset does not exist` and a box in error.
  */
-export async function sourceOf(from: string | undefined): Promise<{ template?: Template; build?: Build }> {
+export const sourceOf = stepOf("engine.source", (from: string | undefined) => (from ? { "sandbox.from": from } : undefined))(async function sourceOf(from: string | undefined): Promise<{ template?: Template; build?: Build }> {
   if (!from) return {}
   // A fork's memory may still be being copied: its copy waits for it. A copy that cannot be made
   // is an error — never the plain image in its place, which is not what was asked.
@@ -56,11 +57,13 @@ export async function sourceOf(from: string | undefined): Promise<{ template?: T
   const why = template?.error ?? build?.error ?? "unknown on this machine"
   console.warn(`[firecracker] ${from}: ${why} — booting the image instead`)
   return {}
-}
+})
 
 export async function createInBackground(vm: Vm, input: CreateInput) {
+  // Each step `describe` shows is an event on the boot's trace too (`machine.step` of the platform's).
   const progress = (step: string) => {
     vm.step = step
+    mark(step, { "sandbox.step": step })
     save()
   }
   const t0 = performance.now()
@@ -70,6 +73,7 @@ export async function createInBackground(vm: Vm, input: CreateInput) {
     const ws = ds.ws(vm.sandboxId)
     const { template, build } = await sourceOf(input.from)
     if (!template && !build) vm.from = undefined
+    annotate({ "sandbox.source": template ? `template:${template.kind ?? "prebuild"}` : build ? "build" : "image" })
     // What a failed destroy left under this handle.
     await destroyDataset(ds.root(vm.handle))
 
