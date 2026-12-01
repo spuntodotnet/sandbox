@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { SandboxError } from "./types"
 import { DATASET, GIB, MIN_POOL_FREE, SCRATCH, ZVOL, bytesOf } from "./config"
 import { ok, run } from "./host-commands"
+import { step } from "./trace"
 
 // ── ZFS ─────────────────────────────────────────────────────────────────────
 
@@ -30,10 +31,11 @@ export const volsizeOf = async (dataset: string) => Number((await run("zfs", ["g
 
 /** What is left in the pool, in bytes. */
 export const poolFree = async () => Number((await run("zfs", ["get", "-Hp", "-o", "value", "available", DATASET])).trim()) || 0
-export async function assertPoolRoom() {
+export const assertPoolRoom = () => step("engine.pool_room", undefined, async (span) => {
   const free = await poolFree()
+  span?.setAttribute("zfs.pool.free_bytes", free)
   if (free && free < MIN_POOL_FREE) throw new SandboxError(`the machine's disk pool is nearly full (${(free / GIB).toFixed(1)} GB left): free space on it first`, "invalid")
-}
+})
 
 /** Grow a zvol to `size` (never shrink): true when it changed. Sparse: it costs nothing yet. */
 export async function growTo(dataset: string, size: string): Promise<boolean> {

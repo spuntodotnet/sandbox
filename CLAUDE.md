@@ -17,6 +17,11 @@ README.md says what is where.
 - What the standalone product needs from a box goes through the **bootstrap and MMDS**
   (`src/daemon/guest.ts`, `setGuestData`), never through the init.
 - The engine is a process-wide singleton configured by the environment: one engine per machine.
+- **Traces** (`src/engine/trace.ts`, `docs/content/docs/tracing.mdx`): against `@opentelemetry/api` only,
+  never an SDK. What an operation waits for is `engine.<op>`; what goes on after its answer is a root of
+  its own (`sandbox.<what>`, linked, its id given back as `asyncTraceId`). Span names, attributes and
+  `asyncTraceId` are a contract with Spunto's daemon: add, don't rename. No span for what is polled
+  (`describe`, `list`…) nor on timers (`detached`).
 - Comments say why, in the voice of the existing code; `§ n` refers to the design notes (Spunto's
   RFC 0039), summarized in `docs/content/docs/design.mdx`.
 

@@ -8,6 +8,7 @@ import { destroyMem } from "./memory"
 import { Vm, save } from "./registry"
 import { cleanShutdown, vmDir } from "./snapshots"
 import { destroyDataset, ds } from "./zfs"
+import { stepOf } from "./trace"
 
 // ── The provider ────────────────────────────────────────────────────────────
 
@@ -15,7 +16,7 @@ export const handleOf = (sandboxId: string) => `sbx-${sandboxId}`
 
 export const curlHeaders = (t: Target) => Object.entries(t.headers ?? {}).map(([k, v]) => `-H ${q(`${k}: ${v}`)}`).join(" ")
 
-export async function archiveVm(vm: Vm, targets: Targets) {
+export const archiveVm = stepOf("archive.send", (vm: Vm) => ({ "sandbox.handle": vm.handle }))(async function archiveVm(vm: Vm, targets: Targets) {
   if (vm.state !== "stopped") throw new SandboxError(`archive needs a stopped sandbox (this one is ${vm.state})`, "invalid")
   // The archive is the disk alone: it has to hold what the saved RAM had not written yet.
   await cleanShutdown(vm)
@@ -50,9 +51,9 @@ export async function archiveVm(vm: Vm, targets: Targets) {
   vm.timings = { ...vm.timings, archiveMs: tUpload }
   save()
   return { bytes, ms: tUpload }
-}
+})
 
-export async function restoreVm(vm: Vm, targets: Targets) {
+export const restoreVm = stepOf("archive.receive", (vm: Vm) => ({ "sandbox.handle": vm.handle }))(async function restoreVm(vm: Vm, targets: Targets) {
   if (vm.state !== "archived") throw new SandboxError(`restore needs an archived sandbox (this one is ${vm.state})`, "invalid")
   const t0 = performance.now()
   for (const [part, dataset] of [["root", ds.root(vm.handle)], ["ws", ds.ws(vm.sandboxId)]] as const) {
@@ -64,4 +65,4 @@ export async function restoreVm(vm: Vm, targets: Targets) {
   vm.timings = { ...vm.timings, restoreMs: ms(t0) }
   save()
   return { ms: ms(t0) }
-}
+})

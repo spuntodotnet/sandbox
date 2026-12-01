@@ -11,6 +11,7 @@ import { kernelPathOf } from "./jail"
 import { releasing, removeNet } from "./network"
 import { Build, save } from "./registry"
 import { addBalloon, fc, kernelArgs, spawn, stopVmm } from "./vmm"
+import { step, stepOf, type Background, type Outcome } from "./trace"
 import { assertPoolRoom, destroyDataset, dev, ds, growTo, waitDev } from "./zfs"
 
 // ── Builds: the recipe in a builder microVM (RFC 0037) ──────────────────────
@@ -105,7 +106,7 @@ export const exportsByRef = new Map<string, ExportStatus>()
  * this build's disk — `@ready` comes with the stream. A full stream, so this machine needs neither
  * the image nor anything else of the other's.
  */
-export async function fetchBuild(b: Build, artifact: NonNullable<BuildInput["artifact"]>) {
+export const fetchBuild = stepOf("build.fetch", (b: Build) => ({ "sandbox.build.ref": b.ref }))(async function fetchBuild(b: Build, artifact: NonNullable<BuildInput["artifact"]>) {
   await assertPoolRoom()
   await destroyDataset(ds.build(b.ref))
   const child = spawnChild("zfs", ["receive", "-u", ds.build(b.ref)], { stdio: ["pipe", "ignore", "pipe"] })
@@ -129,7 +130,7 @@ export async function fetchBuild(b: Build, artifact: NonNullable<BuildInput["art
   await done
   if (!(await ok(run("zfs", ["list", "-H", "-t", "snapshot", `${ds.build(b.ref)}@ready`])))) throw new SandboxError("the stream had no @ready snapshot")
   b.bytes = Number((await run("zfs", ["get", "-Hp", "-o", "value", "used", ds.build(b.ref)])).trim()) || undefined
-}
+})
 
 export async function runBuild(b: Build, input: BuildInput | null) {
   const t0 = performance.now()
@@ -222,7 +223,7 @@ export async function runBuild(b: Build, input: BuildInput | null) {
       save()
     }
     // A delete stops the builder: this wait ends at once.
-    if (!(await waitInactive(handle, 2 * 60 * 60_000, 1000))) {
+    if (!(await step("build.recipe", { "sandbox.build.ref": b.ref }, () => waitInactive(handle, 2 * 60 * 60_000, 1000)))) {
       await stopVmm(handle)
       throw new SandboxError("the recipe ran for more than 2 h")
     }
@@ -272,10 +273,15 @@ export async function runBuild(b: Build, input: BuildInput | null) {
   }
 }
 
-/** Run a build's runner — after the previous runner of that ref, if a deleted one is still cleaning up. */
-export function startBuild(b: Build, input: BuildInput | null) {
+/**
+ * Run a build's runner — after the previous runner of that ref, if a deleted one is still cleaning up.
+ * Under `trace` when a call started it (`sandbox.build`), out of any trace when a restart took it up.
+ */
+export function startBuild(b: Build, input: BuildInput | null, trace?: Background) {
   const prev = buildRuns.get(b.ref) ?? Promise.resolve()
-  const run = prev.then(() => runBuild(b, input))
+  const run = prev.then(() => (trace ? trace.run(() => runBuild(b, input), () => buildOutcome(b)) : runBuild(b, input)))
   buildRuns.set(b.ref, run)
   void run.finally(() => buildRuns.get(b.ref) === run && buildRuns.delete(b.ref))
 }
+
+const buildOutcome = (b: Build): Outcome => (deleted.has(b) ? { outcome: "missing", detail: "deleted" } : b.state === "ready" ? { outcome: "ready" } : { outcome: "error", detail: b.error })

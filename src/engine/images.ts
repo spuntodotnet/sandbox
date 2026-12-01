@@ -10,6 +10,7 @@ import { freeNet, releasing, removeNet } from "./network"
 import { reg, save } from "./registry"
 import { fc, kernelArgs, spawn, stopVmm, unitActive } from "./vmm"
 import { destroyDataset, dev, ds, exists, waitDev } from "./zfs"
+import { annotate, stepOf, untraced } from "./trace"
 
 /** An image reference as `crane` takes it — and as it goes on the unpacker's kernel command line. */
 export const IMAGE_REF = /^[A-Za-z0-9][A-Za-z0-9._/:@+-]{0,499}$/
@@ -112,17 +113,20 @@ export class ConsoleTail {
   }
 }
 
-/** Wait for a transient unit to exit, up to `timeoutMs`. False: still running. */
-export async function waitInactive(handle: string, timeoutMs: number, every = 500) {
-  for (const end = Date.now() + timeoutMs; Date.now() < end; ) {
-    if (!(await unitActive(handle))) return true
-    await new Promise((r) => setTimeout(r, every))
-  }
-  return !(await unitActive(handle))
-}
+/** Wait for a transient unit to exit, up to `timeoutMs`. False: still running. One span, not one per look. */
+export const waitInactive = stepOf("vmm.wait_exit", (handle: string, timeoutMs: number) => ({ "sandbox.handle": handle, "vmm.wait.timeout_ms": timeoutMs }))(
+  (handle: string, timeoutMs: number, every = 500) =>
+    untraced(async () => {
+      for (const end = Date.now() + timeoutMs; Date.now() < end; ) {
+        if (!(await unitActive(handle))) return true
+        await new Promise((r) => setTimeout(r, every))
+      }
+      return !(await unitActive(handle))
+    }),
+)
 
 /** `crane export | tar -x` onto the zvol `dataset` (a fresh ext4), inside a throwaway microVM. */
-export async function unpackInVm(image: string, id: string, dataset: string) {
+export const unpackInVm = stepOf("image.unpack", (image: string, id: string) => ({ "sandbox.image": image, "image.id": id }))(async function unpackInVm(image: string, id: string, dataset: string) {
   if (!IMAGE_REF.test(image)) throw new SandboxError(`not an image reference: ${image}`, "invalid")
   const rootfs = await ensureUnpacker()
   const handle = `unpack-${id}`
@@ -150,7 +154,7 @@ export async function unpackInVm(image: string, id: string, dataset: string) {
     await removeNet({ net })
     releasing.delete(net)
   }
-}
+})
 
 export const DIGEST = /^sha256:[0-9a-f]{64}$/
 /** `name[:tag]` without its tag — a `:` after the last `/` (a registry's port comes before it). */
@@ -205,7 +209,7 @@ export function unreachableRegistry(image: string) {
  * with a digest already is its own key; a registry that cannot answer leaves the newest disk of the
  * reference this machine has, or the reference unpacked as it is.
  */
-export async function resolveImage(image: string): Promise<{ id: string; pull: string; digest?: string }> {
+export const resolveImage = stepOf("image.resolve", (image: string) => ({ "sandbox.image": image }))(async function resolveImage(image: string): Promise<{ id: string; pull: string; digest?: string }> {
   if (image.includes("@")) return { id: imageIdOf(image), pull: image }
   const digest = await digestOf(image)
   if (digest) {
@@ -216,7 +220,7 @@ export async function resolveImage(image: string): Promise<{ id: string; pull: s
     .filter((i) => i.image === image && i.state === "ready")
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
   return newest ? { id: newest.id, pull: image, digest: newest.digest } : { id: imageIdOf(image), pull: image }
-}
+})
 
 /**
  * The disks of `image` an unpack of a newer digest replaces. Destroyed by `destroyDataset`, which
@@ -237,17 +241,23 @@ export async function dropSuperseded(image: string, keep: string) {
 }
 
 /** The image unpacked on a zvol, snapshotted `@ready` — every box's root is a clone of it. */
-export async function ensureImage(image: string, progress: (step: string) => void): Promise<string> {
+export const ensureImage = stepOf("image.ensure", (image: string) => ({ "sandbox.image": image }))(async function ensureImage(image: string, progress: (step: string) => void): Promise<string> {
   const { id, pull, digest } = await resolveImage(image)
+  annotate({ "image.id": id, ...(digest ? { "image.digest": digest } : {}) })
   const known = reg().images[id]
   if (known?.state === "ready") {
-    if (await exists(`${ds.image(id)}@ready`)) return id
+    if (await exists(`${ds.image(id)}@ready`)) {
+      annotate({ "image.cached": true })
+      return id
+    }
     // Its disk went (cleaned up by hand, a pool recreated): unpacked again, not an error per box.
     console.warn(`[firecracker] image ${id} (${image}) was ready but its disk is gone: unpacking it again`)
     delete reg().images[id]
     save()
   }
   let job = imageJobs.get(id)
+  // Another box's unpack of the same image: this one waits for it (its steps are in that box's trace).
+  if (job) annotate({ "image.shared": true })
   if (!job) {
     job = (async () => {
       const dataset = ds.image(id)
@@ -272,4 +282,4 @@ export async function ensureImage(image: string, progress: (step: string) => voi
     imageJobs.set(id, job)
   }
   return job
-}
+})

@@ -3,6 +3,7 @@ import { SandboxError } from "./types"
 import { CGROUP_ROOT, GIB, MEMINFO, SLICE, sizeOf } from "./config"
 import { run } from "./host-commands"
 import { reg } from "./registry"
+import { step } from "./trace"
 import { settleDeadVms } from "./vmm"
 
 /**
@@ -111,7 +112,10 @@ export function committedMib(self: string): number {
  * two admissions at once cannot both take the same room. `SPUNTO_FC_ADMIT=0` turns both off.
  * `key`: the box's handle (or the builder's ref) — itself is not its own neighbour on a start.
  */
-export async function assertMemoryRoom(size: string, key: string) {
+export function assertMemoryRoom(size: string, key: string) {
+  return step("engine.memory_room", { "sandbox.size": size, "admission.key": key }, () => admit(size, key))
+}
+async function admit(size: string, key: string) {
   if (process.env.SPUNTO_FC_ADMIT === "0") return
   // A box dead under the registry would count its size in `committedMib`: settled first.
   await settleDeadVms()

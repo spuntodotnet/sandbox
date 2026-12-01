@@ -120,35 +120,44 @@ export type Description = {
 export type RamKind = "Full" | "Diff" | "Boot" | "Template"
 
 /**
+ * What an operation that goes on after its answer gives back: the id of the trace (OpenTelemetry) of
+ * what goes on — a boot, a RAM being written, a fork's memory, a build. Only when the host has an SDK
+ * loaded and that trace is sampled: absent otherwise.
+ */
+export type AsyncTrace = { asyncTraceId?: string }
+
+/**
  * The engine: one per machine, run as root. Every operation is idempotent where it can be, answers
  * within a few seconds (the slow part — writing RAM, unpacking an image — goes on in the background,
- * and `describe` / `templateStatus` / `buildStatus` follow it), and throws a `SandboxError`.
+ * and `describe` / `templateStatus` / `buildStatus` follow it), and throws a `SandboxError`. Traced
+ * (OpenTelemetry) when the host has an SDK: `engine.<op>` under the caller's span, the background in
+ * a trace of its own (`AsyncTrace`) — docs/content/docs/tracing.mdx.
  */
 export type Engine = {
   /** Make a box: answers at once, `describe` says `creating` (and the step) until it runs. */
-  create(input: CreateInput): Promise<{ handle: string; ignoredFrom?: string }>
+  create(input: CreateInput): Promise<{ handle: string; ignoredFrom?: string } & AsyncTrace>
   /** Run a stopped box: its RAM loaded when it was paused (processes kept), its disk booted otherwise. */
   start(input: HandleInput): Promise<void>
   /** Stop a box, its disks kept and its RAM dropped (a clean shutdown first). Answers at once. */
-  stop(input: HandleInput): Promise<void>
+  stop(input: HandleInput): Promise<AsyncTrace>
   /** Stop a box **keeping its RAM**: the next `start` resumes it, processes and all. Answers at once. */
-  pause(input: HandleInput): Promise<void>
+  pause(input: HandleInput): Promise<AsyncTrace>
   /** Remove a box: VMM, network, disks (`keepVolumes`: /workspace stays, for a rebuild), memory files. */
   destroy(input: HandleInput): Promise<void>
   describe(input: HandleInput): Promise<Description>
   /** Run a recipe in a builder microVM: its disk becomes what `create({ from: ref })` boots. */
-  build(input: BuildInput): Promise<{ ref: string; steps?: BuildSteps }>
+  build(input: BuildInput): Promise<{ ref: string; steps?: BuildSteps } & AsyncTrace>
   buildStatus(input: { ref: string; cursor?: number }): Promise<BuildStatus>
   deleteBuild(input: { ref: string }): Promise<void>
   /** A full `zfs send` of a ready build, zstd, straight into one object of a bucket. */
-  exportBuild(input: { ref: string; target: WriteTarget }): Promise<{ format: BuildFormat }>
+  exportBuild(input: { ref: string; target: WriteTarget }): Promise<{ format: BuildFormat } & AsyncTrace>
   exportStatus(input: { ref: string }): Promise<ExportStatus>
   /** Grow a box's disks, running or not; never shrink. `resizeInGuest`: grow the filesystems from inside now. */
   grow(input: HandleInput & { rootGb?: number; workspaceGb?: number }): Promise<{ rootGb: number; workspaceGb: number; changed: boolean; running: boolean; resizeInGuest: boolean }>
   /** A template of a running box (RAM and disks), kept for many copies: `create({ from: ref })`. */
-  snapshot(input: HandleInput): Promise<{ ref: string }>
+  snapshot(input: HandleInput): Promise<{ ref: string } & AsyncTrace>
   /** A copy of a running box, for one `create({ from: ref })` (or many: `model`). Answers once the source runs again. */
-  fork(input: HandleInput & { model?: boolean }): Promise<{ ref: string; pauseMs?: number; ram?: RamKind }>
+  fork(input: HandleInput & { model?: boolean }): Promise<{ ref: string; pauseMs?: number; ram?: RamKind } & AsyncTrace>
   /** A running box's disks without its RAM: boxes made from it boot. A pause of milliseconds. */
   snapshotDisks(input: HandleInput): Promise<{ ref: string; pauseMs?: number }>
   templateStatus(input: { ref: string }): Promise<{ state: "pending" | "ready" | "error"; detail?: string; stale?: boolean }>

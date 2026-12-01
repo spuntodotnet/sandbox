@@ -16,6 +16,7 @@
     "guest-agent",
     "---Running it---",
     "operations",
+    "tracing",
     "benchmarks",
     "design",
     "contributing",
