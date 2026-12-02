@@ -166,10 +166,14 @@ export async function runBuild(b: Build, input: BuildInput | null) {
     if (input) {
       b.phase = "preparing the base image"
       note(b, "pre", fcStep("start", "image"))
-      const imageId = await ensureImage(input.image, (p) => {
-        b.phase = p
-        if (!deleted.has(b)) save()
-      })
+      const imageId = await ensureImage(
+        input.image,
+        (p) => {
+          b.phase = p
+          if (!deleted.has(b)) save()
+        },
+        input.registryAuth,
+      )
       check()
       note(b, "pre", `[firecracker] ${input.image}: disk ${imageId}`)
       note(b, "pre", fcStep("end", "image"))

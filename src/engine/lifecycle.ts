@@ -147,7 +147,7 @@ export async function createInBackground(vm: Vm, input: CreateInput) {
       await coldBoot(vm)
     } else {
       progress("preparing the image")
-      vm.imageId = await ensureImage(input.image, progress)
+      vm.imageId = await ensureImage(input.image, progress, input.registryAuth)
       progress("creating disks")
       await run("zfs", ["clone", `${ds.image(vm.imageId)}@ready`, ds.root(vm.handle)])
       await growTo(ds.root(vm.handle), rootSizeFor(vm.size))

@@ -44,6 +44,12 @@ const host = vi.hoisted(() => {
     slowUnpacker: false,
     /** What the registry says a reference points at (`crane digest`); one it does not have, it cannot say. */
     digests: new Map<string, string>(),
+    /** Private references: their digest, said only to a Docker config holding one of these `user:password` (401 otherwise). */
+    privateImages: new Map<string, { digest: string; logins: string[] }>(),
+    /** The Docker configs `crane digest` was handed, as they were while it ran. */
+    dockerConfigs: [] as { dir: string; dirMode: number; mode: number; auths: Record<string, { auth: string }> }[],
+    /** Lines an unpacker writes on its console before it goes (crane's error…). */
+    unpackerSays: "",
     /** `fallocate --dig-holes` runs until killed (a slow disk), and says so in `commands`. */
     slowDig: false,
     /** Each `fallocate --dig-holes` halves the file while this is above 0 (one fewer each time): a pass that punched something. */
@@ -106,11 +112,12 @@ vi.mock("node:child_process", async (orig) => {
       if (size > 1024 ** 2) truncateSync(`${to}/${f}`, size)
     }
   }
-  const execFile = (cmd: string, args: string[], _opts: unknown, cb: (err: Error | null, out: string, errOut: string) => void) => {
+  const execFile = (cmd: string, args: string[], opts: { env?: Record<string, string> } | undefined, cb: (err: Error | null, out: string, errOut: string) => void) => {
     const line = `${cmd} ${args.join(" ")}`
     host.commands.push(line)
     host.onCommand?.(line)
     let fail = false
+    let errOut = ""
     const last = args[args.length - 1]!
     if (cmd === "zfs" && last.startsWith(MEM)) {
       if (args[0] === "list" && !last.includes("@")) fail = !existsSync(memPath(last))
@@ -131,7 +138,21 @@ vi.mock("node:child_process", async (orig) => {
         cpSync(memPath(snap.split("@")[0]!), snapPath(snap), { recursive: true })
       }
     }
-    if (cmd.endsWith("/crane") && args[0] === "digest") fail = !host.digests.has(args[1]!)
+    let digest = cmd.endsWith("/crane") && args[0] === "digest" ? host.digests.get(args[1]!) : undefined
+    if (cmd.endsWith("/crane") && args[0] === "digest") {
+      const { readFileSync, statSync } = require("node:fs") as typeof import("node:fs")
+      const dir = opts?.env?.DOCKER_CONFIG
+      let login: string | undefined
+      if (dir) {
+        const auths = JSON.parse(readFileSync(`${dir}/config.json`, "utf8")).auths as Record<string, { auth: string }>
+        host.dockerConfigs.push({ dir, dirMode: statSync(dir).mode & 0o777, mode: statSync(`${dir}/config.json`).mode & 0o777, auths })
+        login = Buffer.from(Object.values(auths)[0]!.auth, "base64").toString()
+      }
+      const priv = host.privateImages.get(args[1]!)
+      if (priv && (!login || !priv.logins.includes(login))) errOut = `GET https://${args[1]!.split("/")[0]}/v2/token?scope=repository%3Ax%3Apull: UNAUTHORIZED: authentication failed`
+      else if (priv) digest = priv.digest
+      fail = !digest
+    }
     if (cmd === "systemctl" && args[0] === "is-active") fail = !host.active.has(args[2]!)
     if (cmd === "systemctl" && args[0] === "stop") host.active.delete(args[1]!)
     if (cmd === "zfs" && args[0] === "list" && host.missing.has(args[args.length - 1]!)) fail = true
@@ -159,6 +180,7 @@ vi.mock("node:child_process", async (orig) => {
       if (!unit.includes("-unpack-") || host.slowUnpacker) host.active.add(unit)
       const out = args.find((a) => a.startsWith("StandardOutput=append:"))?.slice("StandardOutput=append:".length)
       if (out && unit.includes("-unpack-") && host.slowUnpacker) writeFileSync(out, "::spunto-fc:unpack:done\n")
+      if (out && unit.includes("-unpack-") && host.unpackerSays) writeFileSync(out, host.unpackerSays)
       // The API socket appears: in the jail the jailer made, or where launch.sh was told.
       const id = args[args.indexOf("--id") + 1]
       const sock = args.includes("--id") ? `${args[args.indexOf("--chroot-base-dir") + 1]}/firecracker/${id}/root/run/api.sock` : args[args.length - 1]!
@@ -183,7 +205,7 @@ vi.mock("node:child_process", async (orig) => {
     // The unpacker's root disk: made from the host's tar (any binary does here), into `<file>.new`.
     let out = ""
     if (cmd === "bash" && line.includes("command -v tar")) out = "/bin/sh\n"
-    if (cmd.endsWith("/crane") && args[0] === "digest" && !fail) out = `${host.digests.get(args[1]!)}\n`
+    if (cmd.endsWith("/crane") && args[0] === "digest" && !fail) out = `${digest}\n`
     if (cmd === "stat") out = args.slice(3).map((f) => (host.zvolsAreDevices && f.includes("/zvol/") ? "block special file e6 10\n" : "regular file 0 0\n")).join("")
     if (cmd === "ip" && args.includes("-d") && host.tapOwner) out = `4: tap0: <UP>\n    tun type tap pi off vnet_hdr on persist on user ${host.tapOwner} group ${host.tapOwner} addrgenmode eui64\n`
     if (cmd === "mkfs.ext4" && args.includes("-d")) writeFileSync(args[args.length - 2]!, "")
@@ -202,7 +224,7 @@ vi.mock("node:child_process", async (orig) => {
       out = args.filter((a) => a.endsWith(".service")).map((u) => `Id=${u}\n${host.active.has(u.replace(/\.service$/, "")) ? `ControlGroup=/vms.slice/${u}\n` : "ControlGroup=\n"}`).join("\n")
     }
     const busy = cmd === "zfs" && args[0] === "destroy" && host.busy.has(last)
-    const answer = () => setImmediate(() => cb(fail ? new Error(`${line} failed`) : null, out, fail ? (busy ? "cannot unmount: target is busy" : "inactive") : ""))
+    const answer = () => setImmediate(() => cb(fail ? new Error(`${line} failed`) : null, out, fail ? errOut || (busy ? "cannot unmount: target is busy" : "inactive") : ""))
     const child = { stdin: { end() {} }, killed: false, kill: () => {} } as { stdin: { end(): void }; killed: boolean; kill(): void }
     const gate = host.destroyGate
     if (cmd === "fallocate" && host.digShrinks > 0) {
@@ -603,6 +625,128 @@ describe("Firecracker backend — a tag that moves (`:latest` pushed again)", ()
     expect(host.commands.some((c) => c.includes("crane digest"))).toBe(false)
     expect(cloned("t5")).toContain(`images/${_test.imageIdOf(`reg.example/team/pinned@${B}`)}@ready`)
     host.slowUnpacker = false
+  })
+})
+
+describe("Firecracker backend — a private image (`registryAuth`)", () => {
+  const A = `sha256:${"c".repeat(64)}`
+  const REF = "europe-west1-docker.pkg.dev/proj/repo/app:latest"
+  const REGISTRY = "europe-west1-docker.pkg.dev"
+  // Two orgs that may read the image, one that may not; a password no output may ever hold.
+  const orgA = { registry: REGISTRY, username: "oauth2accesstoken", password: "ya29.org-A-secret-token" }
+  const orgB = { registry: REGISTRY, username: "oauth2accesstoken", password: "ya29.org-B-secret-token" }
+  const orgC = { registry: REGISTRY, username: "oauth2accesstoken", password: "ya29.org-C-no-access" }
+  const secrets = [orgA, orgB, orgC].flatMap((a) => [a.password, Buffer.from(`${a.username}:${a.password}`).toString("base64")])
+  const leaks = (text: string) => secrets.filter((x) => text.includes(x))
+  const privateId = _test.imageIdOf(`europe-west1-docker.pkg.dev/proj/repo/app@${A}`, true)
+  const unpackers = () => host.api.filter((c) => c.jail?.includes("unpack-"))
+  const make = async (sid: string, registryAuth?: typeof orgA) => {
+    await fc.create({ sandboxId: sid, name: sid, image: REF, bootstrap: "true", env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" }, ...(registryAuth ? { registryAuth } : {}) })
+    await until(() => {
+      for (const u of host.active) if (u.includes("-unpack-")) host.active.delete(u)
+      return registry().vms[`sbx-${sid}`].state !== "creating"
+    })
+    return registry().vms[`sbx-${sid}`]
+  }
+  const cloned = (sid: string) => host.commands.find((c) => c.startsWith("zfs clone") && c.endsWith(`vms/sbx-${sid}-root`))
+
+  beforeAll(() => {
+    host.privateImages.set(REF, { digest: A, logins: [orgA, orgB].map((a) => `${a.username}:${a.password}`) })
+  })
+
+  it("is pulled by digest with its credentials through MMDS: never on a command line, in the registry, a log or the box", async () => {
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: {}, templates: {}, images: {} }))
+    _test.restart()
+    host.slowUnpacker = true
+    host.api.length = 0
+    host.commands.length = 0
+    host.dockerConfigs.length = 0
+    const logs: string[] = []
+    const spy = ["log", "warn", "error"].map((m) => vi.spyOn(console, m as "log").mockImplementation((...a: unknown[]) => void logs.push(a.map(String).join(" "))))
+    try {
+      expect((await make("p1", orgA)).state).toBe("running")
+    } finally {
+      for (const s of spy) s.mockRestore()
+    }
+    host.slowUnpacker = false
+    expect(cloned("p1")).toBe(`zfs clone default/spunto/images/${privateId}@ready default/spunto/vms/sbx-p1-root`)
+    expect(registry().images[privateId]).toMatchObject({ image: REF, digest: A, private: true, state: "ready" })
+    // The registry asked with a Docker config of root's alone, gone once it answered.
+    expect(host.dockerConfigs).toHaveLength(1)
+    expect(host.dockerConfigs[0]).toMatchObject({ dirMode: 0o700, mode: 0o600, auths: { [REGISTRY]: { auth: Buffer.from(`${orgA.username}:${orgA.password}`).toString("base64") } } })
+    expect(existsSync(host.dockerConfigs[0]!.dir)).toBe(false)
+    // The unpacker: the digest and "auth" on its command line, the credentials in its MMDS only.
+    const boot = unpackers().find((c) => c.path === "/boot-source")!.body.boot_args as string
+    expect(boot).toMatch(new RegExp(`-- europe-west1-docker.pkg.dev/proj/repo/app@${A} auth$`))
+    const mmds = unpackers().find((c) => c.path === "/mmds")!.body
+    expect(JSON.parse(Buffer.from(mmds.spunto.auth, "base64").toString())).toEqual({ auths: { [REGISTRY]: { auth: Buffer.from(`${orgA.username}:${orgA.password}`).toString("base64") } } })
+    expect(unpackers().find((c) => c.path === "/mmds/config")!.body).toEqual({ version: "V2", network_interfaces: ["eth0"] })
+    // Nowhere else: the registry, the host's command lines, the daemon's log, the box's own MMDS.
+    expect(leaks(readFileSync(join(STATE, "registry.json"), "utf8"))).toEqual([])
+    expect(leaks(host.commands.join("\n"))).toEqual([])
+    expect(leaks(logs.join("\n"))).toEqual([])
+    expect(leaks(JSON.stringify(host.api.filter((c) => !c.jail?.includes("unpack-"))))).toEqual([])
+    expect(leaks(JSON.stringify(await fc.list()))).toEqual([])
+  })
+
+  it("serves its disk to another create whose credentials the registry says yes to — each caller asked with its own", async () => {
+    host.api.length = 0
+    host.dockerConfigs.length = 0
+    // The same org again, then another org that may read the image too.
+    expect((await make("p2", orgA)).state).toBe("running")
+    expect((await make("p3", orgB)).state).toBe("running")
+    expect(unpackers()).toEqual([])
+    expect(cloned("p2")).toContain(`images/${privateId}@ready`)
+    expect(cloned("p3")).toContain(`images/${privateId}@ready`)
+    // Org A's yes of a moment ago is not org B's: B was asked about with B's credentials (A's yes, for
+    // A's credentials alone, holds a minute: `DIGEST_TTL_MS`).
+    expect(host.dockerConfigs.map((c) => Buffer.from(c.auths[REGISTRY]!.auth, "base64").toString())).toEqual([`oauth2accesstoken:${orgB.password}`])
+  })
+
+  it("refuses it, clearly, to credentials the registry says no to: the box in error, no disk of the image", async () => {
+    host.commands.length = 0
+    const vm = await make("p4", orgC)
+    expect(vm.state).toBe("error")
+    expect(vm.error).toBe(`the registry refuses access to ${REF} with the credentials given for ${REGISTRY}`)
+    expect((await fc.describe({ handle: "sbx-p4" })).detail).toMatch(/the registry refuses access/)
+    expect(cloned("p4")).toBeUndefined()
+    expect(unpackers().filter((c) => c.path === "/boot-source")).toEqual([])
+    expect(leaks(readFileSync(join(STATE, "registry.json"), "utf8"))).toEqual([])
+  })
+
+  it("never gives it to a create without credentials: an anonymous pull of its own, refused by the registry", async () => {
+    host.commands.length = 0
+    host.unpackerSays = "::spunto-fc:unpack:start\nError: GET https://europe-west1-docker.pkg.dev/v2/proj/repo/app/manifests/sha256:x: DENIED: Unauthenticated request.\n::spunto-fc:unpack:error:crane export | tar -x exited with 1\n"
+    try {
+      const vm = await make("p5")
+      expect(vm.state).toBe("error")
+      expect(vm.error).toBe(`the registry refuses access to ${REF} (a private image: give registryAuth)`)
+    } finally {
+      host.unpackerSays = ""
+    }
+    expect(cloned("p5")).toBeUndefined()
+    // Its disk is not even what an anonymous create of the reference would fall back on.
+    expect(host.commands.some((c) => c.includes(`--unit=spunto-fc-unpack-${_test.imageIdOf(REF)}`))).toBe(true)
+  })
+
+  it("takes credentials for the image's registry only, checked at the call", async () => {
+    const create = (registryAuth: unknown, image = REF) => fc.create({ sandboxId: "p6", name: "p6", image, bootstrap: "true", env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" }, registryAuth: registryAuth as never })
+    await expect(create({ ...orgA, registry: "ghcr.io" })).rejects.toMatchObject({ code: "invalid", message: `registryAuth is for ghcr.io, ${REF} is on ${REGISTRY}` })
+    await expect(create({ registry: REGISTRY, username: "u" })).rejects.toMatchObject({ code: "invalid" })
+    await expect(create({ ...orgA, password: "a\nb" })).rejects.toMatchObject({ code: "invalid" })
+    expect(registry().vms["sbx-p6"]).toBeUndefined()
+  })
+
+  it("a build of a private base image pulls it with the build's credentials", async () => {
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: {}, templates: {}, images: {}, builds: {} }))
+    _test.restart()
+    host.api.length = 0
+    const { ref } = await fc.build({ buildId: "pb1", image: REF, script: "true", registryAuth: orgB })
+    await until(() => registry().builds[ref].state !== "running")
+    const mmds = unpackers().find((c) => c.path === "/mmds")!.body
+    expect(Buffer.from(mmds.spunto.auth, "base64").toString()).toContain(Buffer.from(`${orgB.username}:${orgB.password}`).toString("base64"))
+    expect(leaks(readFileSync(join(STATE, "registry.json"), "utf8"))).toEqual([])
+    await fc.deleteBuild({ ref })
   })
 })
 
@@ -2199,6 +2343,24 @@ describe("Firecracker backend — traces (OpenTelemetry)", () => {
       expect(under(one("vmm.wait_exit"))).toEqual([])
       // Stopped already: nothing goes on after the answer, no trace id.
       expect(await fc.stop({ handle: "sbx-ot1" })).toEqual({})
+    })
+
+    it("a private image: `image.private` on its spans, its credentials on none", async () => {
+      const ref = "ghcr.io/acme/app:1"
+      const auth = { registry: "ghcr.io", username: "acme-bot", password: "ghp_never-in-a-span" }
+      host.privateImages.set(ref, { digest: `sha256:${"d".repeat(64)}`, logins: [`${auth.username}:${auth.password}`] })
+      host.slowUnpacker = true
+      await asCaller("node.create", () => fc.create({ sandboxId: "ot9", name: "ot9", image: ref, bootstrap: "true", env, registryAuth: auth }))
+      await until(() => {
+        for (const u of host.active) if (u.includes("-unpack-")) host.active.delete(u)
+        return spans().some((s) => s.name === "sandbox.boot")
+      })
+      host.slowUnpacker = false
+      expect(registry().vms["sbx-ot9"].state).toBe("running")
+      expect(one("image.ensure").attributes["image.private"]).toBe(true)
+      const all = JSON.stringify(spans().map((s) => ({ name: s.name, attributes: s.attributes, events: s.events, status: s.status })))
+      expect(all).not.toContain(auth.password)
+      expect(all).not.toContain(Buffer.from(`${auth.username}:${auth.password}`).toString("base64"))
     })
 
     it("errors: the code on the operation's span; `describe` and `list`, polled, make no span", async () => {

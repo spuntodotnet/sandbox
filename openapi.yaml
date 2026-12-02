@@ -96,7 +96,15 @@ paths:
             schema:
               type: object
               properties:
-                image: { type: string, example: "node:24", description: "any OCI image, pulled anonymously; not needed with from" }
+                image: { type: string, example: "node:24", description: "any OCI image, pulled anonymously unless registryAuth; not needed with from" }
+                registryAuth:
+                  type: object
+                  description: "A private image: its registry's credentials, asked of the registry at every create, kept nowhere. A refusal (401/403/404) is the create's error."
+                  required: [username, password]
+                  properties:
+                    registry: { type: string, example: "europe-west1-docker.pkg.dev", description: "the image's registry (the image's when absent)" }
+                    username: { type: string, example: "oauth2accesstoken" }
+                    password: { type: string, description: "a password or a token (Artifact Registry: an access token)" }
                 name: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$" }
                 size: { type: string, enum: [small, default, large, xlarge], default: small }
                 env: { type: object, additionalProperties: { type: string } }
@@ -217,7 +225,7 @@ paths:
     post:
       summary: Bake a recipe into a disk
       description: The script runs as root in a builder microVM of the image; its disk is what `from` boots. `::spunto:step:start|end:<id>` lines mark steps.
-      requestBody: { content: { application/json: { schema: { type: object, required: [image, script], properties: { image: { type: string }, script: { type: string }, size: { type: string } } } } } }
+      requestBody: { content: { application/json: { schema: { type: object, required: [image, script], properties: { image: { type: string }, script: { type: string }, size: { type: string }, registryAuth: { type: object, description: "as for a sandbox" } } } } } }
       responses: { "200": { description: started, content: { application/json: { schema: { type: object, properties: { id: { type: string }, ref: { type: string } } } } } } }
   /v1/builds/{id}:
     parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { name: cursor, in: query, schema: { type: integer }, description: "the log from this character on" }]

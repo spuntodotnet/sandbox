@@ -5,7 +5,7 @@
  */
 
 import { execFile } from "node:child_process"
-import { engine, SandboxError, sizeOf, type Description } from "../engine"
+import { engine, registryOf, SandboxError, sizeOf, type Description, type RegistryAuth } from "../engine"
 import { frame, T, type Exit, type Hello } from "../protocol"
 import { agentRequest, dialAgent, waitAgent } from "./agent"
 import { CREATE_TIMEOUT_MS, DEFAULT_SIZE } from "./config"
@@ -73,9 +73,15 @@ export type CreateRequest = {
   labels?: Record<string, string>
   /** A snapshot's id (or name), or a build's id. */
   from?: string
+  /** A private image: its registry's credentials (`registry`: the image's when absent). Handed to the engine, kept nowhere. */
+  registryAuth?: Partial<RegistryAuth>
   /** Answer once it runs and its agent answers (the default), or at once. */
   wait?: boolean
 }
+
+/** The engine's `registryAuth`, its registry the image's unless the caller named one. */
+export const registryAuthOf = (image: string, auth: Partial<RegistryAuth> | undefined) =>
+  auth && typeof auth === "object" ? ({ ...auth, registry: auth.registry ?? registryOf(image) } as RegistryAuth) : undefined
 
 function checkName(name: string) {
   if (!NAME.test(name)) throw new SandboxError(`a name is lowercase letters, digits and dashes (${name})`, "invalid")
@@ -125,7 +131,8 @@ export async function create(req: CreateRequest): Promise<SandboxView> {
   db().sandboxes[id] = r
   persist()
   try {
-    await engine.create({ sandboxId: id, name, image, size, env: { ...env, SPUNTO_SANDBOX_TOKEN: tokenOf(id), SPUNTO_SANDBOX_ID: id }, bootstrap: BOOTSTRAP, labels: { "sbx.name": name, ...req.labels }, from: source?.ref })
+    const registryAuth = registryAuthOf(image, req.registryAuth)
+    await engine.create({ sandboxId: id, name, image, size, env: { ...env, SPUNTO_SANDBOX_TOKEN: tokenOf(id), SPUNTO_SANDBOX_ID: id }, bootstrap: BOOTSTRAP, labels: { "sbx.name": name, ...req.labels }, from: source?.ref, ...(registryAuth ? { registryAuth } : {}) })
   } catch (err) {
     delete db().sandboxes[id]
     persist()

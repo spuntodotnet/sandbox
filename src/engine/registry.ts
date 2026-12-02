@@ -107,8 +107,12 @@ export type Template = {
   ramKind?: RamKind
   createdAt: string
 }
-/** `digest`: what `image` pointed at when it was unpacked — absent for the disks of before 2026-11-10, keyed by the reference alone. */
-export type Image = { id: string; image: string; digest?: string; state: "ready" | "error"; error?: string; bytes?: number; createdAt: string }
+/**
+ * `digest`: what `image` pointed at when it was unpacked — absent for the disks of before 2026-11-10,
+ * keyed by the reference alone. `private`: pulled with `registryAuth` — given only to a create whose
+ * credentials the registry has just said yes to (`resolveImage`); the credentials are not kept.
+ */
+export type Image = { id: string; image: string; digest?: string; private?: true; state: "ready" | "error"; error?: string; bytes?: number; createdAt: string }
 /**
  * A project version's recipe, run in a builder microVM (RFC 0037 `build`): its root disk, snapshotted
  * `@ready` in `<dataset>/builds/<ref>`, is what `create({ from: ref })` clones. The log is the

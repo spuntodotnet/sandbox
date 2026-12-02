@@ -14,6 +14,7 @@ const HELP = `sbx — Firecracker microVMs on this machine (Spunto Sandbox ${VER
 Sandboxes
   sbx run <image> [opts] [-- cmd…]   make a sandbox and wait until it runs (then run cmd in it)
       --name <n>  --size small|default|large|xlarge  -e KEY=VALUE  --from <snapshot>  --rm
+      --registry-user <u> --registry-password-stdin   a private image (its registry's credentials)
   sbx ls                             list sandboxes
   sbx inspect <sandbox>              everything about one (JSON)
   sbx exec [-it] <sandbox> -- cmd…   run a command (-it: a terminal)   -e K=V  -w <dir>  -u <user>
@@ -28,7 +29,7 @@ Sandboxes
 Snapshots and builds
   sbx snapshot <sandbox> [--name <n>] [--disks-only]   keep it as it is now; sbx run --from <it>
   sbx snapshots                      list them;  sbx snapshots rm <snapshot>
-  sbx build <image> <script.sh>      bake a recipe into a disk; sbx run --from <build>
+  sbx build <image> <script.sh>      bake a recipe into a disk; sbx run --from <build>  (--registry-user…)
 
 Files, ports, logs
   sbx cp <src> <dst>                 a file in or out: sbx cp ./a.txt box:/workspace/a.txt
@@ -48,7 +49,7 @@ type Args = { _: string[]; flags: Record<string, string | boolean>; multi: Recor
 
 function parse(argv: string[]): Args {
   const out: Args = { _: [], flags: {}, multi: {}, rest: [] }
-  const takesValue = new Set(["name", "size", "from", "e", "env", "w", "workdir", "u", "user", "n", "host", "token", "lines"])
+  const takesValue = new Set(["name", "size", "from", "e", "env", "w", "workdir", "u", "user", "n", "host", "token", "lines", "registry-user"])
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!
     if (a === "--") {
@@ -71,6 +72,14 @@ function parse(argv: string[]): Args {
 function put(a: Args, k: string, v: string) {
   a.flags[k] = v
   ;(a.multi[k] ??= []).push(v)
+}
+
+/** `--registry-user` and the password on stdin, as `docker login --password-stdin`: never on a command line. */
+function registryAuthOf(a: Args) {
+  const username = a.flags["registry-user"] as string | undefined
+  if (!username) return undefined
+  if (!a.flags["registry-password-stdin"]) die("--registry-user goes with --registry-password-stdin (the password on stdin)")
+  return { username, password: readFileSync(0, "utf8").trim() }
 }
 
 function envOf(a: Args): Record<string, string> | undefined {
@@ -178,7 +187,8 @@ async function main() {
       if (!image && !from) die("sbx run <image>  (or --from <snapshot>)")
       const t0 = performance.now()
       if (!json && process.stderr.isTTY) process.stderr.write(dim(`making a sandbox of ${image ?? from}…\n`))
-      const box = await Sandbox.create({ client, image, from, name: a.flags.name as string | undefined, size: a.flags.size as string | undefined, env: envOf(a) })
+      const registryAuth = registryAuthOf(a)
+      const box = await Sandbox.create({ client, image, from, name: a.flags.name as string | undefined, size: a.flags.size as string | undefined, env: envOf(a), ...(registryAuth ? { registryAuth } : {}) })
       const took = Math.round(performance.now() - t0)
       if (!a.rest.length) return print(box.info, () => console.log(`${bold(box.name)} running ${dim(`(${box.info.size}, ${ms(took)})`)}\n  sbx shell ${box.name}`))
       if (!json) process.stderr.write(dim(`${box.name} running (${ms(took)})\n`))
@@ -273,7 +283,7 @@ async function main() {
     case "build": {
       const [image, file] = args
       if (!image || !file) die("sbx build <image> <script.sh>")
-      const b = await client.call<{ id: string }>("POST", "/v1/builds", { image, script: readFileSync(file, "utf8"), size: a.flags.size })
+      const b = await client.call<{ id: string }>("POST", "/v1/builds", { image, script: readFileSync(file, "utf8"), size: a.flags.size, registryAuth: registryAuthOf(a) })
       let cursor = 0
       for (;;) {
         const st = await client.call<{ state: string; log: string; cursor: number; error?: string }>("GET", `/v1/builds/${b.id}?cursor=${cursor}`)

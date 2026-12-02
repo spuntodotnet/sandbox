@@ -71,7 +71,15 @@ export type CreateOptions = {
   labels?: Record<string, string>
   /** A snapshot (id or name) or a build to start from. */
   from?: string
+  /**
+   * A private image: its registry's credentials, as `docker login` takes them (`registry`: the
+   * image's when absent). Asked of the registry at every create; kept nowhere.
+   */
+  registryAuth?: RegistryAuth
 }
+
+/** Artifact Registry: `{ username: "oauth2accesstoken", password: <gcloud auth print-access-token> }`; GHCR: a user and a token. */
+export type RegistryAuth = { registry?: string; username: string; password: string }
 
 export type ExecOptions = {
   env?: Record<string, string>

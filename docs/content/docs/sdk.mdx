@@ -24,7 +24,7 @@ console.log(r.exitCode, r.stdout)
 
 | | |
 |---|---|
-| `Sandbox.create(opts)` | a new box, once it runs and its agent answers. `image`, `name`, `size`, `env`, `labels`, `from` (a snapshot or a build), `client` |
+| `Sandbox.create(opts)` | a new box, once it runs and its agent answers. `image`, `name`, `size`, `env`, `labels`, `from` (a snapshot or a build), `registryAuth` (a [private image](/docs/concepts/sandboxes#private-images): `{ username, password }`), `client` |
 | `Sandbox.get(idOrName)` | an existing one |
 | `Sandbox.list()` | all of them |
 | `box.refresh()` | read its state again (`box.info`, `box.state`) |

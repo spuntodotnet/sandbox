@@ -11,6 +11,7 @@ import { buildDir, buildLogs, buildRefOf, buildRuns, builderOf, deleted, exited,
 import { GIB, GUEST_KERNEL, SIZES, STATE, maxDiskGb, rootSizeFor, sizeOf } from "./config"
 import { ensureHost } from "./host"
 import { ms, run } from "./host-commands"
+import { checkRegistryAuth } from "./images"
 import { createInBackground, removeVm } from "./lifecycle"
 import { destroyMem } from "./memory"
 import { freeNet, netOf } from "./network"
@@ -36,6 +37,8 @@ export const engine: Engine = {
         return { handle }
       }
       if (existing && existing.state !== "error" && existing.state !== "destroying") throw new SandboxError(`${handle} already exists`, "invalid")
+      // Checked now, the caller's mistake its answer; used in the background, kept nowhere (not in `vm`).
+      const registryAuth = checkRegistryAuth(input.image, input.registryAuth)
       const size = sizeOf(input.size).id
       await assertPoolRoom()
       // A copy takes the size of what it is a copy of.
@@ -61,7 +64,7 @@ export const engine: Engine = {
       save()
       // Fire and forget: an image can take minutes, the platform's budget is 10 s. In a trace of its own.
       const boot = background("sandbox.boot", { ...about, "sandbox.size": size })
-      void serial(handle, () => boot.run(() => createInBackground(vm, input), () => bootOutcome(vm)))
+      void serial(handle, () => boot.run(() => createInBackground(vm, { ...input, registryAuth }), () => bootOutcome(vm)))
       // A `from` this machine does not have (its build was cleaned up by hand, the machine replaced):
       // the box boots the image, and the platform hears it — its build or model is lost, not ready.
       const known = !input.from || !!reg().templates[input.from] || !!reg().builds[input.from]
@@ -208,6 +211,7 @@ export const engine: Engine = {
     const about = { "sandbox.build.id": input.buildId, "sandbox.build.ref": ref, "sandbox.image": input.image }
     return op("build", about, async () => {
       await ensureHost()
+      const registryAuth = checkRegistryAuth(input.image, input.registryAuth)
       let traceId: string | undefined
       if (!reg().builds[ref]) {
         // A builder is a box too.
@@ -229,7 +233,7 @@ export const engine: Engine = {
         save()
         const runner = background("sandbox.build", { ...about, "sandbox.size": b.size, ...(input.artifact ? { "sandbox.build.fetched": true } : {}) })
         traceId = runner.traceId
-        startBuild(b, input, runner)
+        startBuild(b, { ...input, registryAuth }, runner)
       }
       return {
         ref,

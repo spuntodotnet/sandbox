@@ -3,7 +3,10 @@ import { WAKE_PORT } from "./config"
 
 // ── Images: OCI → ext4 zvol ─────────────────────────────────────────────────
 
-/** PID 1 is tini; this is its child. Plain sh + the static busybox: the image may have nothing else. */
+/**
+ * PID 1 is tini; this is its child. Busybox's sh and applets alone (`$B`): the image may have nothing
+ * else — not even a shell, nor an /etc (FROM scratch, distroless).
+ */
 export const GUEST_INIT = String.raw`#!/.spunto/busybox sh
 # Spunto Firecracker guest init (RFC 0039). tini is PID 1, this script its only child.
 # Reads its env from MMDS, runs the platform's bootstrap with it, and watches MMDS for a new
@@ -14,6 +17,10 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 log() { echo "[spunto-init] $*" > /dev/console; }
 
 $B mount -o remount,rw / 2>/dev/null
+# An image FROM scratch, or distroless, may lack what the init writes to (/etc, /var/log) and what a
+# program takes for granted (/tmp, /root): made when missing, never touched when there.
+made() { [ -e "$1" ] || [ -L "$1" ] || { $B mkdir -p "$1" && $B chmod "$2" "$1"; }; }
+made /etc 755; made /var/log 755; made /root 700; made /tmp 1777; made /var/tmp 1777
 mnt() {
   $B mountpoint -q "$3" 2>/dev/null && return 0
   $B mkdir -p "$3"
@@ -60,7 +67,7 @@ grow_fs() {
   for m in /:vda /workspace:vdb; do
     mp=$(echo "$m" | $B cut -d: -f1); d=$(echo "$m" | $B cut -d: -f2)
     $B mountpoint -q "$mp" 2>/dev/null && [ -e /sys/class/block/$d/size ] || continue
-    bs=$($B stat -f -c %S "$mp") && n=$(( $(cat /sys/class/block/$d/size) * 512 / bs )) || continue
+    bs=$($B stat -f -c %S "$mp") && n=$(( $($B cat /sys/class/block/$d/size) * 512 / bs )) || continue
     perl -e 'open(my $f, "<", $ARGV[0]) or die; ioctl($f, 0x40086610, pack("Q", $ARGV[1])) or die' "$mp" "$n" 2>/dev/null ||
       python3 -c 'import fcntl,os,struct,sys;fcntl.ioctl(os.open(sys.argv[1],os.O_RDONLY),0x40086610,struct.pack("Q",int(sys.argv[2])))' "$mp" "$n" 2>/dev/null ||
       resize2fs /dev/$d >/dev/null 2>&1 || log "$mp: could not grow its filesystem to its disk (no perl, python3 or working resize2fs)"
@@ -90,7 +97,14 @@ PIDF=/run/spunto/bootstrap.pid
 AGENTPID=/run/spunto/agent.pid
 AGENTSIG=/run/spunto/agent.signals
 RESUMED=/run/spunto/resumed-at
-running() { [ -s $PIDF ] && kill -0 "$(cat $PIDF)" 2>/dev/null; }
+# Busybox's applets in /run/spunto/bin, for a script run by its sh (an image with none): at the end
+# of PATH, behind whatever the image has.
+applets() {
+  $B mkdir -p /run/spunto/bin
+  $B --install -s /run/spunto/bin 2>/dev/null || for a in $($B --list); do $B ln -sf $B /run/spunto/bin/$a; done
+  PATH=$PATH:/run/spunto/bin
+}
+running() { [ -s $PIDF ] && kill -0 "$($B cat $PIDF)" 2>/dev/null; }
 # A generation's env and bootstrap, into *.new — all or nothing: a read that fails or comes back
 # empty replaces nothing, and the loop tries again. Never a bootstrap without its token.
 fetch() {
@@ -114,25 +128,29 @@ start_bootstrap() {
   $B mv /run/spunto/bootstrap.new /run/spunto/bootstrap
   # Its own session: a new identity stops the whole tree (kill -<pgid>), not the runner it detached.
   # The agent writes its pid where we told it, and the signals it understands: they go to it only.
+  # The image's sh, or busybox's when it has none (FROM scratch, distroless: 2026-12-02, traefik/whoami
+  # "running" with no bootstrap ever started) — then busybox's applets at the end of PATH too.
+  SH=sh; command -v sh >/dev/null 2>&1 || SH="$B sh"
   ( set -a; . /run/spunto/env; SPUNTO_AGENT_PIDFILE=$AGENTPID; SPUNTO_AGENT_SIGNALS_FILE=$AGENTSIG; SPUNTO_AGENT_RESUMED_FILE=$RESUMED; SPUNTO_AGENT_ENV_FILE=/run/spunto/env; set +a; cd /
-    exec $B setsid sh -c 'echo $$ > /run/spunto/bootstrap.pid; exec sh -c "$(cat /run/spunto/bootstrap)"'
+    [ "$SH" = sh ] || applets
+    exec $B setsid $SH -c 'echo $$ > /run/spunto/bootstrap.pid; exec '"$SH"' -c "$(/.spunto/busybox cat /run/spunto/bootstrap)"'
   ) >> /var/log/spunto-bootstrap.log 2>&1 < /dev/null &
-  sleep 0.2
+  $B sleep 0.2
   log "bootstrap started (generation $GEN)"
 }
 stop_bootstrap() {
   running || return 0
-  p=$(cat $PIDF)
+  p=$($B cat $PIDF)
   kill -TERM -"$p" 2>/dev/null
-  for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 -"$p" 2>/dev/null || break; sleep 0.1; done
+  for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 -"$p" 2>/dev/null || break; $B sleep 0.1; done
   kill -KILL -"$p" 2>/dev/null
-  rm -f $PIDF $AGENTPID $AGENTSIG
+  $B rm -f $PIDF $AGENTPID $AGENTSIG
 }
 # The agent, by the pid it wrote — still alive, and still the agent (not a reused pid). USR2 ($1)
 # when the host says the platform let its connection go (a start after a stop) and the agent knows
 # USR2: it dials at once. Otherwise USR1: it probes its connection first.
 signal_agent() {
-  p=$(cat $AGENTPID 2>/dev/null) && [ -n "$p" ] && $B grep -q agent.mjs /proc/"$p"/cmdline 2>/dev/null || return 1
+  p=$($B cat $AGENTPID 2>/dev/null) && [ -n "$p" ] && $B grep -q agent.mjs /proc/"$p"/cmdline 2>/dev/null || return 1
   s=USR1
   [ "$1" = USR2 ] && $B grep -qw USR2 $AGENTSIG 2>/dev/null && s=USR2
   kill -$s "$p" && echo $s
@@ -143,10 +161,10 @@ signal_agent() {
 shutdown() {
   log "shutting down"
   stop_bootstrap
-  sync
+  $B sync
   $B umount /workspace 2>/dev/null
   $B mount -o remount,ro / 2>/dev/null
-  sync
+  $B sync
   $B reboot -f
 }
 trap shutdown INT TERM
@@ -157,7 +175,7 @@ run_build() {
   GEN=$g
   settle
   printf '%s' "$1" | $B base64 -d > /run/spunto/build.sh || { echo "::spunto-fc:build:exit:125" > /dev/console; shutdown; }
-  sh=/bin/bash; [ -x $sh ] || sh=/bin/sh
+  sh=/bin/bash; [ -x $sh ] || sh=/bin/sh; [ -x $sh ] || { sh="$B sh"; applets; }
   echo "::spunto-fc:build:start" > /dev/console
   ( cd /; export HOME=/root; exec $sh /run/spunto/build.sh ) > /dev/console 2>&1 < /dev/null
   echo "::spunto-fc:build:exit:$?" > /dev/console
@@ -171,7 +189,7 @@ run_build() {
 wait_knock() {
   $B timeout 1 $B nc -l -p ${WAKE_PORT} < /dev/null > /dev/null 2>&1
   # Not a knock nor the second gone by (143): the port is taken — a plain sleep, not a busy loop.
-  r=$?; [ $r -eq 0 ] || [ $r -eq 143 ] || sleep 1
+  r=$?; [ $r -eq 0 ] || [ $r -eq 143 ] || $B sleep 1
 }
 # A disk grown under the box (grow, an operator's ctl grow, a load whose RAM knew it smaller):
 # its size changes in /sys, read here every pass without a fork; grow_fs follows.
@@ -256,6 +274,17 @@ $B mountpoint -q /dev || $B mount -t devtmpfs dev /dev
 say() { echo "$*" > /dev/console; }
 fail() { say "::spunto-fc:unpack:error:$*"; $B sync; $B reboot -f; }
 $B ip link set lo up
+# A private image ("auth" after it): the registry's credentials, a Docker config, from MMDS (MMDS v2,
+# busybox nc) onto this VM's tmpfs for crane alone — never the command line, which /proc/cmdline shows.
+if [ "$2" = auth ]; then
+  body() { $B tr -d '\r' | $B sed '1,/^$/d'; }
+  $B ip route add 169.254.169.254 dev eth0 2>/dev/null
+  t=$(printf 'PUT /latest/api/token HTTP/1.0\r\nX-metadata-token-ttl-seconds: 300\r\n\r\n' | $B timeout 5 $B nc 169.254.169.254 80 | body)
+  $B mkdir -p -m 700 /tmp/docker
+  printf 'GET /spunto/auth HTTP/1.0\r\nX-metadata-token: %s\r\n\r\n' "$t" | $B timeout 5 $B nc 169.254.169.254 80 | body | $B base64 -d > /tmp/docker/config.json 2>/dev/null
+  [ -s /tmp/docker/config.json ] || fail "could not read the registry's credentials from MMDS"
+  export DOCKER_CONFIG=/tmp/docker
+fi
 $B mount -t ext4 /dev/vdb /mnt || fail "cannot mount the new disk"
 say "::spunto-fc:unpack:start"
 set -o pipefail

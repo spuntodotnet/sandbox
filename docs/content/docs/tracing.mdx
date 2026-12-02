@@ -63,7 +63,7 @@ Under an operation or a background root, and nowhere else:
 | `engine.ensure_host` | the host's setup (`host.setup: true` on the call that did it), a wait for it otherwise |
 | `engine.pool_room`, `engine.memory_room` | the room checks (`zfs.pool.free_bytes`; `sandbox.size`) |
 | `engine.source` | what a box starts from (`sandbox.from`): waits for a fork's memory |
-| `image.ensure`, `image.resolve`, `image.unpack` | the image's disk (`image.id`, `image.cached`, `image.shared`: another box's unpack waited for), its digest, the pull and extraction in a throwaway microVM |
+| `image.ensure`, `image.resolve`, `image.unpack` | the image's disk (`image.id`, `image.cached`, `image.shared`: another box's unpack waited for, `image.private`: pulled with `registryAuth` — the credentials on no span), its digest, the pull and extraction in a throwaway microVM |
 | `vmm.boot`, `vmm.load`, `vmm.spawn`, `vmm.stop` | a cold boot, a RAM loaded, the VMM's unit, its end |
 | `network.ensure`, `network.remove` | the box's netns, tap, veth, rules, shaping |
 | `jail.make` | the jailer's chroot |
