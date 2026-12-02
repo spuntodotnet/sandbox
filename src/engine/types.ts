@@ -19,18 +19,39 @@ export class SandboxError extends Error {
 /** A size a box can be made at. */
 export type Size = { id: string; label: string; cpus?: number; memoryGb?: number; diskGb?: number }
 
+/**
+ * Credentials for the registry of one image, for one call: what `docker login <registry>` takes. Short
+ * ones (Artifact Registry: `oauth2accesstoken` and an access token of an hour), given again at every
+ * call that pulls: the engine writes them nowhere that lasts — not its registry, not a log, a span or
+ * an error, not a command line (`ps` on the host, `/proc/cmdline` in the unpacker).
+ */
+export type RegistryAuth = {
+  /** The image's registry, as its reference names it: `europe-west1-docker.pkg.dev`, `ghcr.io`, `docker.io`. */
+  registry: string
+  username: string
+  /** A password or a token. */
+  password: string
+}
+
 export type CreateInput = {
   /** The caller's id for the box: its handle is `sbx-<sandboxId>`, its /workspace `ws/<sandboxId>`. */
   sandboxId: string
   /** A name for people (the guest's hostname is made from it). */
   name: string
-  /** An OCI image reference, pulled anonymously: `ubuntu:24.04`, `ghcr.io/org/image@sha256:…`. */
+  /** An OCI image reference, pulled anonymously unless `registryAuth`: `ubuntu:24.04`, `ghcr.io/org/image@sha256:…`. */
   image: string
+  /**
+   * A private image: credentials for its registry. The registry is asked whether they read the image
+   * at every create, its disk cached here or not — a disk unpacked for one caller serves another only
+   * once the registry said yes to that one too, and never a create without them.
+   */
+  registryAuth?: RegistryAuth
   /** One of `SIZES` (`small` when unknown). */
   size?: string
   /**
-   * The box's main process: a shell script the guest's init runs (with `sh -c`) once its env is
-   * read, restarted if it exits, started over when the box takes a new identity.
+   * The box's main process: a shell script the guest's init runs (with `sh -c`: the image's `sh`, or
+   * busybox's when it has none) once its env is read, restarted if it exits, started over when the
+   * box takes a new identity.
    */
   bootstrap: string
   /** Its environment. Must hold `SPUNTO_SANDBOX_TOKEN`: the init never starts a bootstrap without it. */
@@ -64,6 +85,8 @@ export type BuildInput = {
   buildId: string
   /** The base image. */
   image: string
+  /** A private base image: as `CreateInput.registryAuth`. */
+  registryAuth?: RegistryAuth
   /** Self-contained, run as root in a builder microVM of `image`. `::spunto:step:` markers are kept as they are. */
   script: string
   size?: string

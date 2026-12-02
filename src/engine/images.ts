@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto"
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { SandboxError } from "./types"
+import { SandboxError, type RegistryAuth } from "./types"
 import { BIN, DRIVE_ROOT, DRIVE_WS, GUEST_MAC, IMAGE_SIZE, STATE } from "./config"
 import { GUEST_INIT, UNPACK_INIT } from "./guest"
 import { ms, run, sh } from "./host-commands"
@@ -15,9 +16,86 @@ import { annotate, stepOf, untraced } from "./trace"
 /** An image reference as `crane` takes it — and as it goes on the unpacker's kernel command line. */
 export const IMAGE_REF = /^[A-Za-z0-9][A-Za-z0-9._/:@+-]{0,499}$/
 
-/** The image, the init baked into it and the way it was unpacked: a change to either makes a new disk (a running box keeps its own). */
-export const imageIdOf = (image: string) => createHash("sha256").update(`${image}\n${GUEST_INIT}\n${UNPACK_INIT}`).digest("hex").slice(0, 16)
+/**
+ * The image, the init baked into it and the way it was unpacked: a change to either makes a new disk
+ * (a running box keeps its own). A private image's (pulled with `registryAuth`) is another disk than
+ * the same reference pulled anonymously: never served to a create without credentials.
+ */
+export const imageIdOf = (image: string, isPrivate = false) =>
+  createHash("sha256").update(`${image}\n${GUEST_INIT}\n${UNPACK_INIT}${isPrivate ? "\nprivate" : ""}`).digest("hex").slice(0, 16)
 export const imageJobs = new Map<string, Promise<string>>()
+
+// ── Private images: a registry's credentials, for one call ─────────────────
+
+/** The registry a reference is on, as Docker reads it: its first part when it names a host, Docker Hub otherwise. Pure. */
+export function registryOf(image: string) {
+  const first = image.split("/")[0]!
+  return image.includes("/") && /[.:]|^localhost$/.test(first) ? first.toLowerCase() : "docker.io"
+}
+const DOCKER_HUB = new Set(["docker.io", "index.docker.io", "registry-1.docker.io"])
+const sameRegistry = (a: string, b: string) => a === b || (DOCKER_HUB.has(a) && DOCKER_HUB.has(b))
+const REGISTRY = /^[a-z0-9]([a-z0-9.-]{0,252}[a-z0-9])?(:\d{1,5})?$/
+
+/**
+ * `registryAuth` as a caller gave it, checked against its image: credentials for another registry
+ * would not be the ones `crane` uses, and the image would be pulled anonymously under a private name.
+ * Undefined: none given.
+ */
+export function checkRegistryAuth(image: string, auth: unknown): RegistryAuth | undefined {
+  if (auth === undefined || auth === null) return undefined
+  const a = auth as Partial<RegistryAuth>
+  if (typeof a !== "object" || typeof a.registry !== "string" || typeof a.username !== "string" || typeof a.password !== "string")
+    throw new SandboxError("registryAuth: { registry, username, password }, three strings", "invalid")
+  const registry = a.registry.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "")
+  if (!REGISTRY.test(registry)) throw new SandboxError(`registryAuth.registry: not a registry's host (${a.registry.slice(0, 100)})`, "invalid")
+  if (!a.username || !a.password) throw new SandboxError("registryAuth: a username and a password, please", "invalid")
+  // A token of a few KB at most (a GCP access token, a GitHub PAT); never a line break: it goes in a JSON for crane, base64.
+  if (a.username.length > 256 || a.password.length > 16_384 || /[\r\n:]/.test(a.username) || /[\r\n]/.test(a.password))
+    throw new SandboxError("registryAuth: not a username and a password a registry takes", "invalid")
+  if (!sameRegistry(registry, registryOf(image))) throw new SandboxError(`registryAuth is for ${registry}, ${image} is on ${registryOf(image)}`, "invalid")
+  return { registry, username: a.username, password: a.password }
+}
+
+/**
+ * A Docker config holding these credentials alone: how `crane` (go-containerregistry's keychain)
+ * takes them, from `$DOCKER_CONFIG/config.json`. Docker Hub's key is the one Docker writes.
+ */
+export const dockerConfigOf = (auth: RegistryAuth) =>
+  JSON.stringify({ auths: { [DOCKER_HUB.has(auth.registry) ? "https://index.docker.io/v1/" : auth.registry]: { auth: Buffer.from(`${auth.username}:${auth.password}`).toString("base64") } } })
+
+/** What of the credentials could ever show up in a text: taken out of any message the engine gives back. */
+export function scrub(text: string, auth?: RegistryAuth) {
+  if (!auth) return text
+  let out = text
+  for (const secret of [auth.password, Buffer.from(`${auth.username}:${auth.password}`).toString("base64"), Buffer.from(dockerConfigOf(auth)).toString("base64")]) out = out.split(secret).join("…")
+  return out
+}
+
+/**
+ * `fn` with a Docker config of these credentials for a child of the host: a directory of root's
+ * alone in RAM (`/dev/shm`, the temporary directory where there is none), removed as soon as `fn`
+ * is done. Its path goes in the child's environment, never on its command line.
+ */
+export async function withDockerConfig<T>(auth: RegistryAuth, fn: (dir: string) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(existsSync("/dev/shm") ? "/dev/shm" : tmpdir(), "spunto-fc-auth-"))
+  try {
+    writeFileSync(join(dir, "config.json"), dockerConfigOf(auth), { mode: 0o600 })
+    return await fn(dir)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * A registry's no, from `crane`'s own words (which never hold the credentials), as the caller's
+ * error: 401/403 (`UNAUTHORIZED`, `DENIED`) or 404 (`MANIFEST_UNKNOWN`, `NAME_UNKNOWN`). Null: not a refusal.
+ */
+export function refusalOf(image: string, text: string, auth?: RegistryAuth): SandboxError | null {
+  if (/\b(UNAUTHORIZED|DENIED|FORBIDDEN)\b|\b40[13]\b/i.test(text))
+    return new SandboxError(`the registry refuses access to ${image}${auth ? ` with the credentials given for ${auth.registry}` : " (a private image: give registryAuth)"}`, "invalid")
+  if (/\b(MANIFEST_UNKNOWN|NAME_UNKNOWN)\b|\b404\b/.test(text)) return new SandboxError(`the registry has no ${image}${auth ? "" : " (or it is private: give registryAuth)"}`, "invalid")
+  return null
+}
 
 export let unpackerReady: Promise<string> | null = null
 /**
@@ -125,8 +203,12 @@ export const waitInactive = stepOf("vmm.wait_exit", (handle: string, timeoutMs: 
     }),
 )
 
-/** `crane export | tar -x` onto the zvol `dataset` (a fresh ext4), inside a throwaway microVM. */
-export const unpackInVm = stepOf("image.unpack", (image: string, id: string) => ({ "sandbox.image": image, "image.id": id }))(async function unpackInVm(image: string, id: string, dataset: string) {
+/**
+ * `crane export | tar -x` onto the zvol `dataset` (a fresh ext4), inside a throwaway microVM. A
+ * private image's credentials go to it through MMDS, as a Docker config: its command line only says
+ * there are some (`auth`) — what it holds is in its /proc/cmdline, and on the host in `ps`.
+ */
+export const unpackInVm = stepOf("image.unpack", (image: string, id: string) => ({ "sandbox.image": image, "image.id": id }))(async function unpackInVm(image: string, id: string, dataset: string, auth?: RegistryAuth) {
   if (!IMAGE_REF.test(image)) throw new SandboxError(`not an image reference: ${image}`, "invalid")
   const rootfs = await ensureUnpacker()
   const handle = `unpack-${id}`
@@ -137,17 +219,24 @@ export const unpackInVm = stepOf("image.unpack", (image: string, id: string) => 
   releasing.add(net)
   try {
     await spawn({ handle, net, memMib: 1024, vcpus: 2, root: rootfs, rootReadOnly: true, ws: dev(dataset), description: `Spunto image unpacker (${image})`, console: log })
-    await fc(handle, "PUT", "/boot-source", { kernel_image_path: kernelPathOf(), boot_args: kernelArgs({ init: "/init", readOnly: true, args: [image] }) })
+    await fc(handle, "PUT", "/boot-source", { kernel_image_path: kernelPathOf(), boot_args: kernelArgs({ init: "/init", readOnly: true, args: auth ? [image, "auth"] : [image] }) })
     await fc(handle, "PUT", "/drives/root", { drive_id: "root", path_on_host: DRIVE_ROOT, is_root_device: true, is_read_only: true })
     await fc(handle, "PUT", "/drives/ws", { drive_id: "ws", path_on_host: DRIVE_WS, is_root_device: false, is_read_only: false })
     await fc(handle, "PUT", "/machine-config", { vcpu_count: 2, mem_size_mib: 1024 })
     await fc(handle, "PUT", "/network-interfaces/eth0", { iface_id: "eth0", host_dev_name: "tap0", guest_mac: GUEST_MAC })
+    if (auth) {
+      // Firecracker logs an API call's body, but never /mmds's; the span has its path alone.
+      await fc(handle, "PUT", "/mmds/config", { version: "V2", network_interfaces: ["eth0"] })
+      await fc(handle, "PUT", "/mmds", { spunto: { auth: Buffer.from(dockerConfigOf(auth)).toString("base64") } })
+    }
     await fc(handle, "PUT", "/actions", { action_type: "InstanceStart" })
     if (!(await waitInactive(handle, 15 * 60_000))) throw new SandboxError("unpacking the image took more than 15 min")
     const lines = new ConsoleTail(log).read(true)
     if (lines.includes("::spunto-fc:unpack:done")) return
     const error = lines.find((l) => l.startsWith("::spunto-fc:unpack:error:"))?.slice("::spunto-fc:unpack:error:".length)
-    const tail = lines.filter((l) => l.trim() && !l.startsWith("::spunto-fc:")).slice(-15).join("\n")
+    const tail = scrub(lines.filter((l) => l.trim() && !l.startsWith("::spunto-fc:")).slice(-15).join("\n"), auth)
+    const refused = refusalOf(image, tail, auth)
+    if (refused) throw refused
     throw new SandboxError(`could not unpack ${image}: ${error ?? "the unpacker stopped without finishing"}${tail ? `\n${tail}` : ""}`)
   } finally {
     await stopVmm(handle)
@@ -189,6 +278,37 @@ export function digestOf(image: string): Promise<string | null> {
   return digest
 }
 
+/** Digests asked with credentials, by reference and credentials (a hash of them, in memory only): one caller's yes is never another's. */
+export const authorizedDigests = new Map<string, { at: number; digest: Promise<string> }>()
+
+/**
+ * What `image` is now, asked of its registry **with these credentials** (`crane digest`, on the host,
+ * a Docker config of them in its environment): the registry's yes to this caller, a digest by
+ * reference included. Throws what the caller should read — refused, unknown, unreachable — never
+ * `null`: a private image is never taken from what this machine has without the registry's word.
+ */
+export function authorizedDigestOf(image: string, auth: RegistryAuth): Promise<string> {
+  if (!IMAGE_REF.test(image)) return Promise.reject(new SandboxError(`not an image reference: ${image}`, "invalid"))
+  if (unreachableRegistry(image)) return Promise.reject(new SandboxError(`${registryOf(image)} is an address no box reaches`, "invalid"))
+  const key = createHash("sha256").update(`${image}\0${auth.registry}\0${auth.username}\0${auth.password}`).digest("hex")
+  const cached = authorizedDigests.get(key)
+  if (cached && Date.now() - cached.at < DIGEST_TTL_MS) return cached.digest
+  const digest = withDockerConfig(auth, (dir) => run(BIN("crane"), ["digest", image], { timeoutMs: 30_000, env: { DOCKER_CONFIG: dir } })).then(
+    (out) => {
+      if (!DIGEST.test(out.trim())) throw new SandboxError(`${registryOf(image)} gave no digest for ${image}`)
+      return out.trim()
+    },
+    (err) => {
+      const text = scrub(err instanceof Error ? err.message : String(err), auth)
+      throw refusalOf(image, text, auth) ?? new SandboxError(`could not ask ${registryOf(image)} about ${image}: ${text.split("\n").pop()!.slice(-300)}`)
+    },
+  )
+  authorizedDigests.set(key, { at: Date.now(), digest })
+  // A failure is not remembered: the next box asks again.
+  void digest.catch(() => authorizedDigests.get(key)?.digest === digest && authorizedDigests.delete(key))
+  return digest
+}
+
 /** A reference whose registry is an address of a range boxes never reach (`BLOCKED_DESTINATIONS`, loopback). Pure. */
 export function unreachableRegistry(image: string) {
   const host = image.split("/")[0]!
@@ -209,15 +329,29 @@ export function unreachableRegistry(image: string) {
  * with a digest already is its own key; a registry that cannot answer leaves the newest disk of the
  * reference this machine has, or the reference unpacked as it is.
  */
-export const resolveImage = stepOf("image.resolve", (image: string) => ({ "sandbox.image": image }))(async function resolveImage(image: string): Promise<{ id: string; pull: string; digest?: string }> {
+export const resolveImage = stepOf("image.resolve", (image: string) => ({ "sandbox.image": image }))(async function resolveImage(
+  image: string,
+  auth?: RegistryAuth,
+): Promise<{ id: string; pull: string; digest?: string; private?: true }> {
+  // A private image: the registry says yes to these credentials every time, its disk here or not —
+  // knowing the reference is not enough (another org's, a create without credentials). Its answer is
+  // also the disk's key. Not a moment's cache of ours past a minute: a token revoked is a no within one.
+  if (auth) {
+    const digest = await authorizedDigestOf(image, auth)
+    const at = image.indexOf("@")
+    if (at >= 0 && image.slice(at + 1) !== digest) throw new SandboxError(`${registryOf(image)} gives ${digest} for ${image}`)
+    const pull = at >= 0 ? image : `${repositoryOf(image)}@${digest}`
+    return { id: imageIdOf(pull, true), pull, digest, private: true }
+  }
   if (image.includes("@")) return { id: imageIdOf(image), pull: image }
   const digest = await digestOf(image)
   if (digest) {
     const pull = `${repositoryOf(image)}@${digest}`
     return { id: imageIdOf(pull), pull, digest }
   }
+  // Never a disk pulled with credentials: that one is the registry's to give, not this machine's.
   const newest = Object.values(reg().images)
-    .filter((i) => i.image === image && i.state === "ready")
+    .filter((i) => i.image === image && i.state === "ready" && !i.private)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
   return newest ? { id: newest.id, pull: image, digest: newest.digest } : { id: imageIdOf(image), pull: image }
 })
@@ -226,9 +360,9 @@ export const resolveImage = stepOf("image.resolve", (image: string) => ({ "sandb
  * The disks of `image` an unpack of a newer digest replaces. Destroyed by `destroyDataset`, which
  * hands an `@ready` that boxes or builds are clones of to one of them first: they keep their blocks.
  */
-export async function dropSuperseded(image: string, keep: string) {
+export async function dropSuperseded(image: string, keep: string, isPrivate = false) {
   for (const old of Object.values(reg().images)) {
-    if (old.image !== image || old.id === keep || imageJobs.has(old.id)) continue
+    if (old.image !== image || old.id === keep || !!old.private !== isPrivate || imageJobs.has(old.id)) continue
     try {
       await destroyDataset(ds.image(old.id))
       delete reg().images[old.id]
@@ -241,9 +375,13 @@ export async function dropSuperseded(image: string, keep: string) {
 }
 
 /** The image unpacked on a zvol, snapshotted `@ready` — every box's root is a clone of it. */
-export const ensureImage = stepOf("image.ensure", (image: string) => ({ "sandbox.image": image }))(async function ensureImage(image: string, progress: (step: string) => void): Promise<string> {
-  const { id, pull, digest } = await resolveImage(image)
-  annotate({ "image.id": id, ...(digest ? { "image.digest": digest } : {}) })
+export const ensureImage = stepOf("image.ensure", (image: string) => ({ "sandbox.image": image }))(async function ensureImage(
+  image: string,
+  progress: (step: string) => void,
+  auth?: RegistryAuth,
+): Promise<string> {
+  const { id, pull, digest, private: isPrivate } = await resolveImage(image, auth)
+  annotate({ "image.id": id, ...(digest ? { "image.digest": digest } : {}), ...(isPrivate ? { "image.private": true } : {}) })
   const known = reg().images[id]
   if (known?.state === "ready") {
     if (await exists(`${ds.image(id)}@ready`)) {
@@ -270,13 +408,13 @@ export const ensureImage = stepOf("image.ensure", (image: string) => ({ "sandbox
       await run("mkfs.ext4", ["-q", "-F", "-L", "spunto-root", dev(dataset)], { timeoutMs: 120_000 })
       progress("pulling and unpacking the image (in a microVM)")
       const t0 = performance.now()
-      await unpackInVm(pull, id, dataset)
+      await unpackInVm(pull, id, dataset, auth)
       await run("zfs", ["snapshot", `${dataset}@ready`])
       const bytes = Number((await run("zfs", ["get", "-Hp", "-o", "value", "used", dataset])).trim())
-      reg().images[id] = { id, image, ...(digest ? { digest } : {}), state: "ready", bytes, createdAt: new Date().toISOString() }
+      reg().images[id] = { id, image, ...(digest ? { digest } : {}), ...(isPrivate ? { private: true as const } : {}), state: "ready", bytes, createdAt: new Date().toISOString() }
       save()
       console.log(`[firecracker] image ${pull} unpacked in ${ms(t0)} ms (${Math.round(bytes / 1024 ** 2)} MB)`)
-      if (digest) await dropSuperseded(image, id)
+      if (digest) await dropSuperseded(image, id, !!isPrivate)
       return id
     })().finally(() => imageJobs.delete(id))
     imageJobs.set(id, job)

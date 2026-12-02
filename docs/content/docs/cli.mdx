@@ -24,6 +24,7 @@ and exit with its code.
 | `-e KEY=VALUE` | its environment (repeat); `-e KEY` takes the value from here |
 | `--from <snapshot\|build>` | start from a snapshot (its image too) or a build |
 | `--rm` | with a command: destroy the sandbox once it ends |
+| `--registry-user <u> --registry-password-stdin` | a [private image](/docs/concepts/sandboxes#private-images): its registry's credentials, the password on stdin (`gcloud auth print-access-token \| sbx run europe-west1-docker.pkg.dev/… --registry-user oauth2accesstoken --registry-password-stdin`); `sbx build` takes them too |
 | `-it` | with a command: a terminal |
 
 ```sh

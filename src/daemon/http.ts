@@ -115,10 +115,11 @@ const routes: Route[] = [
     "POST",
     /^\/v1\/builds$/,
     async ({ req }) => {
-      const b = await body<{ image?: string; script?: string; size?: string }>(req)
+      const b = await body<{ image?: string; script?: string; size?: string; registryAuth?: svc.CreateRequest["registryAuth"] }>(req)
       if (!b.image || !b.script) throw new SandboxError("an image and a script, please", "invalid")
       const id = newId("bld-")
-      const started = await engine.build({ buildId: id, image: b.image, script: b.script, size: b.size })
+      const registryAuth = svc.registryAuthOf(b.image, b.registryAuth)
+      const started = await engine.build({ buildId: id, image: b.image, script: b.script, size: b.size, ...(registryAuth ? { registryAuth } : {}) })
       db().builds[id] = { id, ref: started.ref, image: b.image, size: b.size ?? "small", createdAt: new Date().toISOString() }
       persist()
       return { id, ref: started.ref }

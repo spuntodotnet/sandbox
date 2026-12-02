@@ -54,7 +54,9 @@ No IPv6 in the boxes: a namespace forwards none (it has no rule for it, nothing 
   parses its filesystem. Nor does its udev: no blkid of the boxes' zvols (a label the host's fstab
   names, an LVM volume, an md array it would assemble), no partition of theirs (`volmode=dev`).
   On a machine set up before 0.1.2, `zfs set volmode=dev <pool>/spunto` at a quiet time.
-- Images are pulled anonymously: private registries are not supported yet.
+- A private image's credentials (`registryAuth`) reach the unpacker through MMDS, never its command
+  line, and are kept nowhere. Its disk serves only a create whose credentials the registry has just
+  said yes to: knowing the reference is not enough — [Private images](/docs/concepts/sandboxes#private-images).
 
 ## Identity and secrets
 

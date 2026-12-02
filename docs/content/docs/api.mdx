@@ -28,7 +28,7 @@ done; `?wait=false` answers at once, and `GET` follows (`state`, `transition`).
 | | |
 |---|---|
 | `GET /v1/sandboxes` | list |
-| `POST /v1/sandboxes` | make one: `{ image, name?, size?, env?, labels?, from? }` |
+| `POST /v1/sandboxes` | make one: `{ image, name?, size?, env?, labels?, from?, registryAuth? }` — a [private image](/docs/concepts/sandboxes#private-images): `registryAuth: { username, password, registry? }` |
 | `GET /v1/sandboxes/{id}` | one |
 | `DELETE /v1/sandboxes/{id}` | destroy |
 | `POST /v1/sandboxes/{id}/pause` | stop, keeping its memory |
@@ -64,7 +64,7 @@ A sandbox:
 | | |
 |---|---|
 | `GET /v1/snapshots` · `GET/DELETE /v1/snapshots/{id}` | `{ id, name, sandboxId, kind: memory\|disks, state: pending\|ready\|error }` |
-| `POST /v1/builds` | `{ image, script, size? }` → `{ id }` |
+| `POST /v1/builds` | `{ image, script, size?, registryAuth? }` → `{ id }` |
 | `GET /v1/builds/{id}?cursor=` | `{ state, phase, log, cursor }` — the log from `cursor` on |
 | `DELETE /v1/builds/{id}` | |
 | `GET /v1/host` | the kernel, the pool, the memory the boxes hold, network limits, usage per box |

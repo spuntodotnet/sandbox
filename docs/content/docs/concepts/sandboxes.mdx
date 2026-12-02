@@ -72,4 +72,34 @@ goes back to the host (a balloon's free page reporting). See [Resources](/docs/c
   the API (names only).
 - **Its hostname** is its name. Its DNS resolvers are 1.1.1.1 and 8.8.8.8.
 - **Docker works inside** (the kernel has what it needs): install it in the image or at runtime.
-- An image only needs a `/bin/sh`.
+- An image needs nothing of its own: one `FROM scratch` or distroless gets an `/etc`, a `/tmp`, a
+  `/root`, and its bootstrap runs under busybox's `sh` (busybox's applets at the end of its `PATH`).
+
+## Private images
+
+`registryAuth` gives the credentials of the image's registry, as `docker login` takes them:
+
+```json
+{
+  "image": "europe-west1-docker.pkg.dev/my-project/my-repo/app:1",
+  "registryAuth": { "registry": "europe-west1-docker.pkg.dev", "username": "oauth2accesstoken", "password": "<gcloud auth print-access-token>" }
+}
+```
+
+| | |
+|---|---|
+| `registry` | the image's registry, as its reference names it (the daemon's API and the SDK fill it in from the image when absent; Docker Hub is `docker.io`) |
+| `username`, `password` | Artifact Registry: `oauth2accesstoken` and an access token; GHCR: a user and a token with `read:packages`; Docker Hub: a user and an access token |
+
+- **Asked at every create**, the image's disk on the machine or not: `crane digest`, on the host, with
+  these credentials. A disk pulled with credentials is given only to a create the registry has just
+  said yes to — never to one without credentials, never to someone who only knows the reference. A
+  revoked token is a refusal at the next create.
+- **Kept nowhere**: not in the engine's registry, the daemon's store, a log, a trace or an error; not
+  on a command line. On the host they are a Docker config of root's in `/dev/shm` while `crane` runs;
+  in the unpacker microVM, they come through MMDS.
+- **A refusal is an error of the create**: `the registry refuses access to <image> with the
+  credentials given for <registry>` (401, 403), `the registry has no <image>` (404); credentials for
+  another registry than the image's are refused at once (`invalid`).
+- A build takes them too (`POST /v1/builds`, `{ image, script, registryAuth }`). A box made from a
+  snapshot or a build pulls nothing.

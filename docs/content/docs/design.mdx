@@ -26,6 +26,13 @@ registry.
 - A disk's id is the hash of the image (by digest: a moved tag is a new disk), the init **and the
   unpacker's init**: change either and a new disk is made. That is why they are frozen (a test pins
   their hash).
+- **A private image** (`registryAuth`) is pulled with credentials the caller gives at each call,
+  through MMDS to the unpacker (never its command line) and a Docker config in `/dev/shm` for the
+  host's `crane digest`. Its disk is another than the same reference pulled anonymously, and it is
+  shared between callers only through the registry: every create asks it, with its own credentials,
+  what the reference is now — a no is the create's error, a yes is the disk's key. The engine has no
+  notion of an org; the registry is the authority on who reads an image, and a revoked token is
+  refused at the next create, disk cached or not.
 - **Our kernel**: Firecracker's CI config for 6.18 plus what Docker needs (moby's `check-config.sh`:
   the four legacy iptables tables for IPv4 and IPv6 — `raw` included, which Docker 29 needs for every
   published port — nftables, IPVS, `br_netfilter`, VXLAN, user namespaces, seccomp, TUN, FUSE,
@@ -35,7 +42,8 @@ registry.
   it; a RAM of another kernel is loaded once more, shut down cleanly, then booted on the new one.
 - **No systemd in the guest**: tini as PID 1, a busybox shell init that mounts, writes resolv.conf and
   `/etc/hosts` when the image has none, switches iptables to `-nft` when an image forces legacy,
-  reads MMDS, runs the bootstrap.
+  reads MMDS, runs the bootstrap — with the image's `sh`, or busybox's for an image with none
+  (`FROM scratch`, distroless: until 2026-12-02 such a box ran with no bootstrap ever started).
 
 ## § 4.2 Disks: ZFS
 

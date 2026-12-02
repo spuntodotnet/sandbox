@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import { unreachableRegistry } from "../src/engine/images"
 import { ZVOL_RULE } from "../src/engine/host"
-import { BALLOON, BuildLog, ConsoleTail, GUEST_INIT, GUEST_KERNEL, IMAGE_REF, UNPACK_INIT, _test, admitMibFor, buildRefOf, droppableCache, kernelArgs, memoryRoom, netOf, repositoryOf, uplinkAddresses } from "../src/engine"
+import { BALLOON, BuildLog, ConsoleTail, GUEST_INIT, GUEST_KERNEL, IMAGE_REF, UNPACK_INIT, _test, checkRegistryAuth, dockerConfigOf, refusalOf, registryOf, scrub, admitMibFor, buildRefOf, droppableCache, kernelArgs, memoryRoom, netOf, repositoryOf, uplinkAddresses } from "../src/engine"
 
 describe("Firecracker backend", () => {
   it("gives every box its own /30, and never the same interface twice", () => {
@@ -184,6 +184,52 @@ describe("Firecracker backend — builds and the unpacker", () => {
 })
 
 
+describe("private images: registryAuth", () => {
+  const AR = "europe-west1-docker.pkg.dev/proj/repo/app:1"
+  const auth = { registry: "europe-west1-docker.pkg.dev", username: "oauth2accesstoken", password: "ya29.secret" }
+  it("knows an image's registry as Docker does", () => {
+    expect(registryOf(AR)).toBe("europe-west1-docker.pkg.dev")
+    expect(registryOf("node:24")).toBe("docker.io")
+    expect(registryOf("library/node:24")).toBe("docker.io")
+    expect(registryOf("localhost:5000/a")).toBe("localhost:5000")
+    expect(registryOf("GHCR.io/a/b")).toBe("ghcr.io")
+  })
+  it("takes credentials for the image's registry, and nothing else", () => {
+    expect(checkRegistryAuth(AR, undefined)).toBeUndefined()
+    expect(checkRegistryAuth(AR, auth)).toEqual(auth)
+    expect(checkRegistryAuth(AR, { ...auth, registry: "https://Europe-West1-docker.pkg.dev/" })).toEqual(auth)
+    // Docker Hub has several names.
+    expect(checkRegistryAuth("acme/app", { ...auth, registry: "index.docker.io" })?.registry).toBe("index.docker.io")
+    for (const bad of [{ ...auth, registry: "ghcr.io" }, { ...auth, password: "" }, { ...auth, username: "a:b" }, { ...auth, password: "x\ny" }, { registry: auth.registry }, "user:pass", { ...auth, registry: "a b" }])
+      expect(() => checkRegistryAuth(AR, bad), JSON.stringify(bad)).toThrow(expect.objectContaining({ code: "invalid" }))
+  })
+  it("gives crane a Docker config of them alone, under the key Docker writes", () => {
+    expect(JSON.parse(dockerConfigOf(auth))).toEqual({ auths: { "europe-west1-docker.pkg.dev": { auth: Buffer.from("oauth2accesstoken:ya29.secret").toString("base64") } } })
+    expect(Object.keys(JSON.parse(dockerConfigOf({ ...auth, registry: "docker.io" })).auths)).toEqual(["https://index.docker.io/v1/"])
+  })
+  it("reads a registry's no in crane's words, and takes the credentials out of any text", () => {
+    expect(refusalOf(AR, "GET https://x/v2/token: UNAUTHORIZED: authentication failed", auth)?.message).toBe(`the registry refuses access to ${AR} with the credentials given for ${auth.registry}`)
+    expect(refusalOf(AR, "HEAD https://x/v2/a/manifests/1: unexpected status code 403 Forbidden")).toMatchObject({ code: "invalid", message: expect.stringMatching(/refuses access.*give registryAuth/) })
+    expect(refusalOf(AR, "MANIFEST_UNKNOWN: Requested entity was not found.")?.message).toMatch(/^the registry has no /)
+    expect(refusalOf(AR, "dial tcp: lookup x: no such host")).toBeNull()
+    expect(scrub(`a ya29.secret b ${Buffer.from("oauth2accesstoken:ya29.secret").toString("base64")}`, auth)).toBe("a … b …")
+  })
+  it("keeps a private image's disk apart from the same reference pulled anonymously", () => {
+    expect(_test.imageIdOf("a@sha256:1", true)).not.toBe(_test.imageIdOf("a@sha256:1"))
+    expect(_test.imageIdOf("a@sha256:1", false)).toBe(_test.imageIdOf("a@sha256:1"))
+  })
+})
+
+describe("an image with no shell (FROM scratch, distroless)", () => {
+  it("gets its bootstrap run by busybox's sh, and the directories the init writes to", () => {
+    expect(GUEST_INIT).toContain(`SH=sh; command -v sh >/dev/null 2>&1 || SH="$B sh"`)
+    expect(GUEST_INIT).toContain("made /etc 755; made /var/log 755; made /root 700; made /tmp 1777; made /var/tmp 1777")
+    // Every tool of the init's own is busybox's: none of the image's but the optional ones (perl, python3, resize2fs, update-alternatives).
+    const bare = GUEST_INIT.split("\n").filter((l) => !l.trim().startsWith("#")).flatMap((l) => [...l.matchAll(/(?:^|[;&|(]|\$\(|\bdo|\bthen|\belse|\|\|)\s*(cat|sleep|rm|sync|mv|cp|grep|sed|mkdir|ln|head|tr|cut|date|chmod|stat|mount|umount|reboot|timeout|nc|base64|cmp|setsid|hostname|ip)\b/g)].map((m) => `${m[1]}: ${l.trim()}`))
+    expect(bare).toEqual([])
+  })
+})
+
 describe("the guest kernel", () => {
   it("pins what kernel/ builds: its version and its sha256", () => {
     const dir = join(__dirname, "../kernel")
@@ -200,7 +246,7 @@ describe("what is baked into every image's disk", () => {
   // allowed — on purpose, with this hash updated in the same commit, and said in the changelog.
   it("keeps the guest's init and the unpacker's byte for byte", () => {
     const { createHash } = require("node:crypto") as typeof import("node:crypto")
-    expect(createHash("sha256").update(`${GUEST_INIT}\n${UNPACK_INIT}`).digest("hex")).toBe("ec384eb9fec57f285c8652be6ed260bd4eb5e8e4a8c86c1f281548698e7e0cfb")
+    expect(createHash("sha256").update(`${GUEST_INIT}\n${UNPACK_INIT}`).digest("hex")).toBe("fe3bffc8ee2aef54a6a07d1f67e77533c247638043921097ce67ff766d0d4e98")
   })
 })
 
