@@ -50,7 +50,13 @@ export const GW_MAC = "06:00:ac:10:00:01"
 export const DRIVE_ROOT = `${STATE}/drive/root`
 export const DRIVE_WS = `${STATE}/drive/ws`
 
+/**
+ * Smallest first. `nano` and `micro` are for what barely needs a machine — a little web service, a
+ * worker, a small database: the guest's kernel, init and agent take some 30 MB of their RAM.
+ */
 export const SIZES: (Size & { vcpus: number; memMib: number })[] = [
+  { id: "nano", label: "Nano — 1 vCPU, 512 MB", cpus: 1, memoryGb: 0.5, vcpus: 1, memMib: 512 },
+  { id: "micro", label: "Micro — 1 vCPU, 1 GB", cpus: 1, memoryGb: 1, vcpus: 1, memMib: 1024 },
   { id: "small", label: "Small — 1 vCPU, 2 GB", cpus: 1, memoryGb: 2, vcpus: 1, memMib: 2048 },
   { id: "default", label: "Default — 2 vCPU, 4 GB", cpus: 2, memoryGb: 4, vcpus: 2, memMib: 4096 },
   { id: "large", label: "Large — 4 vCPU, 8 GB", cpus: 4, memoryGb: 8, vcpus: 4, memMib: 8192 },
@@ -58,7 +64,7 @@ export const SIZES: (Size & { vcpus: number; memMib: number })[] = [
 ]
 
 /** A size by its id — `small` for one this machine does not know (what a box asked for nothing gets). */
-export const sizeOf = (id?: string) => SIZES.find((s) => s.id === id) ?? SIZES[0]!
+export const sizeOf = (id?: string) => SIZES.find((s) => s.id === id) ?? SIZES.find((s) => s.id === "small")!
 
 /**
  * A box's system disk, by size. Room for features, Docker's images and build cache, `apt`, caches:
@@ -70,7 +76,7 @@ export const sizeOf = (id?: string) => SIZES.find((s) => s.id === id) ?? SIZES[0
  * Until 2026-10-11 `SPUNTO_FC_ROOT_SIZE` was the image's filesystem size (now `SPUNTO_FC_IMAGE_SIZE`):
  * a machine that set it to 10G for that gets 10 GB boxes again, hence the warning below.
  */
-export const ROOT_GB: Record<string, number> = { small: 40, default: 40, large: 50, xlarge: 60 }
+export const ROOT_GB: Record<string, number> = { nano: 20, micro: 20, small: 40, default: 40, large: 50, xlarge: 60 }
 export const rootSizeFor = (size: string) => process.env.SPUNTO_FC_ROOT_SIZE ?? `${ROOT_GB[size] ?? 40}G`
 if (process.env.SPUNTO_FC_ROOT_SIZE && !process.env.SPUNTO_FC_IMAGE_SIZE)
   console.warn(`[firecracker] SPUNTO_FC_ROOT_SIZE=${process.env.SPUNTO_FC_ROOT_SIZE} is every box's system disk now, not the image's filesystem (SPUNTO_FC_IMAGE_SIZE)`)

@@ -65,7 +65,7 @@ export type CreateOptions = {
   /** Any OCI image: `ubuntu:24.04`, `node:24`, `ghcr.io/you/image@sha256:…`. Not needed with `from`. */
   image?: string
   name?: string
-  /** `small` (1 vCPU, 2 GB), `default` (2, 4), `large` (4, 8), `xlarge` (8, 16). */
+  /** `nano` (1 vCPU, 512 MB), `micro` (1, 1 GB), `small` (1, 2 GB), `default` (2, 4), `large` (4, 8), `xlarge` (8, 16). */
   size?: string
   env?: Record<string, string>
   labels?: Record<string, string>
