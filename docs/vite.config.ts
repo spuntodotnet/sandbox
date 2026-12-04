@@ -9,6 +9,7 @@ import remarkGfm from 'remark-gfm'
 import remarkMdxFrontmatter from 'remark-mdx-frontmatter'
 import { defineConfig, runnerImport, type Plugin } from 'vite'
 import { codeMeta, rehypeToc } from './lib/mdx-plugins.ts'
+import { siteUrl } from './lib/shared.ts'
 
 // The brand kit (the home) and the design system ship TypeScript source: the server builds compile them instead of
 // leaving them to Node.
@@ -79,17 +80,9 @@ export default defineConfig({
     tailwind(),
     boiler({
       app: 'app.tsx',
-      // `vite build` also writes dist/static, the site as files (served by nginx: ../Dockerfile). The links lead the
-      // export to every page; each page's .md and Open Graph image are named here too — the image is only named by
-      // its og:image, which Boiler 0.12 doesn't follow (`export: { origin }` would: spuntodotnet/boiler#34).
-      export: {
-        paths: () =>
-          mdxFiles().flatMap((f) => {
-            const slug = f.slice(0, -4).replace(/(^|\/)index$/, '')
-            const doc = slug ? `/docs/${slug}` : '/docs'
-            return [doc, `/llms.mdx${doc}.md`, `/og${doc}/image.png`]
-          }),
-      },
+      // `vite build` also writes dist/static, the site as files (served by nginx: ../Dockerfile), rendered at the
+      // site's address: what the pages point to there — each other, their .md, their og:image — is exported with them.
+      export: { origin: siteUrl },
     }),
   ],
   // MDX and Shiki take their time: rolldown's table of the slow plugins says only that, at every build
