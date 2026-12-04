@@ -13,7 +13,7 @@ const HELP = `sbx — Firecracker microVMs on this machine (Spunto Sandbox ${VER
 
 Sandboxes
   sbx run <image> [opts] [-- cmd…]   make a sandbox and wait until it runs (then run cmd in it)
-      --name <n>  --size small|default|large|xlarge  -e KEY=VALUE  --from <snapshot>  --rm
+      --name <n>  --size nano|micro|small|default|large|xlarge  -e KEY=VALUE  --from <snapshot>  --rm
       --registry-user <u> --registry-password-stdin   a private image (its registry's credentials)
   sbx ls                             list sandboxes
   sbx inspect <sandbox>              everything about one (JSON)

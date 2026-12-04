@@ -29,9 +29,12 @@ take the same free memory. A box the OOM killer took anyway is `error`, with the
 
 On every VMM's unit:
 
-- `CPUQuota` = its vCPUs + 0.5 (the VMM's own threads): never more than its size, even on an idle machine;
+- `CPUQuota` = its cores + 0.5 × min(cores, 1) (the VMM's own threads, which work as much as the box
+  does): never more than its size, even on an idle machine. A size's cores are its vCPUs from `small`
+  up; Firecracker only gives whole vCPUs, so a `nano` sees one CPU (`nproc` is 1) and runs a quarter
+  of it (`CPUQuota=38%`), a `micro` half of it (`75%`);
 - `CPUWeight=100` for every box, whatever its size: under contention, each box that wants CPU gets
-  an equal share, up to its vCPUs. A weight per vCPU would have given an 8-vCPU box eight times its
+  an equal share, up to its cores. A weight per vCPU would have given an 8-vCPU box eight times its
   1-vCPU neighbour's share — what happened before, measured.
 
 `SPUNTO_FC_CPU_LIMITS=0`, `SPUNTO_FC_CPU_MARGIN`, `SPUNTO_FC_CPU_WEIGHT` (`vcpu` for a weight per vCPU).

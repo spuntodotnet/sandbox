@@ -89,11 +89,11 @@ export async function fetchKernel() {
  * killer took, a machine rebooted) removed.
  */
 export async function settleRunningVmms() {
-  const vcpusOf = new Map<string, number>()
-  for (const vm of Object.values(reg().vms)) vcpusOf.set(unitOf(vm.handle), sizeOf(vm.size).vcpus)
-  for (const b of Object.values(reg().builds)) vcpusOf.set(unitOf(builderOf(b.ref)), sizeOf(b.size).vcpus)
-  for (const [unit, vcpus] of vcpusOf) {
-    const limits = cpuLimits(vcpus)
+  const coresOf = new Map<string, number>()
+  for (const vm of Object.values(reg().vms)) coresOf.set(unitOf(vm.handle), sizeOf(vm.size).cpus)
+  for (const b of Object.values(reg().builds)) coresOf.set(unitOf(builderOf(b.ref)), sizeOf(b.size).cpus)
+  for (const [unit, cores] of coresOf) {
+    const limits = cpuLimits(cores)
     if (!limits.length || !(await ok(run("systemctl", ["is-active", "--quiet", unit])))) continue
     await run("systemctl", ["set-property", "--runtime", unit, ...limits]).catch((err) => console.warn(`[firecracker] ${unit}: CPU limits not set (${err instanceof Error ? err.message : err})`))
   }

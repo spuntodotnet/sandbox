@@ -92,6 +92,8 @@ export type Launch = {
   net: number
   memMib: number
   vcpus: number
+  /** The cores it may use (`CPUQuota`): its vCPUs, or less (a `nano`'s quarter). */
+  cores: number
   root: string
   ws: string
   /** The root drive is opened read-only (the unpacker's, shared). */
@@ -127,7 +129,7 @@ export const spawn = stepOf("vmm.spawn", (l: Launch) => ({ "sandbox.handle": l.h
     // The guest's RAM plus the VMM's own: a box that touches all of its memory still fits.
     `-p`, `MemoryMax=${l.memMib + 256}M`,
     `-p`, "MemorySwapMax=0",
-    ...cpuLimits(l.vcpus).flatMap((p) => ["-p", p]),
+    ...cpuLimits(l.cores).flatMap((p) => ["-p", p]),
     `-p`, `ExecStopPost=${STATE}/exited.sh ${exitFileOf(l.handle)}`,
     ...(l.console ? ["-p", `StandardOutput=append:${l.console}`, "-p", "StandardError=journal"] : []),
     ...(JAILED
@@ -151,7 +153,7 @@ export const spawn = stepOf("vmm.spawn", (l: Launch) => ({ "sandbox.handle": l.h
 
 export async function spawnVmm(vm: Vm) {
   const size = sizeOf(vm.size)
-  await spawn({ handle: vm.handle, net: vm.net, memMib: size.memMib, vcpus: size.vcpus, root: dev(ds.root(vm.handle)), ws: dev(ds.ws(vm.sandboxId)), description: `Spunto sandbox ${vm.sandboxId} (${vm.name})`, sandboxId: vm.sandboxId })
+  await spawn({ handle: vm.handle, net: vm.net, memMib: size.memMib, vcpus: size.vcpus, cores: size.cpus, root: dev(ds.root(vm.handle)), ws: dev(ds.ws(vm.sandboxId)), description: `Spunto sandbox ${vm.sandboxId} (${vm.name})`, sandboxId: vm.sandboxId })
 }
 
 /**

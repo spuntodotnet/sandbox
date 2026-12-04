@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import { unreachableRegistry } from "../src/engine/images"
 import { ZVOL_RULE } from "../src/engine/host"
-import { BALLOON, BuildLog, ConsoleTail, GUEST_INIT, GUEST_KERNEL, IMAGE_REF, UNPACK_INIT, _test, checkRegistryAuth, dockerConfigOf, refusalOf, registryOf, scrub, admitMibFor, buildRefOf, droppableCache, kernelArgs, memoryRoom, netOf, repositoryOf, uplinkAddresses } from "../src/engine"
+import { BALLOON, BuildLog, rootSizeFor, sizeOf, ConsoleTail, GUEST_INIT, GUEST_KERNEL, IMAGE_REF, UNPACK_INIT, _test, checkRegistryAuth, dockerConfigOf, refusalOf, registryOf, scrub, admitMibFor, buildRefOf, droppableCache, kernelArgs, memoryRoom, netOf, repositoryOf, uplinkAddresses } from "../src/engine"
 
 describe("Firecracker backend", () => {
   it("gives every box its own /30, and never the same interface twice", () => {
@@ -108,6 +108,14 @@ describe("Firecracker backend", () => {
     expect(repositoryOf("localhost:5000/team/base:1.2")).toBe("localhost:5000/team/base")
     expect(repositoryOf("localhost:5000/team/base")).toBe("localhost:5000/team/base")
     expect(repositoryOf("ubuntu")).toBe("ubuntu")
+  })
+
+  it("gives a size it does not know the small one, not the smallest: an old box keeps its RAM", () => {
+    expect(sizeOf("nano")).toMatchObject({ cpus: 0.25, vcpus: 1, memMib: 512 })
+    expect(sizeOf("micro")).toMatchObject({ cpus: 0.5, vcpus: 1, memMib: 1024 })
+    expect(sizeOf(undefined).id).toBe("small")
+    expect(sizeOf("huge").id).toBe("small")
+    expect(rootSizeFor("nano")).toBe("20G")
   })
 
 })

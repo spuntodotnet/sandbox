@@ -126,7 +126,7 @@ export async function create(req: CreateRequest): Promise<SandboxView> {
   checkName(name)
   const env = { ...(source?.env ?? {}), ...checkEnv(req.env) }
   const size = sizeOf(req.size ?? source?.size ?? DEFAULT_SIZE).id
-  if (req.size && req.size !== size) throw new SandboxError(`no size ${req.size} (small, default, large, xlarge)`, "invalid")
+  if (req.size && req.size !== size) throw new SandboxError(`no size ${req.size} (nano, micro, small, default, large, xlarge)`, "invalid")
   const r: SandboxRecord = { id, name, image, size, env, ...(req.labels ? { labels: req.labels } : {}), ...(req.from ? { from: req.from } : {}), createdAt: new Date().toISOString() }
   db().sandboxes[id] = r
   persist()

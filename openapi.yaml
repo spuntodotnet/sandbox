@@ -40,7 +40,7 @@ components:
         id: { type: string, example: az95j38feo }
         name: { type: string, example: hello }
         image: { type: string, example: "ubuntu:24.04" }
-        size: { type: string, enum: [small, default, large, xlarge] }
+        size: { type: string, enum: [nano, micro, small, default, large, xlarge] }
         handle: { type: string, description: "the engine's handle: sbx-<id> (its unit is spunto-fc-sbx-<id>)" }
         state: { type: string, enum: [creating, running, stopped, missing, error] }
         detail: { type: string, example: "memory saved — a start resumes it" }
@@ -67,7 +67,7 @@ components:
         createdAt: { type: string, format: date-time }
     Size:
       type: object
-      properties: { id: { type: string }, label: { type: string }, cpus: { type: number }, memoryGb: { type: number } }
+      properties: { id: { type: string }, label: { type: string }, cpus: { type: number, description: "Cores it may use at most: 0.25 for nano, 0.5 for micro (its guest sees one vCPU)" }, memoryGb: { type: number } }
 paths:
   /v1/health:
     get:
@@ -106,7 +106,7 @@ paths:
                     username: { type: string, example: "oauth2accesstoken" }
                     password: { type: string, description: "a password or a token (Artifact Registry: an access token)" }
                 name: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$" }
-                size: { type: string, enum: [small, default, large, xlarge], default: small }
+                size: { type: string, enum: [nano, micro, small, default, large, xlarge], default: small }
                 env: { type: object, additionalProperties: { type: string } }
                 labels: { type: object, additionalProperties: { type: string } }
                 from: { type: string, description: "a snapshot (id or name) or a build" }

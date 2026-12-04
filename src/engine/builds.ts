@@ -199,6 +199,7 @@ export async function runBuild(b: Build, input: BuildInput | null) {
         net: b.net,
         memMib: size.memMib,
         vcpus: size.vcpus,
+        cores: size.cpus,
         root: dev(ds.build(b.ref)),
         ws: dev(ds.buildWs(b.ref)),
         description: `Spunto build ${b.buildId}`,
