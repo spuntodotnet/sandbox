@@ -1,5 +1,5 @@
 'use client';
-import { rumAction } from '@/lib/rum';
+import { rumAction } from '../lib/rum';
 
 /** A chapter of « From zero »: an MP4 of public/videos/from-zero, rendered from video/ (Remotion).
     Nothing loads before a click but its poster. Plays and ends are RUM actions (lib/rum.ts). */

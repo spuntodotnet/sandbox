@@ -3,7 +3,7 @@
 # process-compose daemon (process-compose.yaml):
 #   :3000  the BUILD, as sandbox.spunto.net serves it (static export + install.sh) — what the human who tests opens,
 #          the link to give them
-#   :5173  `next dev`, hot reload — for whoever iterates
+#   :5173  Vite's dev server (docs/), hot reload — for whoever iterates
 # Also signs gcloud in as the `sandbox-e2e` service account when the worker has its key (GCP_SERVICE_ACCOUNT_KEY_B64,
 # a secret of the project): it may only make and drop `sbx-*` machines, which is what scripts/up.sh needs.
 # Safe to run again: starts nothing twice, rebuilds :3000 only if docs/ or install.sh changed, waits until it answers.
@@ -67,7 +67,7 @@ if ! up; then
   "$PC" up -D -f process-compose.yaml -L "$HOME/.process-compose/process-compose.log"
 fi
 
-# :3000. `next build` exports to docs/out, copied into the slot that is not served (.serve/<a|b>), then
+# :3000. `vite build` exports to docs/dist/static, copied into the slot that is not served (.serve/<a|b>), then
 # .serve/current swapped: the open page keeps working during the build, a failed build leaves the last one. One build
 # at a time (lock), including the one scripts/catch-up.sh starts in the background.
 if [ "$BUILD" = 1 ] && stale; then
@@ -77,8 +77,8 @@ if [ "$BUILD" = 1 ] && stale; then
     slot=a; [ "$(readlink .serve/current 2>/dev/null)" = a ] && slot=b
     echo "▸ building the docs site (into .serve/$slot; the current build serves meanwhile)"
     sources="$(fingerprint "${SOURCES[@]}")"  # before: a change during the build leaves it stale
-    (cd docs && npx next build >/dev/null)
-    rm -rf ".serve/$slot" && mkdir -p ".serve/$slot" && cp -a docs/out ".serve/$slot/out"
+    (cd docs && npx vite build --logLevel warn)
+    rm -rf ".serve/$slot" && mkdir -p ".serve/$slot" && cp -a docs/dist/static ".serve/$slot/out"
     printf '%s\n' "$sources" > ".serve/$slot/sources"
     ln -sfn "$slot" .serve/current.tmp && mv -T .serve/current.tmp .serve/current
   fi

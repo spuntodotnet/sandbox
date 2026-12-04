@@ -44,13 +44,22 @@ process-compose: `pc attach`, `pc process logs site|docs -f`):
 
 | | |
 |---|---|
-| `:3000` | **the build**, as sandbox.spunto.net serves it (static export + `install.sh`, `scripts/serve.mjs`): the link to give the human who tests. Rebuilt by `scripts/start.sh` when `docs/` or `install.sh` changed, and at the end of each turn (Stop hook) |
-| `:5173` | `next dev`, hot reload: to iterate |
+| `:3000` | **the build**, as sandbox.spunto.net serves it (`docs/dist/static` + `install.sh`, `scripts/serve.mjs`): the link to give the human who tests. Rebuilt by `scripts/start.sh` when `docs/` or `install.sh` changed, and at the end of each turn (Stop hook) |
+| `:5173` | Vite's dev server, hot reload: to iterate |
 
 The home (`/`) changes **here**, in `docs/lib/home.ts`: its sections, its words, its figures written out with their
 source. The brand kit (`@spunto/brand-kit`, coderhammer/spunto) only gives the sections and their drawing
-(`HomeEditionView`); its editions are examples. The page passes it to the kit's `checkEdition`: an error stops
-`next build`, the CI's too.
+(`HomeEditionView`); its editions are examples. The build passes it to the kit's `checkEdition` (`docs/vite.config.ts`):
+an error stops `vite build`, the CI's too.
+
+The site is a **Spunto Boiler** app exported as files (`boiler({ export })`, https://boiler.spunto.net/docs/static-export):
+`docs/app.tsx` its routes (every one a GET: the pages, `/api/search`, `llms.txt`, each page's `.md`, its Open Graph
+image, the sitemap), `docs/lib/docs.ts` the pages (`content/docs/**/*.mdx`, ordered by their `meta.json` as fumadocs
+read them), `docs/components/` fumadocs' look written again on the design system's tokens (`docs/global.css`).
+`vite build` writes `docs/dist/static`, which nginx serves as it is (`Dockerfile`, `docs/nginx.conf`): a page is
+`docs/cli.html`, a click fetches `docs/cli.rsc.txt` and swaps the page without reloading it. Nothing runs on a server: no
+server action, no route other than GET (the build says so if one appears). The few client components: the search,
+the table of contents, the RUM, the videos, and `components/interactions.tsx` for the buttons the server draws.
 
 A worker has **no KVM**: the daemon and boxes run on a throwaway GCP machine — `scripts/up.sh` then
 `scripts/try.sh` (above). gcloud is signed in by `scripts/start.sh` as `sandbox-e2e`, a service account that may

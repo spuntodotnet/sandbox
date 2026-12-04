@@ -3,7 +3,7 @@
 // sections, the figures — written out whole, each with its source. The kit only gives the sections and their drawing
 // (hero, showcase, steps, facts, compare, pillars, faq… : `HomeSection`), the 3D modules (`scene`), the screens
 // (`screen`) and the `sandbox` paint. The page checks it with the kit's `checkEdition` (both languages, sources,
-// real modules): an error stops `next build`, so the CI.
+// real modules): an error stops `vite build` (vite.config.ts), so the CI.
 //
 // Taken whole from the kit's « Moteur » edition (sandbox-2026-11-moteur, @spunto/brand-kit 0.17.0) on 2026-12-04,
 // its figures quoted by id written out from the kit's FACT_BY_ID. The figures come from this repository (README.md

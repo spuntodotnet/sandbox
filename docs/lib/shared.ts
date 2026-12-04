@@ -1,10 +1,7 @@
-import { createGetUrl } from 'fumadocs-core/source';
-
 export const appName = 'Spunto Sandbox';
-/** Where the site is served: absolute URLs (Open Graph, canonical, sitemap) are made from it. */
+/** Where the site is served: absolute URLs (Open Graph, canonical, sitemap) are made from it — a static export has no
+    request to read them from. */
 export const siteUrl = 'https://sandbox.spunto.net';
-export const docsRoute = '/docs';
-export const docsImageRoute = '/og/docs';
 
 export const gitConfig = {
   user: 'spuntodotnet',
@@ -12,10 +9,7 @@ export const gitConfig = {
   branch: 'main',
 };
 
-const getImageUrl = createGetUrl(docsImageRoute);
+export const githubUrl = `https://github.com/${gitConfig.user}/${gitConfig.repo}`;
 
-export function getPageImageUrl(page: { slugs: string[]; locale?: string }) {
-  const segments = [...page.slugs, 'image.png'];
-
-  return { segments, url: getImageUrl(segments, page.locale) };
-}
+/** A page's Open Graph image: /og/docs/quickstart/image.png (the addresses fumadocs gave them). */
+export const pageImageUrl = (url: string) => `/og${url}/image.png`;

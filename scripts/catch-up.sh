@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Catches the code up on a stack ALREADY UP — a worker started from a snapshot, whose RAM kept the processes but whose
-# code is behind (postSnapshotCommand of the Spunto project « Spunto Sandbox »). `next dev` reloads by itself: only a
+# code is behind (postSnapshotCommand of the Spunto project « Spunto Sandbox »). The dev server reloads by itself: only a
 # lockfile that moved needs an install (and a restart of the process), and the build on :3000 is redone in the
 # background if it is behind.
 #   bash scripts/catch-up.sh             moves the branch on (fast-forward to its upstream), then syncs
@@ -27,7 +27,7 @@ if echo "$changed" | grep -qx 'package-lock.json'; then
   npm ci --no-audit --no-fund
 fi
 if echo "$changed" | grep -qx 'docs/package-lock.json'; then
-  echo "  docs: dependencies changed, npm ci then next dev restarted"
+  echo "  docs: dependencies changed, npm ci then the dev server restarted"
   if up; then "$PC" process stop docs >/dev/null; fi
   npm --prefix docs ci --no-audit --no-fund
   if up; then "$PC" process start docs >/dev/null; fi
