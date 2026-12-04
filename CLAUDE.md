@@ -47,6 +47,11 @@ process-compose: `pc attach`, `pc process logs site|docs -f`):
 | `:3000` | **the build**, as sandbox.spunto.net serves it (static export + `install.sh`, `scripts/serve.mjs`): the link to give the human who tests. Rebuilt by `scripts/start.sh` when `docs/` or `install.sh` changed, and at the end of each turn (Stop hook) |
 | `:5173` | `next dev`, hot reload: to iterate |
 
+The home (`/`) changes **here**, in `docs/lib/home.ts`: its sections, its words, its figures written out with their
+source. The brand kit (`@spunto/brand-kit`, coderhammer/spunto) only gives the sections and their drawing
+(`HomeEditionView`); its editions are examples. The page passes it to the kit's `checkEdition`: an error stops
+`next build`, the CI's too.
+
 A worker has **no KVM**: the daemon and boxes run on a throwaway GCP machine — `scripts/up.sh` then
 `scripts/try.sh` (above). gcloud is signed in by `scripts/start.sh` as `sandbox-e2e`, a service account that may
 only make, reach and delete machines and disks named `sbx-*` (its key: the project's secret
