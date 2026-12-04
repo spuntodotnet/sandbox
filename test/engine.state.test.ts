@@ -1978,6 +1978,9 @@ describe("Firecracker backend — the jailer: a chroot and a uid per VMM (RFC 00
     // One share per box, whatever its size: a box of 8 busy vCPUs does not take 8 shares to its 1-vCPU neighbour's one.
     expect(cpuLimits(1)).toEqual(["CPUQuota=150%", "CPUWeight=100"])
     expect(cpuLimits(8)).toEqual(["CPUQuota=850%", "CPUWeight=100"])
+    // A nano's quarter core, a micro's half: the margin for the VMM's threads shrinks with the box.
+    expect(cpuLimits(0.25)).toEqual(["CPUQuota=38%", "CPUWeight=100"])
+    expect(cpuLimits(0.5)).toEqual(["CPUQuota=75%", "CPUWeight=100"])
     process.env.SPUNTO_FC_CPU_WEIGHT = "vcpu"
     expect(cpuLimits(8)).toEqual(["CPUQuota=850%", "CPUWeight=800"])
     delete process.env.SPUNTO_FC_CPU_WEIGHT

@@ -218,7 +218,7 @@ export const unpackInVm = stepOf("image.unpack", (image: string, id: string) => 
   const net = freeNet()
   releasing.add(net)
   try {
-    await spawn({ handle, net, memMib: 1024, vcpus: 2, root: rootfs, rootReadOnly: true, ws: dev(dataset), description: `Spunto image unpacker (${image})`, console: log })
+    await spawn({ handle, net, memMib: 1024, vcpus: 2, cores: 2, root: rootfs, rootReadOnly: true, ws: dev(dataset), description: `Spunto image unpacker (${image})`, console: log })
     await fc(handle, "PUT", "/boot-source", { kernel_image_path: kernelPathOf(), boot_args: kernelArgs({ init: "/init", readOnly: true, args: auth ? [image, "auth"] : [image] }) })
     await fc(handle, "PUT", "/drives/root", { drive_id: "root", path_on_host: DRIVE_ROOT, is_root_device: true, is_read_only: true })
     await fc(handle, "PUT", "/drives/ws", { drive_id: "ws", path_on_host: DRIVE_WS, is_root_device: false, is_read_only: false })

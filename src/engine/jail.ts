@@ -151,18 +151,21 @@ export async function withVmmPaths<T>(handle: string, uid: number, files: { path
  * box competed with every other one, so a box of 8 busy vCPUs took 8 shares of the machine to its
  * 1-vCPU neighbour's one (measured on Canada: the neighbour down to 0.35–0.55× its speed).
  *  - `CPUWeight`: **the same for every box** (`SPUNTO_FC_CPU_WEIGHT`, 100) — under contention, each
- *    box that wants CPU gets an equal part of the machine, up to its vCPUs. 100 per vCPU
+ *    box that wants CPU gets an equal part of the machine, up to its cores. 100 per core
  *    (`SPUNTO_FC_CPU_WEIGHT=vcpu`) would be what the threads got without it: a vCPU is one thread;
- *  - `CPUQuota` (`cpu.max`): its vCPUs plus a margin for the VMM's own threads (virtio, the API),
- *    `SPUNTO_FC_CPU_MARGIN` cores, 0.5 by default — never more than it was sold, even on an idle machine.
+ *  - `CPUQuota` (`cpu.max`): its cores (a size's `cpus`, a quarter for a `nano`: its one vCPU
+ *    capped) plus a margin for the VMM's own threads (virtio, the API), `SPUNTO_FC_CPU_MARGIN` cores,
+ *    0.5 by default — never more than it was sold, even on an idle machine. Those threads work as
+ *    much as the box does: below a core the margin shrinks with it, or a quarter-core box would get 75 %.
  * `SPUNTO_FC_CPU_LIMITS=0` leaves both unset.
  */
-export function cpuLimits(vcpus: number): string[] {
+export function cpuLimits(cores: number): string[] {
   if (process.env.SPUNTO_FC_CPU_LIMITS === "0") return []
-  const margin = Number(process.env.SPUNTO_FC_CPU_MARGIN ?? 0.5)
+  const m = Number(process.env.SPUNTO_FC_CPU_MARGIN ?? 0.5)
+  const margin = Number.isFinite(m) && m >= 0 ? m : 0.5
   const w = process.env.SPUNTO_FC_CPU_WEIGHT ?? "100"
-  const weight = w === "vcpu" ? vcpus * 100 : Number(w) || 100
-  return [`CPUQuota=${Math.round((vcpus + (Number.isFinite(margin) && margin >= 0 ? margin : 0.5)) * 100)}%`, `CPUWeight=${Math.min(10_000, Math.max(1, weight))}`]
+  const weight = w === "vcpu" ? Math.round(cores * 100) : Number(w) || 100
+  return [`CPUQuota=${Math.round((cores + margin * Math.min(cores, 1)) * 100)}%`, `CPUWeight=${Math.min(10_000, Math.max(1, weight))}`]
 }
 
 export let jailerReady: Promise<void> | null = null

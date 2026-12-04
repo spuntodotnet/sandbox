@@ -53,10 +53,13 @@ export const DRIVE_WS = `${STATE}/drive/ws`
 /**
  * Smallest first. `nano` and `micro` are for what barely needs a machine — a little web service, a
  * worker, a small database: the guest's kernel, init and agent take some 30 MB of their RAM.
+ * `vcpus` is what the guest sees, `cpus` what it may use: the share of a core its VMM's unit gets
+ * at most (`CPUQuota`, `cpuLimits`). Firecracker only gives whole vCPUs, so a `nano` sees one CPU
+ * and runs a quarter of it; from `small` up they are equal.
  */
-export const SIZES: (Size & { vcpus: number; memMib: number })[] = [
-  { id: "nano", label: "Nano — 1 vCPU, 512 MB", cpus: 1, memoryGb: 0.5, vcpus: 1, memMib: 512 },
-  { id: "micro", label: "Micro — 1 vCPU, 1 GB", cpus: 1, memoryGb: 1, vcpus: 1, memMib: 1024 },
+export const SIZES: (Size & { cpus: number; vcpus: number; memMib: number })[] = [
+  { id: "nano", label: "Nano — 1/4 vCPU, 512 MB", cpus: 0.25, memoryGb: 0.5, vcpus: 1, memMib: 512 },
+  { id: "micro", label: "Micro — 1/2 vCPU, 1 GB", cpus: 0.5, memoryGb: 1, vcpus: 1, memMib: 1024 },
   { id: "small", label: "Small — 1 vCPU, 2 GB", cpus: 1, memoryGb: 2, vcpus: 1, memMib: 2048 },
   { id: "default", label: "Default — 2 vCPU, 4 GB", cpus: 2, memoryGb: 4, vcpus: 2, memMib: 4096 },
   { id: "large", label: "Large — 4 vCPU, 8 GB", cpus: 4, memoryGb: 8, vcpus: 4, memMib: 8192 },

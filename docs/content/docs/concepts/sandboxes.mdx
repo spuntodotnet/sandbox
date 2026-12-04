@@ -55,8 +55,8 @@ its filesystem follows.
 
 | Size | vCPU | Memory | `/` |
 |---|---|---|---|
-| `nano` | 1 | 512 MB | 20 GB |
-| `micro` | 1 | 1 GB | 20 GB |
+| `nano` | 1/4 | 512 MB | 20 GB |
+| `micro` | 1/2 | 1 GB | 20 GB |
 | `small` (default) | 1 | 2 GB | 40 GB |
 | `default` | 2 | 4 GB | 40 GB |
 | `large` | 4 | 8 GB | 50 GB |
@@ -64,6 +64,9 @@ its filesystem follows.
 
 A size is a ceiling: an idle `small` holds far less than 2 GB on the host, and what the guest frees
 goes back to the host (a balloon's free page reporting). See [Resources](/docs/concepts/resources).
+
+A `nano` or a `micro` still sees one CPU (Firecracker only gives whole vCPUs): it may run a quarter
+or half of it, the rest of the time it waits.
 
 ## Inside a box
 

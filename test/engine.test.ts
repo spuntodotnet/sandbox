@@ -111,8 +111,8 @@ describe("Firecracker backend", () => {
   })
 
   it("gives a size it does not know the small one, not the smallest: an old box keeps its RAM", () => {
-    expect(sizeOf("nano")).toMatchObject({ vcpus: 1, memMib: 512 })
-    expect(sizeOf("micro")).toMatchObject({ vcpus: 1, memMib: 1024 })
+    expect(sizeOf("nano")).toMatchObject({ cpus: 0.25, vcpus: 1, memMib: 512 })
+    expect(sizeOf("micro")).toMatchObject({ cpus: 0.5, vcpus: 1, memMib: 1024 })
     expect(sizeOf(undefined).id).toBe("small")
     expect(sizeOf("huge").id).toBe("small")
     expect(rootSizeFor("nano")).toBe("20G")

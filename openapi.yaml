@@ -67,7 +67,7 @@ components:
         createdAt: { type: string, format: date-time }
     Size:
       type: object
-      properties: { id: { type: string }, label: { type: string }, cpus: { type: number }, memoryGb: { type: number } }
+      properties: { id: { type: string }, label: { type: string }, cpus: { type: number, description: "Cores it may use at most: 0.25 for nano, 0.5 for micro (its guest sees one vCPU)" }, memoryGb: { type: number } }
 paths:
   /v1/health:
     get:
