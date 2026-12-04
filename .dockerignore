@@ -1,7 +1,5 @@
 **/node_modules
-docs/.next
-docs/out
-docs/.source
+docs/dist
 dist
 kernel/build
 .git

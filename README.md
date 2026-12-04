@@ -77,7 +77,7 @@ Not macOS, not ARM — not yet.
 | `src/cli/` | `sbx` |
 | `guest/` | `sbx-agent`, the static Go binary in every box (exec, terminals, files, ports) — [protocol](guest/protocol.md) |
 | `kernel/` | the guest kernel's config and its reproducible build |
-| `docs/` | the site (fumadocs, static export): `cd docs && npm ci && npm run dev`. Its home is `docs/lib/home.ts` (words, sections, figures with their sources), drawn by the brand kit's sections (`@spunto/brand-kit`) and checked by its `checkEdition` at build |
+| `docs/` | the site ([Spunto Boiler](https://boiler.spunto.net), exported as files: `docs/dist/static`): `cd docs && npm ci && npm run dev`. Its home is `docs/lib/home.ts` (words, sections, figures with their sources), drawn by the brand kit's sections (`@spunto/brand-kit`) and checked by its `checkEdition` at build |
 | `video/` | the videos of [From zero](https://sandbox.spunto.net/docs/from-zero), in Remotion: `cd video && npm ci && npm run dev` |
 | `install.sh` | the installer |
 

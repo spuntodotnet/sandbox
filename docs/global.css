@@ -1,0 +1,437 @@
+@import 'tailwindcss';
+@import '@spunto/design-system/styles.css';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* The design system's tokens, valued as the site has been painted since it opened (fumadocs' neutral theme): light
+   greys, and the product's own signal, a cold teal. Its radius scale set back to Tailwind's (lg 8px, xl 12px). */
+:root {
+  --background: hsl(0 0% 96%);
+  --foreground: hsl(0 0% 3.9%);
+  --muted: hsl(0 0% 96.1%);
+  --muted-foreground: hsl(0 0% 39%);
+  --popover: hsl(0 0% 98%);
+  --popover-foreground: hsl(0 0% 15.1%);
+  --card: hsl(0 0% 94.7%);
+  --card-foreground: hsl(0 0% 3.9%);
+  --border: hsl(0 0% 80% / 50%);
+  --input: hsl(0 0% 80% / 50%);
+  --primary: oklch(0.55 0.11 195);
+  --primary-foreground: hsl(0 0% 98%);
+  --secondary: hsl(0 0% 93.1%);
+  --secondary-foreground: hsl(0 0% 9%);
+  --accent: hsl(0 0% 82% / 50%);
+  --accent-foreground: hsl(0 0% 9%);
+  --ring: oklch(0.55 0.11 195);
+  --overlay: hsl(0 0% 0% / 0.2);
+  --radius: 0.5rem;
+}
+.dark {
+  --background: oklch(0.17 0.005 260);
+  --foreground: hsl(0 0% 92%);
+  --muted: hsl(0 0% 12.9%);
+  --muted-foreground: hsl(0 0% 72% / 0.8);
+  --popover: hsl(0 0% 11.6%);
+  --popover-foreground: hsl(0 0% 86.9%);
+  --card: hsl(0 0% 9.8%);
+  --card-foreground: hsl(0 0% 98%);
+  --border: hsl(0 0% 40% / 20%);
+  --input: hsl(0 0% 40% / 20%);
+  --primary: oklch(0.78 0.12 190);
+  --primary-foreground: hsl(0 0% 9%);
+  --secondary: hsl(0 0% 12.9%);
+  --secondary-foreground: hsl(0 0% 92%);
+  --accent: hsl(0 0% 40.9% / 30%);
+  --accent-foreground: hsl(0 0% 90%);
+  --ring: oklch(0.78 0.12 190);
+}
+.dark #nd-sidebar {
+  --muted: hsl(0 0% 16%);
+  --secondary: hsl(0 0% 18%);
+  --muted-foreground: hsl(0 0% 72%);
+}
+
+@theme inline {
+  --color-overlay: var(--overlay);
+}
+
+html {
+  scrollbar-gutter: stable;
+}
+body {
+  font-family: var(--font-sans);
+}
+/* A dialog open (the search): the page beneath stays put */
+html:has(dialog[open]) {
+  overflow: hidden;
+}
+
+/* --- code (Shiki, both themes in each span: lib/mdx-plugins.ts) -------------------------------------------- */
+
+.shiki {
+  --padding-left: calc(var(--spacing) * 4);
+  --padding-right: calc(var(--spacing) * 4);
+}
+.shiki code span {
+  color: var(--shiki-light);
+  font-style: var(--shiki-light-font-style);
+}
+.dark .shiki code span {
+  color: var(--shiki-dark);
+  font-style: var(--shiki-dark-font-style);
+}
+.shiki .line {
+  position: relative;
+  padding-left: var(--padding-left);
+  padding-right: var(--padding-right);
+}
+.shiki .line:empty {
+  height: 1lh;
+}
+
+@utility scroll-container {
+  &::-webkit-scrollbar {
+    width: 5px;
+    height: 5px;
+  }
+  &::-webkit-scrollbar-thumb {
+    border-radius: 5px;
+    background: var(--border);
+  }
+  &::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  &::-webkit-scrollbar-corner {
+    display: none;
+  }
+}
+
+/* --- <Steps> ------------------------------------------------------------------------------------------------- */
+
+@utility steps {
+  counter-reset: step;
+  position: relative;
+  @apply ps-6 ms-2 border-s sm:ms-4 sm:ps-7;
+}
+@utility step {
+  &::before {
+    background-color: var(--secondary);
+    color: var(--secondary-foreground);
+    content: counter(step);
+    counter-increment: step;
+    justify-content: center;
+    align-items: center;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    display: flex;
+    position: absolute;
+    @apply size-8 -inset-s-4 rounded-full;
+  }
+}
+
+@utility prose-no-margin {
+  & > :first-child {
+    margin-top: 0;
+  }
+  & > :last-child {
+    margin-bottom: 0;
+  }
+}
+
+/* --- prose: the typography of fumadocs (its Tailwind Typography preset, MIT), on the tokens above ---------------- */
+
+@utility prose {
+  --tw-prose-body: color-mix(in oklab, var(--foreground) 90%, transparent);
+  --tw-prose-headings: var(--foreground);
+  --tw-prose-lead: var(--foreground);
+  --tw-prose-links: var(--foreground);
+  --tw-prose-bold: var(--foreground);
+  --tw-prose-counters: var(--muted-foreground);
+  --tw-prose-bullets: var(--muted-foreground);
+  --tw-prose-hr: var(--border);
+  --tw-prose-quotes: var(--foreground);
+  --tw-prose-quote-borders: var(--border);
+  --tw-prose-captions: var(--foreground);
+  --tw-prose-code: var(--foreground);
+  --tw-prose-kbd: var(--foreground);
+  --tw-prose-kbd-shadows: color-mix(in oklab, var(--primary) 50%, transparent);
+  --tw-prose-size: 1;
+  color: var(--tw-prose-body);
+  max-width: none;
+  font-size: calc(1rem * var(--tw-prose-size));
+  line-height: calc(1.75rem * var(--tw-prose-size));
+
+  & :where(p):not(:where(.not-prose, .not-prose *)) {
+    margin-top: 1.25em;
+    margin-bottom: 1.25em;
+  }
+  & :where(ul):not(:where(.not-prose, .not-prose *)) {
+    margin-top: 1.25em;
+    margin-bottom: 1.25em;
+    padding-inline-start: calc(1rem * var(--tw-prose-size));
+    list-style-type: disc;
+  }
+  & :where(ol):not(:where(.not-prose, .not-prose *)) {
+    margin-top: 1.25em;
+    margin-bottom: 1.25em;
+    padding-inline-start: 1.625em;
+    list-style-type: decimal;
+  }
+  & :where(li):not(:where(.not-prose, .not-prose *)) {
+    margin-top: 0.5em;
+    margin-bottom: 0.5em;
+  }
+  & :where(ol > li):not(:where(.not-prose, .not-prose *)) {
+    padding-inline-start: 0.375em;
+  }
+  & :where(ul > li):not(:where(.not-prose, .not-prose *)) {
+    padding-inline-start: 0;
+  }
+  & :where(ol > li):not(:where(.not-prose, .not-prose *))::marker {
+    color: var(--tw-prose-counters);
+    font-weight: 400;
+  }
+  & :where(ul > li):not(:where(.not-prose, .not-prose *))::marker {
+    color: var(--tw-prose-bullets);
+  }
+  & :where(.prose > ul > li p):not(:where(.not-prose, .not-prose *)) {
+    margin-top: 0.75em;
+    margin-bottom: 0.75em;
+  }
+  & :where(.prose > ul > li > p:first-child, .prose > ol > li > p:first-child):not(:where(.not-prose, .not-prose *)) {
+    margin-top: 1.25em;
+  }
+  & :where(.prose > ul > li > p:last-child, .prose > ol > li > p:last-child):not(:where(.not-prose, .not-prose *)) {
+    margin-bottom: 1.25em;
+  }
+  & :where(ul ul, ul ol, ol ul, ol ol):not(:where(.not-prose, .not-prose *)) {
+    margin-top: 0.75em;
+    margin-bottom: 0.75em;
+  }
+  & :where(hr):not(:where(.not-prose, .not-prose *)) {
+    border-color: var(--tw-prose-hr);
+    border-top-width: 1px;
+    margin-top: 3em;
+    margin-bottom: 3em;
+  }
+  & :where(strong):not(:where(.not-prose, .not-prose *)) {
+    color: var(--tw-prose-bold);
+    font-weight: 500;
+  }
+  & :where(a strong, blockquote strong, thead th strong):not(:where(.not-prose, .not-prose *)) {
+    color: inherit;
+  }
+  & :where(blockquote):not(:where(.not-prose, .not-prose *)) {
+    color: var(--tw-prose-quotes);
+    border-inline-start-width: 0.25rem;
+    border-inline-start-color: var(--tw-prose-quote-borders);
+    quotes: '\201C' '\201D' '\2018' '\2019';
+    margin-top: 1.6em;
+    margin-bottom: 1.6em;
+    padding-inline-start: 1em;
+    font-style: italic;
+    font-weight: 500;
+  }
+  & :where(blockquote p:first-of-type):not(:where(.not-prose, .not-prose *))::before {
+    content: open-quote;
+  }
+  & :where(blockquote p:last-of-type):not(:where(.not-prose, .not-prose *))::after {
+    content: close-quote;
+  }
+  & :where(h1):not(:where(.not-prose, .not-prose *)) {
+    color: var(--tw-prose-headings);
+    font-weight: 800;
+    font-size: calc(var(--text-3xl) * var(--tw-prose-size));
+    margin-top: 0;
+    margin-bottom: 0.888889em;
+    line-height: 1.11111;
+  }
+  & :where(h2):not(:where(.not-prose, .not-prose *)) {
+    color: var(--tw-prose-headings);
+    margin-top: 2em;
+    margin-bottom: 1em;
+    font-size: 1.5em;
+    font-weight: 600;
+    line-height: 1.33333;
+  }
+  & :where(h3):not(:where(.not-prose, .not-prose *)) {
+    color: var(--tw-prose-headings);
+    margin-top: 1.6em;
+    margin-bottom: 0.6em;
+    font-size: 1.25em;
+    font-weight: 600;
+    line-height: 1.6;
+  }
+  & :where(h4):not(:where(.not-prose, .not-prose *)) {
+    color: var(--tw-prose-headings);
+    margin-top: 1.5em;
+    margin-bottom: 0.5em;
+    font-weight: 600;
+    line-height: 1.5;
+  }
+  & :where(hr + *, h2 + *, h3 + *, h4 + *):not(:where(.not-prose, .not-prose *)) {
+    margin-top: 0;
+  }
+  & :where(img, video):not(:where(.not-prose, .not-prose *)) {
+    margin-top: 2em;
+    margin-bottom: 2em;
+  }
+  & :where(kbd):not(:where(.not-prose, .not-prose *)) {
+    color: var(--tw-prose-kbd);
+    box-shadow: 0 0 0 1px var(--tw-prose-kbd-shadows), 0 3px 0 var(--tw-prose-kbd-shadows);
+    padding: 0.1875em 0.375em;
+    border-radius: 0.3125rem;
+    font-family: inherit;
+    font-size: 0.875em;
+    font-weight: 500;
+  }
+  & :where(code):not(:where(.not-prose, .not-prose *)) {
+    padding: calc(3px * var(--tw-prose-size));
+    font-size: calc(13px * var(--tw-prose-size));
+    border: 1px solid var(--border);
+    background: var(--muted);
+    color: var(--tw-prose-code);
+    border-radius: 5px;
+    font-weight: 400;
+  }
+  & :where(a code, h4 code, blockquote code, thead th code):not(:where(.not-prose, .not-prose *)) {
+    color: inherit;
+  }
+  & :where(h2 code):not(:where(.not-prose, .not-prose *)) {
+    color: inherit;
+    font-size: 0.875em;
+  }
+  & :where(h3 code):not(:where(.not-prose, .not-prose *)) {
+    color: inherit;
+    font-size: 0.9em;
+  }
+  & :where(figure):not(:where(.not-prose, .not-prose *)) {
+    margin-top: 2em;
+    margin-bottom: 2em;
+  }
+  & :where(a:not([data-card])):not(:where(.not-prose, .not-prose *)) {
+    color: var(--tw-prose-links);
+    text-underline-offset: 3.5px;
+    text-decoration: underline;
+    text-decoration-color: var(--primary);
+    text-decoration-thickness: 1.5px;
+    font-weight: 500;
+    transition: opacity 0.2s;
+  }
+  & :where(a:not([data-card]):hover):not(:where(.not-prose, .not-prose *)) {
+    opacity: 0.8;
+  }
+  & :where(table):not(:where(.not-prose, .not-prose *)) {
+    table-layout: auto;
+    border-collapse: separate;
+    border-spacing: 0;
+    background: var(--card);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border);
+    width: 100%;
+    margin-top: 2em;
+    margin-bottom: 2em;
+    font-size: 0.875em;
+    line-height: 1.71429;
+    overflow: hidden;
+  }
+  & :where(th):not(:where(.not-prose, .not-prose *)) {
+    color: var(--tw-prose-headings);
+    font-weight: 600;
+    text-align: start;
+    padding: calc(var(--spacing) * 2.5 * var(--tw-prose-size));
+    border-inline-start: 1px solid var(--border);
+    background: var(--muted);
+  }
+  & :where(td):not(:where(.not-prose, .not-prose *)) {
+    text-align: start;
+    border-inline-start: 1px solid var(--border);
+    padding: calc(var(--spacing) * 2.5 * var(--tw-prose-size));
+  }
+  & :where(th:first-child, td:first-child):not(:where(.not-prose, .not-prose *)) {
+    border-inline-start: none;
+  }
+  & :where(th:not(tr:last-child > th), td:not(tr:last-child > td)):not(:where(.not-prose, .not-prose *)) {
+    border-bottom: 1px solid var(--border);
+  }
+  & :where(thead th, thead td):not(:where(.not-prose, .not-prose *)) {
+    border-bottom: 1px solid var(--border);
+  }
+  & :where(.prose > :first-child):not(:where(.not-prose, .not-prose *)) {
+    margin-top: 0;
+  }
+  & :where(.prose > :last-child):not(:where(.not-prose, .not-prose *)) {
+    margin-bottom: 0;
+  }
+}
+@utility prose-sm {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  & :where(dt, strong, blockquote, h1, h2, h3, h4, kbd, thead th, a:not([data-card])):not(:where(.not-prose, .not-prose *)) {
+    font-weight: 450;
+  }
+}
+
+/* --- the docs' grid (components/docs-shell.tsx), as fumadocs' DocsLayout: the sidebar, the page, its table of
+   contents, centred within 97rem; below md a bar on top, below xl the table of contents folded under it ------------ */
+
+#nd-docs-layout {
+  --sidebar-width: 0px;
+  --toc-width: 0px;
+  --header-height: --spacing(14);
+  --toc-popover-height: 0px;
+  display: grid;
+  min-height: 100dvh;
+  overflow-x: clip;
+  grid-template:
+    'sidebar sidebar header toc toc'
+    'sidebar sidebar toc-popover toc toc'
+    'sidebar sidebar main toc toc' 1fr / minmax(min-content, 1fr) var(--sidebar-width)
+    minmax(0, calc(97rem - var(--sidebar-width) - var(--toc-width))) var(--toc-width) minmax(min-content, 1fr);
+}
+#nd-docs-layout[data-toc] {
+  --toc-popover-height: --spacing(10);
+}
+@media (min-width: 48rem) {
+  #nd-docs-layout {
+    --sidebar-width: 268px;
+    --header-height: 0px;
+  }
+  #nd-docs-layout[data-sidebar-collapsed] {
+    --sidebar-width: 0px;
+  }
+}
+@media (min-width: 80rem) {
+  #nd-docs-layout[data-toc] {
+    --toc-width: 268px;
+    --toc-popover-height: 0px;
+  }
+}
+#nd-docs-layout .sidebar-column {
+  transition: transform 250ms;
+}
+#nd-docs-layout[data-sidebar-collapsed] .sidebar-column {
+  visibility: hidden;
+}
+#nd-docs-layout .sidebar-panel {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms;
+}
+#nd-docs-layout[data-sidebar-collapsed] .sidebar-panel {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@theme {
+  --animate-fd-dialog-in: fd-dialog-in 300ms cubic-bezier(0.16, 1, 0.3, 1);
+  @keyframes fd-dialog-in {
+    from {
+      transform: translateX(-50%) scale(1.06);
+      opacity: 0;
+    }
+    to {
+      transform: translateX(-50%) scale(1);
+    }
+  }
+}
