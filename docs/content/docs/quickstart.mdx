@@ -9,7 +9,7 @@ nested virtualization. A ZFS pool helps; without one, the installer can make one
 <Steps>
 <Step>
 
-### Install
+## Install
 
 ```sh
 curl -fsSL https://sandbox.spunto.net/install.sh | sudo sh -s -- --create-pool 50G
@@ -27,7 +27,7 @@ sbx host
 </Step>
 <Step>
 
-### Make a sandbox
+## Make a sandbox
 
 ```sh
 sbx run ubuntu:24.04 --name hello
@@ -46,7 +46,7 @@ sbx shell hello
 </Step>
 <Step>
 
-### Pause it, resume it
+## Pause it, resume it
 
 Start something that keeps state in memory:
 
@@ -68,7 +68,7 @@ holds no memory and no CPU on the host, only its memory file on disk.
 </Step>
 <Step>
 
-### Fork it
+## Fork it
 
 ```sh
 sbx fork hello --name hello-2
@@ -81,7 +81,7 @@ other does not see.
 </Step>
 <Step>
 
-### From code
+## From code
 
 ```ts title="try.mts"
 import { Sandbox } from "@spunto/sandbox"

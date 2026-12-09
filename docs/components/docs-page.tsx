@@ -81,6 +81,7 @@ export function DocsPage({ page }: { page: Page }) {
       {/* hoisted into <head> by React */}
       <OpenGraph
         path={page.url}
+        locale="en"
         image={{ path: pageImageUrl(page.url), width: 1200, height: 630, alt: `${page.title} — ${appName}: ${page.description}`, type: 'image/png' }}
       />
       <article

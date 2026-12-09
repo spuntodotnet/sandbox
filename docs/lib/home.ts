@@ -10,7 +10,9 @@
 // docs/content/docs/benchmarks.mdx): a figure that changes there changes here.
 // `*stars*`: the words in the signal's colour.
 
-export type Locale = 'en' | 'fr';
+import type { Locale } from './shared';
+
+export type { Locale };
 export type Words = Record<Locale, string>;
 
 /** A figure: a value, what it counts, and where it was measured — printed under the row. */
@@ -22,6 +24,18 @@ const MEASURED_ON = 'GCP n2-standard-8, nested virtualization, a small box (1 vC
 const BENCHMARKS = 'spuntodotnet/sandbox @ ac4a9b8, README.md « Measured »; docs/content/docs/benchmarks.mdx (docs/site @ f0639c5)';
 
 export const HOME = {
+  // The page's <title> and description, as search engines and shares show them.
+  meta: {
+    title: {
+      en: 'Spunto Sandbox — Firecracker microVMs on your own machine',
+      fr: 'Spunto Sandbox — Des microVM Firecracker sur votre propre machine',
+    },
+    description: {
+      en: 'An OCI image in, a microVM in seconds. A pause keeps the memory, a fork copies a running VM. Open source, self-hosted: the engine behind Spunto Cloud.',
+      fr: 'Une image OCI en entrée, une microVM en quelques secondes. Une pause garde la mémoire, un fork copie une VM qui tourne. Open source, auto-hébergé : le moteur derrière Spunto Cloud.',
+    },
+  },
+
   hero: {
     kicker: {
       en: 'Open source · Apache-2.0 · the engine of Spunto Cloud',
@@ -38,6 +52,8 @@ export const HOME = {
         'Une image OCI en entrée, une microVM en quelques secondes. Une pause garde la mémoire : chaque processus attend dans sa RAM et continue à la reprise, quelques millisecondes plus tard. Un fork copie une boîte qui tourne. Le moteur qui fait tourner Spunto Cloud, avec un démon, une CLI et un SDK TypeScript autour.',
     },
     command: 'curl -fsSL https://sandbox.spunto.net/install.sh | sudo sh',
+    // the bar above the command (the design system's default is « your machine », in English only)
+    commandCaption: { en: 'your machine', fr: 'votre machine' },
     actions: [
       { label: { en: 'Quickstart', fr: 'Démarrage rapide' }, href: '/docs/quickstart' },
       { label: { en: 'GitHub', fr: 'GitHub' }, href: 'https://github.com/spuntodotnet/sandbox', variant: 'ghost' },
@@ -492,6 +508,7 @@ export const CHROME = {
   docs: { en: 'Docs', fr: 'Docs' },
   search: { en: 'Search', fr: 'Rechercher' },
   menu: { en: 'Menu', fr: 'Menu' },
+  language: { en: 'Language', fr: 'Langue' },
   tagline: {
     en: 'Firecracker microVMs on your own machine. Open source, Apache-2.0: the engine of Spunto Cloud.',
     fr: 'Des microVM Firecracker sur votre propre machine. Open source, Apache-2.0 : le moteur de Spunto Cloud.',

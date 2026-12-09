@@ -14,8 +14,10 @@ import {
 import { Scene3D } from '@spunto/design-system/three'
 import { type Action, type Fact, HOME, type Locale } from '../lib/home'
 import { MEASURED_ON } from '../lib/session'
+import { homePath } from '../lib/shared'
 import { Code } from './code'
 import { SandboxBox } from './icons'
+import { JsonLd, homeJsonLd } from './json-ld'
 import { OpenGraph, SITE_IMAGE } from './open-graph'
 import { SessionTerminal } from './session-terminal'
 import { SiteFrame } from './site-chrome'
@@ -38,8 +40,9 @@ const stats = (facts: Fact[], locale: Locale) => facts.map((f) => ({ value: f.va
 export function HomePage({ locale = 'en' }: { locale?: Locale }) {
   const { hero, session, how, measured, metal, why, box, needs, sdk, faq, family, start } = HOME
   return (
-    <SiteFrame locale={locale}>
-      <OpenGraph path="/" image={SITE_IMAGE} />
+    <SiteFrame locale={locale} languages={{ en: homePath('en'), fr: homePath('fr') }}>
+      <OpenGraph path={homePath(locale)} locale={locale} languages={{ en: homePath('en'), fr: homePath('fr') }} image={SITE_IMAGE} />
+      <JsonLd data={homeJsonLd(locale)} />
 
       <Hero
         id="hero"
@@ -49,6 +52,7 @@ export function HomePage({ locale = 'en' }: { locale?: Locale }) {
         title={hero.title[locale]}
         lede={hero.lede[locale]}
         command={hero.command}
+        commandCaption={hero.commandCaption[locale]}
         actions={<Actions actions={hero.actions} locale={locale} />}
         visual={<Scene3D scene="fleet" className="w-full" />}
       />

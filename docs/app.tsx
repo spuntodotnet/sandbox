@@ -7,19 +7,16 @@ import { NotFoundPage } from './components/not-found'
 import { OgCard } from './components/og-card'
 import { llmsIndex, pageByUrl, pageMarkdown, pages, searchIndex } from './lib/docs'
 import { ogImage } from './lib/og'
-import { appName, siteUrl } from './lib/shared'
+import { HOME } from './lib/home'
+import { appName, homePath, locales, siteUrl } from './lib/shared'
 
 // sandbox.spunto.net: the home (components/home-page.tsx, the design system's landing blocks over lib/home.ts), the docs (content/docs, MDX), and what search
 // engines and LLMs read — every path a GET, exported as files by `vite build` (vite.config.ts) and served by nginx.
 const app = createApp({ layout: Layout })
 
-app.get('/', (c) =>
-  c.render(<HomePage />, {
-    title: 'Spunto Sandbox — Firecracker microVMs on your own machine',
-    description:
-      'An OCI image in, a microVM in seconds. A pause keeps the memory, a fork copies a running VM. Open source, self-hosted: the engine behind Spunto Cloud.',
-  }),
-)
+// The home in each language (lib/home.ts): / in English, /fr in French. The docs are in English only.
+for (const locale of locales)
+  app.get(homePath(locale), (c) => c.render(<HomePage locale={locale} />, { title: HOME.meta.title[locale], description: HOME.meta.description[locale] }))
 
 // The Open Graph card, for scripts/og-image.mjs to capture into public/og.png: on the dev server only, never exported.
 if (import.meta.env.DEV) app.get('/_og', (c) => c.render(<OgCard />, { title: 'Open Graph card' }))
@@ -51,14 +48,22 @@ app.get('/og/:path{.+}/image.png', async (c) => {
 })
 
 app.get('/robots.txt', (c) => c.text(`User-Agent: *\nAllow: /\n\nSitemap: ${siteUrl}/sitemap.xml\n`))
-// Every page of the site, for search engines (submitted in Search Console, property sc-domain:spunto.net).
+// Every page of the site, for search engines (submitted in Search Console, property sc-domain:spunto.net): the home in
+// both languages, each naming the other (xhtml:link, as the pages' hreflang do), and the docs.
 app.get('/sitemap.xml', (c) => {
-  const url = (loc: string, priority: number) =>
-    `<url>\n<loc>${loc}</loc>\n<changefreq>weekly</changefreq>\n<priority>${priority}</priority>\n</url>`
-  const urls = [url(siteUrl, 1), ...pages.map((p) => url(`${siteUrl}${p.url}`, 0.8))]
-  return c.body(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`, 200, {
-    'content-type': 'application/xml',
-  })
+  const homes = locales.map((l) => `<xhtml:link rel="alternate" hreflang="${l}" href="${siteUrl}${homePath(l)}"/>`)
+  const xDefault = `<xhtml:link rel="alternate" hreflang="x-default" href="${siteUrl}${homePath('en')}"/>`
+  const url = (loc: string, priority: number, alternates: string[] = []) =>
+    `<url>\n<loc>${loc}</loc>\n${alternates.map((a) => `${a}\n`).join('')}<changefreq>weekly</changefreq>\n<priority>${priority}</priority>\n</url>`
+  const urls = [
+    ...locales.map((l) => url(`${siteUrl}${homePath(l)}`, 1, [...homes, xDefault])),
+    ...pages.map((p) => url(`${siteUrl}${p.url}`, 0.8)),
+  ]
+  return c.body(
+    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n${urls.join('\n')}\n</urlset>\n`,
+    200,
+    { 'content-type': 'application/xml' },
+  )
 })
 
 // 404.html in the export: nginx serves it for a path it doesn't have.

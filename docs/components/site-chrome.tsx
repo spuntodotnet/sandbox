@@ -2,7 +2,7 @@ import { type CtaLinkProps, SiteFooter, SiteHeader } from '@spunto/design-system
 import { Search } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { CHROME, type Locale } from '../lib/home'
-import { githubUrl } from '../lib/shared'
+import { githubUrl, homePath, locales } from '../lib/shared'
 import { ThemeToggle } from './docs-shell'
 import { GitHubIcon, Title } from './icons'
 
@@ -27,9 +27,30 @@ function link({ href, className, children }: CtaLinkProps) {
 const iconButton =
   'inline-flex items-center justify-center rounded-md transition-colors duration-100 hover:bg-surface-raised hover:text-surface-foreground'
 
-function Utilities({ locale }: { locale: Locale }) {
+/** The page in the other language: a link per language (`hreflang`), the current one marked. */
+function Languages({ locale, languages }: { locale: Locale; languages: Record<Locale, string> }) {
+  return (
+    <nav aria-label={CHROME.language[locale]} className="inline-flex items-center rounded-full border border-surface-line p-0.5 font-mono text-[11px] uppercase">
+      {locales.map((l) => (
+        <a
+          key={l}
+          href={languages[l]}
+          hrefLang={l}
+          lang={l}
+          aria-current={l === locale ? 'page' : undefined}
+          className="rounded-full px-2 py-1 text-surface-muted transition-colors hover:text-surface-foreground aria-[current=page]:bg-surface-raised aria-[current=page]:text-surface-foreground"
+        >
+          {l}
+        </a>
+      ))}
+    </nav>
+  )
+}
+
+function Utilities({ locale, languages }: { locale: Locale; languages: Record<Locale, string> }) {
   return (
     <>
+      <Languages locale={locale} languages={languages} />
       <button
         type="button"
         data-search
@@ -53,12 +74,15 @@ function Utilities({ locale }: { locale: Locale }) {
   )
 }
 
-export function SiteFrame({ children, locale = 'en' }: { children: ReactNode; locale?: Locale }) {
+const HOMES = { en: homePath('en'), fr: homePath('fr') }
+
+/** `languages`: this page in each language — by default (a page in English only, the 404), the home in each. */
+export function SiteFrame({ children, locale = 'en', languages = HOMES }: { children: ReactNode; locale?: Locale; languages?: Record<Locale, string> }) {
   return (
     <div data-product="sandbox" className="flex flex-1 flex-col">
       <SiteHeader
         logo={
-          <a href="/" className="text-surface-foreground">
+          <a href={homePath(locale)} className="text-surface-foreground">
             <Title />
           </a>
         }
@@ -66,7 +90,7 @@ export function SiteFrame({ children, locale = 'en' }: { children: ReactNode; lo
           { label: CHROME.docs[locale], href: '/docs' },
           { label: 'Spunto Cloud', href: 'https://spunto.net' },
         ]}
-        utilities={<Utilities locale={locale} />}
+        utilities={<Utilities locale={locale} languages={languages} />}
         menuLabel={CHROME.menu[locale]}
         renderLink={link}
       />
@@ -75,7 +99,7 @@ export function SiteFrame({ children, locale = 'en' }: { children: ReactNode; lo
       </main>
       <SiteFooter
         logo={
-          <a href="/" className="text-surface-foreground">
+          <a href={homePath(locale)} className="text-surface-foreground">
             <Title />
           </a>
         }
