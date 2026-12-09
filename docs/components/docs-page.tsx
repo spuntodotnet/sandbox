@@ -1,9 +1,10 @@
 import { ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink, Text } from 'lucide-react'
 import { type Page, neighbours } from '../lib/docs'
-import { gitConfig, pageImageUrl, siteUrl } from '../lib/shared'
+import { appName, gitConfig, pageImageUrl, siteUrl } from '../lib/shared'
 import { DocsShell } from './docs-shell'
 import { AnthropicIcon, CursorIcon, GitHubIcon, OpenAIIcon } from './icons'
 import { mdxComponents } from './mdx'
+import { OpenGraph } from './open-graph'
 import { Toc } from './toc'
 
 const secondaryButton =
@@ -75,14 +76,13 @@ function Footer({ page }: { page: Page }) {
 
 export function DocsPage({ page }: { page: Page }) {
   const markdownUrl = `/llms.mdx${page.url}.md`
-  const image = `${siteUrl}${pageImageUrl(page.url)}`
   return (
     <DocsShell page={page} toc={<Toc toc={page.toc} />}>
       {/* hoisted into <head> by React */}
-      <link rel="canonical" href={`${siteUrl}${page.url}`} />
-      <meta property="og:url" content={`${siteUrl}${page.url}`} />
-      <meta property="og:image" content={image} />
-      <meta name="twitter:image" content={image} />
+      <OpenGraph
+        path={page.url}
+        image={{ path: pageImageUrl(page.url), width: 1200, height: 630, alt: `${page.title} — ${appName}: ${page.description}`, type: 'image/png' }}
+      />
       <article
         id="nd-page"
         className="flex flex-col min-w-0 w-full max-w-[900px] px-4 py-6 gap-4 md:px-6 md:pt-8 xl:px-8 xl:pt-14 md:in-data-sidebar-collapsed:pt-16 xl:in-data-sidebar-collapsed:pt-14"

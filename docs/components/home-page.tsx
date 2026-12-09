@@ -14,9 +14,9 @@ import {
 import { Scene3D } from '@spunto/design-system/three'
 import { type Action, type Fact, HOME, type Locale } from '../lib/home'
 import { MEASURED_ON } from '../lib/session'
-import { siteUrl } from '../lib/shared'
 import { Code } from './code'
 import { SandboxBox } from './icons'
+import { OpenGraph, SITE_IMAGE } from './open-graph'
 import { SessionTerminal } from './session-terminal'
 import { SiteFrame } from './site-chrome'
 
@@ -39,8 +39,7 @@ export function HomePage({ locale = 'en' }: { locale?: Locale }) {
   const { hero, session, how, measured, metal, why, box, needs, sdk, faq, family, start } = HOME
   return (
     <SiteFrame locale={locale}>
-      <link rel="canonical" href={`${siteUrl}/`} />
-      <meta property="og:url" content={`${siteUrl}/`} />
+      <OpenGraph path="/" image={SITE_IMAGE} />
 
       <Hero
         id="hero"

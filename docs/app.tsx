@@ -4,6 +4,7 @@ import { DocsPage } from './components/docs-page'
 import { HomePage } from './components/home-page'
 import { Layout } from './components/layout'
 import { NotFoundPage } from './components/not-found'
+import { OgCard } from './components/og-card'
 import { llmsIndex, pageByUrl, pageMarkdown, pages, searchIndex } from './lib/docs'
 import { ogImage } from './lib/og'
 import { appName, siteUrl } from './lib/shared'
@@ -19,6 +20,9 @@ app.get('/', (c) =>
       'An OCI image in, a microVM in seconds. A pause keeps the memory, a fork copies a running VM. Open source, self-hosted: the engine behind Spunto Cloud.',
   }),
 )
+
+// The Open Graph card, for scripts/og-image.mjs to capture into public/og.png: on the dev server only, never exported.
+if (import.meta.env.DEV) app.get('/_og', (c) => c.render(<OgCard />, { title: 'Open Graph card' }))
 
 app.get('/docs', (c) => doc(c.req.path, c))
 app.get('/docs/:slug{.+}', (c) => doc(c.req.path, c))

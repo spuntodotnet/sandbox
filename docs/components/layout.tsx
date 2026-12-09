@@ -21,6 +21,7 @@ export function Layout(props: LayoutProps) {
         <Meta title={props.title} description={props.description} />
         <meta property="og:site_name" content={appName} />
         <meta property="og:type" content="website" />
+        <meta property="og:locale" content="en_US" />
         <meta name="twitter:card" content="summary_large_image" />
         {props.title && <meta name="twitter:title" content={props.title} />}
         {props.description && <meta name="twitter:description" content={props.description} />}
