@@ -8,13 +8,23 @@ import { type Locale, locales, ogLocale, siteUrl } from '../lib/shared'
 
 export type OgImage = { path: string; width: number; height: number; alt: string; type: 'image/png' | 'image/jpeg' }
 
-/** The site's own picture (public/og.png, made by scripts/og-image.mjs from components/og-card.tsx). */
-export const SITE_IMAGE: OgImage = {
-  path: '/og.png',
-  width: 1200,
-  height: 630,
-  alt: 'Spunto Sandbox — Firecracker microVMs, on your own machine. curl -fsSL https://sandbox.spunto.net/install.sh | sudo sh',
-  type: 'image/png',
+/** The site's own picture, in each language (public/og.png, og-fr.png: made by scripts/og-image.mjs from
+    components/og-card.tsx). Its `alt` says what it shows, in its language. */
+export const SITE_IMAGE: Record<Locale, OgImage> = {
+  en: {
+    path: '/og.png',
+    width: 1200,
+    height: 630,
+    alt: 'Spunto Sandbox — Firecracker microVMs, on your own machine. curl -fsSL https://sandbox.spunto.net/install.sh | sudo sh',
+    type: 'image/png',
+  },
+  fr: {
+    path: '/og-fr.png',
+    width: 1200,
+    height: 630,
+    alt: 'Spunto Sandbox — Des microVM Firecracker, sur votre propre machine. curl -fsSL https://sandbox.spunto.net/install.sh | sudo sh',
+    type: 'image/png',
+  },
 }
 
 export function OpenGraph(props: {

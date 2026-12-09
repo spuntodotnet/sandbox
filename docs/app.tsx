@@ -18,8 +18,10 @@ const app = createApp({ layout: Layout })
 for (const locale of locales)
   app.get(homePath(locale), (c) => c.render(<HomePage locale={locale} />, { title: HOME.meta.title[locale], description: HOME.meta.description[locale] }))
 
-// The Open Graph card, for scripts/og-image.mjs to capture into public/og.png: on the dev server only, never exported.
-if (import.meta.env.DEV) app.get('/_og', (c) => c.render(<OgCard />, { title: 'Open Graph card' }))
+// The Open Graph card in each language, for scripts/og-image.mjs to capture into public/og.png and og-fr.png: on the
+// dev server only, never exported.
+if (import.meta.env.DEV)
+  for (const locale of locales) app.get(`/_og/${locale}`, (c) => c.render(<OgCard locale={locale} />, { title: 'Open Graph card' }))
 
 app.get('/docs', (c) => doc(c.req.path, c))
 app.get('/docs/:slug{.+}', (c) => doc(c.req.path, c))

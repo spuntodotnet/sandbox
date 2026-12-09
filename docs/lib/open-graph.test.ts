@@ -57,4 +57,15 @@ describe('Open Graph', () => {
     expect(size).toEqual({ width: 1200, height: 630 })
     expect({ width: Number(m.get('og:image:width')), height: Number(m.get('og:image:height')) }).toEqual(size)
   })
+
+  // A share of a French page shows a French card: not the English home's image, nor any page's in English.
+  const french = pages.filter((f) => /<html lang="fr"/.test(readFileSync(new URL(f, dist), 'utf8')))
+  it('has French pages to check (/fr)', () => expect(french).toContain('fr.html'))
+  it.each(french)('%s: a picture of its own language, not the English one', (page) => {
+    const image = (f: string) => metas(readFileSync(new URL(f, dist), 'utf8')).get('og:image')
+    const english = new Set(pages.filter((f) => !french.includes(f)).map(image))
+    expect(english.has(image(page)), `${image(page)}: the English pages' image`).toBe(false)
+    expect(image(page)).toBe(`${siteUrl}/og-fr.png`)
+    expect(metas(readFileSync(new URL(page, dist), 'utf8')).get('og:image:alt')).toMatch(/sur votre propre machine/)
+  })
 })

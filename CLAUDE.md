@@ -55,8 +55,9 @@ fleet from `/three`). The home and the 404 wear the design system's bar and foot
 both languages, every figure sourced, real links): `docs/lib/home.test.ts` runs it, and an issue stops `vite build`
 (`docs/vite.config.ts`), the CI's too. The home is served in English on `/` and in French on `/fr` (the docs in English
 only); `<html lang>`, canonical, `hreflang`, Open Graph and the JSON-LD (`docs/components/open-graph.tsx`,
-`json-ld.tsx`) are absolute on `siteUrl` (`docs/lib/shared.ts`), never on the request's host. The Open Graph card is
-`docs/public/og.png`, made from `docs/components/og-card.tsx` by `npm run og-image` (headless Chrome; commit the PNG).
+`json-ld.tsx`) are absolute on `siteUrl` (`docs/lib/shared.ts`), never on the request's host. The Open Graph cards are
+`docs/public/og.png` (English) and `og-fr.png` (French, served on `/fr`), made from `docs/components/og-card.tsx` by
+`npm run og-image` (headless Chrome; commit the PNGs).
 `docs/lib/seo.test.ts` and `open-graph.test.ts` read the build: `npm run build` before `npm test` in `docs/`.
 
 The site is a **Spunto Boiler** app exported as files (`boiler({ export })`, https://boiler.spunto.net/docs/static-export):

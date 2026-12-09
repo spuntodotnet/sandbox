@@ -41,7 +41,7 @@ export function HomePage({ locale = 'en' }: { locale?: Locale }) {
   const { hero, session, how, measured, metal, why, box, needs, sdk, faq, family, start } = HOME
   return (
     <SiteFrame locale={locale} languages={{ en: homePath('en'), fr: homePath('fr') }}>
-      <OpenGraph path={homePath(locale)} locale={locale} languages={{ en: homePath('en'), fr: homePath('fr') }} image={SITE_IMAGE} />
+      <OpenGraph path={homePath(locale)} locale={locale} languages={{ en: homePath('en'), fr: homePath('fr') }} image={SITE_IMAGE[locale]} />
       <JsonLd data={homeJsonLd(locale)} />
 
       <Hero
