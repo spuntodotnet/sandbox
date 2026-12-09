@@ -11,9 +11,8 @@ import { defineConfig, runnerImport, type Plugin } from 'vite'
 import { codeMeta, rehypeToc } from './lib/mdx-plugins.ts'
 import { siteUrl } from './lib/shared.ts'
 
-// The brand kit (the home) and the design system ship TypeScript source: the server builds compile them instead of
-// leaving them to Node.
-const sources = ['@spunto/brand-kit', '@spunto/design-system']
+// The design system ships TypeScript source: the server builds compile it instead of leaving it to Node.
+const sources = ['@spunto/design-system']
 
 const content = new URL('./content/docs/', import.meta.url)
 const mdxFiles = () => readdirSync(content, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.mdx'))
@@ -35,8 +34,8 @@ function docsSources(): Plugin {
   }
 }
 
-// The home (lib/home.ts) passed to the kit's check (`checkEdition`: every figure sourced, real modules): an error
-// stops the build, the CI's too; the dev server shows it as a warning.
+// The home (lib/home.ts) checked (lib/check-home.ts: both languages, every figure sourced, real links): an issue stops
+// the build, the CI's too; the dev server shows it as a warning. lib/home.test.ts runs the same check.
 function homeCheck(): Plugin {
   let checked = false
   return {
@@ -49,9 +48,9 @@ function homeCheck(): Plugin {
         configFile: false,
         ssr: { noExternal: sources },
       })
-      for (const i of module.issues) {
-        const message = `lib/home.ts${i.section ? ` (${i.section})` : ''}: ${i.message}`
-        if (i.level === 'error' && this.meta.watchMode === false) this.error(message)
+      for (const i of module.homeIssues()) {
+        const message = `lib/home.ts (${i.path}): ${i.message}`
+        if (this.meta.watchMode === false) this.error(message)
         else this.warn(message)
       }
     },

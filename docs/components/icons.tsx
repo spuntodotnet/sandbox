@@ -59,3 +59,17 @@ export function TypeScriptIcon() {
     </svg>
   )
 }
+
+/** The sandbox, as the brand kit draws it (`SandboxBox`): a tile, its S brackets, and the one dot that is your
+    container — in the colours of the product it sits in (`--field`, `--signal`). */
+export function SandboxBox({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 160 160" className={className} aria-hidden>
+      <rect x={8} y={8} width={144} height={144} rx={6} fill="var(--field)" />
+      <rect x={8.5} y={8.5} width={143} height={143} rx={6} fill="none" stroke="var(--signal)" strokeOpacity={0.25} />
+      <path d="M52 52h42v10H62v22H52z" fill="var(--signal)" />
+      <path d="M108 108H66V98h32V76h10z" fill="var(--signal)" />
+      <rect x={73} y={73} width={14} height={14} rx={2} fill="var(--signal)" />
+    </svg>
+  )
+}

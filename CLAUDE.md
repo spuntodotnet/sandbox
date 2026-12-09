@@ -47,10 +47,13 @@ process-compose: `pc attach`, `pc process logs site|docs -f`):
 | `:3000` | **the build**, as sandbox.spunto.net serves it (`docs/dist/static` + `install.sh`, `scripts/serve.mjs`): the link to give the human who tests. Rebuilt by `scripts/start.sh` when `docs/` or `install.sh` changed, and at the end of each turn (Stop hook) |
 | `:5173` | Vite's dev server, hot reload: to iterate |
 
-The home (`/`) changes **here**, in `docs/lib/home.ts`: its sections, its words, its figures written out with their
-source. The brand kit (`@spunto/brand-kit`, coderhammer/spunto) only gives the sections and their drawing
-(`HomeEditionView`); its editions are examples. The build passes it to the kit's `checkEdition` (`docs/vite.config.ts`):
-an error stops `vite build`, the CI's too.
+The home (`/`) changes **here**: its words, links and figures (each a `Fact` with its source, English and French)
+in `docs/lib/home.ts`, its sections in `docs/components/home-page.tsx`, composed in JSX of the design system's landing
+blocks (`@spunto/design-system/marketing`: `Hero`, `Band`, `Steps`, `Stats`, `Compare`, `Faq`, `CtaBand`…, and the 3D
+fleet from `/three`). The home and the 404 wear the design system's bar and footer (`SiteHeader`/`SiteFooter`,
+`docs/components/site-chrome.tsx`); the docs keep their sidebar. `docs/lib/check-home.ts` checks the home (every text in
+both languages, every figure sourced, real links): `docs/lib/home.test.ts` runs it, and an issue stops `vite build`
+(`docs/vite.config.ts`), the CI's too.
 
 The site is a **Spunto Boiler** app exported as files (`boiler({ export })`, https://boiler.spunto.net/docs/static-export):
 `docs/app.tsx` its routes (every one a GET: the pages, `/api/search`, `llms.txt`, each page's `.md`, its Open Graph

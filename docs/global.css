@@ -1,5 +1,9 @@
 @import 'tailwindcss';
 @import '@spunto/design-system/styles.css';
+/* The design system's landing blocks and scenes (the home, the bar, the footer): Tailwind doesn't read node_modules
+   unless told. */
+@source './node_modules/@spunto/design-system/src/components/marketing';
+@source './node_modules/@spunto/design-system/src/three';
 
 @custom-variant dark (&:where(.dark, .dark *));
 

@@ -8,7 +8,7 @@ import { llmsIndex, pageByUrl, pageMarkdown, pages, searchIndex } from './lib/do
 import { ogImage } from './lib/og'
 import { appName, siteUrl } from './lib/shared'
 
-// sandbox.spunto.net: the home (lib/home.ts, drawn by the brand kit), the docs (content/docs, MDX), and what search
+// sandbox.spunto.net: the home (components/home-page.tsx, the design system's landing blocks over lib/home.ts), the docs (content/docs, MDX), and what search
 // engines and LLMs read — every path a GET, exported as files by `vite build` (vite.config.ts) and served by nginx.
 const app = createApp({ layout: Layout })
 
