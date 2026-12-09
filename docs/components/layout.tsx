@@ -1,7 +1,7 @@
 import '../global.css'
 import { type LayoutProps, Meta } from '@spunto/boiler'
 import { FontPreloads } from '@spunto/design-system/fonts'
-import { appName } from '../lib/shared'
+import { appName, localeOf } from '../lib/shared'
 import { Interactions } from './interactions'
 import { Rum } from './rum'
 import { SearchDialog } from './search'
@@ -13,7 +13,8 @@ const themeScript = `try{var t=localStorage.getItem('theme'),d=t==='dark'||(t!==
 /** The document around every page: the head, and what every page shares — the search, the copy buttons, the RUM. */
 export function Layout(props: LayoutProps) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    // its language from its path (/fr: the French home), never from the visitor's headers: a page is one language
+    <html lang={localeOf(props.c.req.path)} suppressHydrationWarning>
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />

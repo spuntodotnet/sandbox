@@ -90,10 +90,10 @@ export function Toc({ toc }: { toc: TocEntry[] }) {
         id="nd-toc"
         className="sticky top-0 h-dvh flex flex-col [grid-area:toc] w-(--toc-width) pt-12 pe-4 pb-2 max-xl:hidden"
       >
-        <h3 id="toc-title" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+        <p id="toc-title" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
           <TextAlignStart className="size-4" />
           On this page
-        </h3>
+        </p>
         <div className="relative min-h-0 text-sm overflow-x-clip overflow-y-auto overscroll-contain [scrollbar-width:none] mask-[linear-gradient(to_bottom,transparent,white_16px,white_calc(100%-16px),transparent)] py-3 ms-px">
           <Items toc={toc} active={active} />
         </div>

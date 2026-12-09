@@ -7,14 +7,15 @@
     "build": "vite build",
     "dev": "vite",
     "start": "serve dist/static",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "og-image": "node scripts/og-image.mjs"
   },
   "dependencies": {
     "@openobserve/browser-logs": "^0.4.3",
     "@openobserve/browser-rum": "^0.4.3",
     "@spunto/boiler": "^0.14.0",
-    "@spunto/brand-kit": "^0.17.0",
-    "@spunto/design-system": "^0.104.0",
+    "@spunto/design-system": "^0.110.0",
     "hono": "^4.13.23",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -24,7 +25,9 @@
     "@fontsource/geist-sans": "^5.3.0",
     "@mdx-js/rollup": "^3",
     "@resvg/resvg-js": "^2.6.2",
+    "@shikijs/langs": "^4.6.1",
     "@shikijs/rehype": "^4.6.0",
+    "@shikijs/themes": "^4.6.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/mdx": "^2.0.14",
     "@types/node": "^24",
@@ -35,15 +38,18 @@
     "github-slugger": "^2",
     "hast-util-to-string": "^3",
     "lucide-react": "^1.71.0",
+    "playwright": "^1.65.2",
     "rehype-slug": "^6.0.0",
     "remark-frontmatter": "^5",
     "remark-gfm": "^4",
     "remark-mdx-frontmatter": "^6",
     "satori": "^0.64.3",
     "serve": "^14.2.7",
+    "shiki": "^4.6.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9",
     "unist-util-visit": "^5",
-    "vite": "^8.4.1"
+    "vite": "^8.4.1",
+    "vitest": "^4.1.12"
   }
 }
