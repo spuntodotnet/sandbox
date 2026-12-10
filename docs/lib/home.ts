@@ -52,8 +52,6 @@ export const HOME = {
         'Une image OCI en entrée, une microVM en quelques secondes. Une pause garde la mémoire : chaque processus attend dans sa RAM et continue à la reprise, quelques millisecondes plus tard. Un fork copie une boîte qui tourne. Le moteur qui fait tourner Spunto Cloud, avec un démon, une CLI et un SDK TypeScript autour.',
     },
     command: 'curl -fsSL https://sandbox.spunto.net/install.sh | sudo sh',
-    // the bar above the command (the design system's default is « your machine », in English only)
-    commandCaption: { en: 'your machine', fr: 'votre machine' },
     actions: [
       { label: { en: 'Quickstart', fr: 'Démarrage rapide' }, href: '/docs/quickstart' },
       { label: { en: 'GitHub', fr: 'GitHub' }, href: 'https://github.com/spuntodotnet/sandbox', variant: 'ghost' },

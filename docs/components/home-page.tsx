@@ -52,7 +52,7 @@ export function HomePage({ locale = 'en' }: { locale?: Locale }) {
         title={hero.title[locale]}
         lede={hero.lede[locale]}
         command={hero.command}
-        commandCaption={hero.commandCaption[locale]}
+        lang={locale}
         actions={<Actions actions={hero.actions} locale={locale} />}
         visual={<Scene3D scene="fleet" className="w-full" />}
       />
@@ -76,7 +76,7 @@ export function HomePage({ locale = 'en' }: { locale?: Locale }) {
 
       <Band id="how" surface="field" backdrop="dots" backdropOrigin="top-right">
         <SectionHeading title={how.title[locale]} />
-        <Steps className="mt-12 md:mt-16 [&_pre]:whitespace-pre-wrap [&_pre]:break-words" items={how.steps.map((s) => ({ title: s.title[locale], text: s.text[locale], command: s.command }))} />
+        <Steps numbering="padded" className="mt-12 md:mt-16 [&_pre]:whitespace-pre-wrap [&_pre]:break-words" items={how.steps.map((s) => ({ title: s.title[locale], text: s.text[locale], command: s.command }))} />
       </Band>
 
       <Band id="measured" surface="paper">

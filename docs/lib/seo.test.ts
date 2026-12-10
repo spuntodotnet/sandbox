@@ -75,6 +75,10 @@ describe('SEO', () => {
       expect(page).toContain(s[locale].replace(/\*/g, ''))
     // the terminal is an island, but the whole session is in the HTML
     for (const step of STEPS) expect(page).toContain(step.cmd)
+    // the five commands numbered 01 to 05, as the brand kit's home did; the copy button in the page's language
+    expect([...html.matchAll(/>(0\d)<\/span>/g)].map((m) => m[1])).toEqual(HOME.how.steps.map((_, i) => String(i + 1).padStart(2, '0')))
+    expect(html).toContain(`aria-label="${locale === 'fr' ? 'Copier la commande' : 'Copy the command'}"`)
+    expect(page).toContain(locale === 'fr' ? 'votre machine' : 'your machine')
     const hreflang: Record<string, string | undefined> = Object.fromEntries(links(html, 'alternate').map((t) => [attr(t, 'hreflang'), attr(t, 'href')]))
     expect(hreflang).toEqual({ en: `${siteUrl}/`, fr: `${siteUrl}/fr`, 'x-default': `${siteUrl}/` })
     // the language switch: plain links
