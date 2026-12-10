@@ -76,12 +76,17 @@ only make, reach and delete machines and disks named `sbx-*` (its key: the proje
 
 ## Who reads the site
 
-OpenObserve's RUM, service `sandbox-docs` (`docs/lib/rum.ts`): views, clicks, errors, replays (inputs masked), and
-`video: play` / `video: ended` actions on the « From zero » chapters, read by the Visitors page of
-obs.hammerbot.fr (`spuntodotnet/observability`, `RUM_APPS`). `env` is `production` on sandbox.spunto.net,
-`preview` on a worker (`*.spunto.net`), nothing elsewhere. The browser writes to `/o2/rum/v1/<org>/<stream>` on the
-site itself, relayed to OpenObserve by `docs/nginx.conf` (and `scripts/serve.mjs` on a worker), the visitor's address
-in `True-Client-IP`. In SQL: `SELECT … FROM "_rumdata" WHERE service = 'sandbox-docs' AND env = 'production'`.
+The RUM of Spunto Cloud's observability (https://cloud.spunto.net, org « Hammerbot »), application
+`spunto-sandbox/site` — the service `site` of the project `spunto-sandbox`, which serves sandbox.spunto.net (`docs/lib/rum.ts`):
+views, clicks, errors, replays (inputs masked), and `video: play` / `video: ended` actions on the « From zero » chapters,
+service `sandbox-docs`, `env` always `production`. Nothing in the code: the console sets `SPUNTO_RUM_SITE` (the gate,
+`otel.cloud.spunto.net`), `SPUNTO_RUM_CLIENT_TOKEN` (a public `scr_…` token) and `SPUNTO_RUM_APPLICATION_ID` in the
+service; at startup `docs/nginx-rum.sh` (the image's `/docker-entrypoint.d/40-rum.sh`) writes them in
+`/etc/nginx/rum.conf`. The page fetches `GET /o2/config` (the token and the application; 204 without the variables:
+locally, on a worker, under `vite dev`, nothing is sent), then writes to `/o2/rum/v1/<org>/<stream>` on the site
+itself, relayed to `https://<SPUNTO_RUM_SITE>/rum/…` by `docs/nginx.conf` (and `scripts/serve.mjs` on a worker, if
+given the variables) with the browser's `Origin`: the gate takes the token only from the service's addresses
+(sandbox.spunto.net, its `*.cloud.spunto.net` host), 403 otherwise. No geolocation (no visitor's address is sent).
 
 ## Releases
 

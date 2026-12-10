@@ -57,6 +57,20 @@ function homeCheck(): Plugin {
   }
 }
 
+// The dev server has no RUM: /o2/config answers 204 as nginx does without SPUNTO_RUM_* (lib/rum.ts), not a 404 in
+// the console.
+function noRum(): Plugin {
+  return {
+    name: 'no-rum',
+    configureServer(server) {
+      server.middlewares.use('/o2/config', (_req, res) => {
+        res.statusCode = 204
+        res.end()
+      })
+    },
+  }
+}
+
 export default defineConfig({
   plugins: [
     {
@@ -76,6 +90,7 @@ export default defineConfig({
     },
     docsSources(),
     homeCheck(),
+    noRum(),
     tailwind(),
     boiler({
       app: 'app.tsx',

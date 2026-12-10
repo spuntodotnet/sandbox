@@ -14,18 +14,22 @@ const TYPES = {
   ".sh": "text/x-shellscript", ".xml": "application/xml", ".mp4": "video/mp4",
 }
 
+// The RUM, as docs/nginx.conf does it: /o2/config from SPUNTO_RUM_* (204 without them, which is the case on a worker:
+// nothing is sent), /o2/rum/v1/<org>/<stream> relayed to the gate with the browser's Origin.
+const RUM = process.env.SPUNTO_RUM_SITE && process.env.SPUNTO_RUM_CLIENT_TOKEN && process.env.SPUNTO_RUM_APPLICATION_ID
+  ? { site: process.env.SPUNTO_RUM_SITE, clientToken: process.env.SPUNTO_RUM_CLIENT_TOKEN, applicationId: process.env.SPUNTO_RUM_APPLICATION_ID }
+  : null
+
 async function relayRum(req, res) {
   const chunks = []
   for await (const c of req) chunks.push(c)
   const keep = ["content-type", "content-encoding", "user-agent", "accept-language", "origin", "referer"]
   const headers = Object.fromEntries(keep.filter((k) => req.headers[k]).map((k) => [k, req.headers[k]]))
-  const ip = String(req.headers["x-forwarded-for"] ?? "").split(",")[0].trim()
-  if (ip) headers["true-client-ip"] = ip
   try {
-    const r = await fetch(`https://openobserve.hammerbot.fr${req.url.slice(3)}`, { method: "POST", headers, body: Buffer.concat(chunks) })
-    res.writeHead(r.status, { "content-type": r.headers.get("content-type") ?? "application/json" }).end(Buffer.from(await r.arrayBuffer()))
+    const r = await fetch(`https://${RUM.site}${req.url.slice(3)}`, { method: "POST", headers, body: Buffer.concat(chunks) })
+    res.writeHead(r.status, { "content-type": r.headers.get("content-type") ?? "text/plain" }).end(Buffer.from(await r.arrayBuffer()))
   } catch {
-    res.writeHead(502).end('{"error":"OpenObserve unreachable"}')
+    res.writeHead(502).end()
   }
 }
 
@@ -38,8 +42,12 @@ createServer(async (req, res) => {
   try { url = decodeURIComponent(new URL(req.url, "http://x").pathname) }
   catch { res.writeHead(400).end("bad request\n"); return } // a malformed %: an answer, not a crash
   if (url === "/healthz") return res.end("ok\n")
-  // The RUM relay, as docs/nginx.conf does it: a worker's sessions land in OpenObserve too (env `preview`).
-  if (req.method === "POST" && /^\/o2\/rum\/v1\/[a-z0-9_-]+\/[a-z]+$/.test(url)) return relayRum(req, res)
+  if (url === "/o2/config") {
+    if (!RUM) return res.writeHead(204, { "cache-control": "no-store" }).end()
+    return res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
+      .end(JSON.stringify({ clientToken: RUM.clientToken, applicationId: RUM.applicationId }))
+  }
+  if (req.method === "POST" && RUM && /^\/o2\/rum\/v1\/[a-z0-9_-]+\/[a-z]+$/.test(url)) return relayRum(req, res)
   const out = join(ROOT, ".serve/current/out")
   const rel = normalize(url).replace(/^(\.\.[/\\])+/, "")
   const found = url === "/install.sh" ? join(ROOT, "install.sh")
