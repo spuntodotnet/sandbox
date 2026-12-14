@@ -2530,3 +2530,20 @@ describe("Firecracker backend — RAM of old user templates", () => {
     host.snapClones.clear()
   })
 })
+
+describe("Firecracker backend — pruning jobs are independent", () => {
+  it("still drops old RAM when the image pruning throws, and clears the RAM path of a template in error", async () => {
+    const { pruneDisks } = await import("../src/engine/prune")
+    const { reg } = await import("../src/engine/registry")
+    const old = { ref: "usr-iso", handle: "sbx-usr-iso", size: "small", kind: "user", state: "ready", vmstate: "/m/v", mem: "/m/m", createdAt: new Date(Date.now() - 5 * 86_400_000).toISOString() }
+    const bad = { ...old, ref: "usr-bad", state: "error", kind: "user" }
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: {}, templates: { "usr-iso": old, "usr-bad": bad }, images: { i1: { id: "i1", image: "r/a", state: "ready", createdAt: "2026-01-01T00:00:00Z" } }, builds: {} }))
+    _test.restart()
+    mkdirSync(`${STATE}/mem/usr-iso`, { recursive: true })
+    reg().images = null as any // pruneImages throws on it
+    await pruneDisks()
+    expect(reg().templates["usr-iso"]).toMatchObject({ kind: "disks", mem: "" })
+    expect(reg().templates["usr-bad"]).toMatchObject({ state: "error", mem: "", vmstate: "" })
+  })
+})
+
