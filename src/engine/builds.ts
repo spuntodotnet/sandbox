@@ -10,7 +10,7 @@ import { ConsoleTail, ensureImage, waitInactive } from "./images"
 import { kernelPathOf } from "./jail"
 import { releasing, removeNet } from "./network"
 import { Build, save } from "./registry"
-import { addBalloon, fc, kernelArgs, spawn, stopVmm } from "./vmm"
+import { addBalloon, fc, kernelArgs, spawn, stopVmm, writableDrive } from "./vmm"
 import { step, stepOf, type Background, type Outcome } from "./trace"
 import { assertPoolRoom, destroyDataset, dev, ds, growTo, waitDev } from "./zfs"
 
@@ -206,8 +206,8 @@ export async function runBuild(b: Build, input: BuildInput | null) {
         console: join(buildDir(b.ref), "console.log"),
       })
       await fc(handle, "PUT", "/boot-source", { kernel_image_path: kernelPathOf(), boot_args: kernelArgs() })
-      await fc(handle, "PUT", "/drives/root", { drive_id: "root", path_on_host: DRIVE_ROOT, is_root_device: true, is_read_only: false })
-      await fc(handle, "PUT", "/drives/ws", { drive_id: "ws", path_on_host: DRIVE_WS, is_root_device: false, is_read_only: false })
+      await fc(handle, "PUT", "/drives/root", await writableDrive("root", DRIVE_ROOT))
+      await fc(handle, "PUT", "/drives/ws", await writableDrive("ws", DRIVE_WS))
       await fc(handle, "PUT", "/machine-config", { vcpu_count: size.vcpus, mem_size_mib: size.memMib })
       await fc(handle, "PUT", "/network-interfaces/eth0", { iface_id: "eth0", host_dev_name: "tap0", guest_mac: GUEST_MAC })
       // A recipe's apt and compilers come and go: what they free goes back to the machine.

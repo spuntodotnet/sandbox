@@ -243,13 +243,39 @@ export async function addBalloon(handle: string) {
   }
 }
 
+/**
+ * Firecracker 1.17 offers virtio-blk discard on a writable drive (`"discard": true`): without it the
+ * guest's `fstrim` fails ("the discard operation is not supported") and what a box writes then
+ * deletes stays allocated in its zvol. An older binary rejects the field, so it is sent only when
+ * the binary on this machine says 1.17 or later; `SPUNTO_FC_DISCARD=0` turns it off.
+ */
+let discardOk: Promise<boolean> | undefined
+export const supportsDiscard = () =>
+  (discardOk ??= process.env.SPUNTO_FC_DISCARD === "0"
+    ? Promise.resolve(false)
+    : run(BIN("firecracker"), ["--version"]).then(
+        (out) => {
+          const m = /(\d+)\.(\d+)\.\d+/.exec(out)
+          return !!m && (Number(m[1]) > 1 || Number(m[2]) >= 17)
+        },
+        () => false,
+      ))
+export const resetDiscard = () => void (discardOk = undefined)
+export const writableDrive = async (id: "root" | "ws", path: string) => ({
+  drive_id: id,
+  path_on_host: path,
+  is_root_device: id === "root",
+  is_read_only: false,
+  ...((await supportsDiscard()) ? { discard: true } : {}),
+})
+
 export const coldBoot = stepOf("vmm.boot", (vm: Vm) => ({ "sandbox.handle": vm.handle, "sandbox.size": vm.size }))(async function coldBoot(vm: Vm) {
   const size = sizeOf(vm.size)
   await spawnVmm(vm)
   const h = vm.handle
   await fc(h, "PUT", "/boot-source", { kernel_image_path: kernelPathOf(), boot_args: kernelArgs() })
-  await fc(h, "PUT", "/drives/root", { drive_id: "root", path_on_host: DRIVE_ROOT, is_root_device: true, is_read_only: false })
-  await fc(h, "PUT", "/drives/ws", { drive_id: "ws", path_on_host: DRIVE_WS, is_root_device: false, is_read_only: false })
+  await fc(h, "PUT", "/drives/root", await writableDrive("root", DRIVE_ROOT))
+  await fc(h, "PUT", "/drives/ws", await writableDrive("ws", DRIVE_WS))
   await fc(h, "PUT", "/machine-config", { vcpu_count: size.vcpus, mem_size_mib: size.memMib, track_dirty_pages: true })
   await fc(h, "PUT", "/network-interfaces/eth0", { iface_id: "eth0", host_dev_name: "tap0", guest_mac: GUEST_MAC })
   await addBalloon(h)

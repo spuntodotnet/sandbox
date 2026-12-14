@@ -60,6 +60,8 @@ const host = vi.hoisted(() => {
     poolFree: 500 * 1024 ** 3,
     /** What the pool holds (`used`): 0 is not known, only the fixed reserve applies. */
     poolUsed: 0,
+    /** What `firecracker --version` says: before 1.17 there is no drive discard. */
+    fcVersion: "Firecracker v1.17.0",
     /** What each clone was cloned from, for `zfs get origin`. */
     origins: new Map<string, string>(),
     /** Commands that fail (a full disk, a broken tool), by their command line. */
@@ -216,6 +218,7 @@ vi.mock("node:child_process", async (orig) => {
     if (cmd === "zfs" && args[0] === "get" && args.includes("origin")) out = `${host.origins.get(args[args.length - 1]!) ?? "-"}\n`
     if (cmd === "zfs" && args[0] === "get" && args.includes("volsize")) out = `${host.volsizes.get(args[args.length - 1]!) ?? 10 * 1024 ** 3}\n`
     if (cmd === "zfs" && args[0] === "get" && args.includes("used") && !args.includes("available")) out = `${host.poolUsed}\n`
+    if (cmd.endsWith("/firecracker") && args[0] === "--version") out = `${host.fcVersion}\n`
     if (cmd === "zfs" && args[0] === "get" && args.includes("available")) out = `${host.poolFree}\n`
     if (cmd === "zfs" && args[0] === "get" && args.includes("property,value")) out = host.memProps
     if (cmd === "zfs" && args[0] === "get" && args.includes("mounted")) out = "yes\n"
@@ -1882,6 +1885,8 @@ describe("Firecracker backend — the jailer: a chroot and a uid per VMM (RFC 00
     expect(host.commands).toContain(`mount --bind -o ro ${process.env.SPUNTO_FC_KERNEL} ${join(jail(h), "vmlinux")}`)
     expect(host.api.find((c) => c.path === "/boot-source")!.body.kernel_image_path).toBe("/vmlinux")
     expect(host.api.find((c) => c.path === "/drives/root")!.body.path_on_host).toBe(join(STATE, "drive", "root"))
+    // Firecracker 1.17: both writable drives offer discard.
+    expect(host.api.filter((c) => c.path.startsWith("/drives/")).map((c) => c.body.discard)).toEqual([true, true])
     expect(host.api.at(-1)!.jail).toBe(jail(h))
   })
 
@@ -2471,5 +2476,26 @@ describe("Firecracker backend — pruning the pool", () => {
     expect(await poolReserve(false)).toBe(5 * GIB)
     host.poolUsed = 0
     host.poolFree = 500 * GIB
+  })
+})
+
+describe("Firecracker backend — discard", () => {
+  it("sends discard only to a Firecracker that knows it (1.17), and never when turned off", async () => {
+    const { supportsDiscard, resetDiscard } = await import("../src/engine/vmm")
+    try {
+      host.fcVersion = "Firecracker v1.14.1"
+      resetDiscard()
+      expect(await supportsDiscard()).toBe(false)
+      host.fcVersion = "Firecracker v1.17.0"
+      resetDiscard()
+      expect(await supportsDiscard()).toBe(true)
+      process.env.SPUNTO_FC_DISCARD = "0"
+      resetDiscard()
+      expect(await supportsDiscard()).toBe(false)
+    } finally {
+      delete process.env.SPUNTO_FC_DISCARD
+      host.fcVersion = "Firecracker v1.17.0"
+      resetDiscard()
+    }
   })
 })
