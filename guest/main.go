@@ -627,11 +627,54 @@ func serve(c net.Conn) {
 	}
 }
 
+// fstrimRange is the kernel's struct fstrim_range (linux/fs.h).
+type fstrimRange struct{ start, length, minlen uint64 }
+
+const fitrim = 0xc0185879 // FITRIM = _IOWR('X', 121, struct fstrim_range)
+
+// trimAll tells the host which blocks of / and /workspace are free (FITRIM), so a zvol gives back
+// what the box wrote then deleted. Quiet when the drive offers no discard (EOPNOTSUPP): the host's
+// Firecracker before 1.17, or SPUNTO_FC_DISCARD=0.
+func trimAll() {
+	for _, dir := range []string{"/", "/workspace"} {
+		f, err := os.Open(dir)
+		if err != nil {
+			continue
+		}
+		r := fstrimRange{length: ^uint64(0)}
+		_ = ioctl(f.Fd(), fitrim, uintptr(unsafe.Pointer(&r)))
+		f.Close()
+	}
+}
+
+// trimLoop trims every SBX_TRIM_INTERVAL (default 10 min; 0 turns it off). Its first pass waits a
+// minute: a box that boots to run one command has nothing to give back.
+func trimLoop() {
+	every := 10 * time.Minute
+	if v := os.Getenv("SBX_TRIM_INTERVAL"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d <= 0 {
+			return
+		}
+		every = d
+	}
+	time.Sleep(time.Minute)
+	for {
+		trimAll()
+		time.Sleep(every)
+	}
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "version" {
 		fmt.Println(version)
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "trim" {
+		trimAll()
+		return
+	}
+	go trimLoop()
 	// What the init reads to signal us: our pid, and the signals we understand — REIDENTIFY says a
 	// fork's copy may keep us (and every process) and hand us its new env instead of a restart.
 	if f := os.Getenv("SPUNTO_AGENT_PIDFILE"); f != "" {
