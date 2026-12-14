@@ -2499,3 +2499,15 @@ describe("Firecracker backend — discard", () => {
     }
   })
 })
+
+describe("Firecracker backend — pool low alert", () => {
+  it("warns below twice the reserve, not above", async () => {
+    const { warnIfPoolLow } = await import("../src/engine/prune")
+    const GIB = 1024 ** 3
+    host.poolFree = 8 * GIB
+    expect(await warnIfPoolLow()).toBe(true)
+    host.poolFree = 11 * GIB
+    expect(await warnIfPoolLow()).toBe(false)
+    host.poolFree = 500 * GIB
+  })
+})

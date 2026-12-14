@@ -4,7 +4,7 @@ import { buildDir, buildLogs, buildRuns } from "./builds"
 import { run } from "./host-commands"
 import { imageJobs, repositoryOf } from "./images"
 import { reg, save, type Build, type Image } from "./registry"
-import { ds, exists } from "./zfs"
+import { poolFree, poolReserve, ds, exists } from "./zfs"
 
 // ── Pruning ─────────────────────────────────────────────────────────────────
 // The pool filled up twice (2026-12-13/14) for want of this: every image a new digest unpacked, and
@@ -88,7 +88,17 @@ export async function pruneBuilds(keep = KEEP_BUILDS, days = KEEP_BUILD_DAYS): P
   return gone
 }
 
+/** Below twice the reserve a box or a build is still accepted, but the next deployment may not be: say so, greppable. */
+export async function warnIfPoolLow() {
+  const [free, reserve] = [await poolFree(), await poolReserve()]
+  if (!free || free >= 2 * reserve) return false
+  const gb = (n: number) => (n / 1024 ** 3).toFixed(1)
+  console.warn(`[firecracker] POOL LOW: ${gb(free)} GB free, ${gb(reserve)} GB reserved (new boxes and builds are refused below it)`)
+  return true
+}
+
 export async function pruneDisks() {
   await pruneImages()
   await pruneBuilds()
+  await warnIfPoolLow().catch(() => {})
 }
