@@ -140,6 +140,15 @@ export const UDEV_RULES = process.env.SPUNTO_FC_UDEV_RULES ?? "/etc/udev/rules.d
 /** Below this, no new box: sparse disks promise more than the pool holds, and a full pool fails the
  * guest's writes with I/O errors rather than a clean "no space left". */
 export const MIN_POOL_FREE = Number(process.env.SPUNTO_FC_MIN_POOL_FREE_GB ?? 5) * GIB
+/** The same as a share of the pool (default 5 %, 10 % once the pruning has done its work): the larger of the two applies — 5 GB is nothing on a 376 GB pool. */
+export const MIN_POOL_FREE_PCT = Number(process.env.SPUNTO_FC_MIN_POOL_FREE_PCT ?? 5)
+/** Images kept per repository by `pruneImages`, besides those boxes or builds are still clones of. */
+export const KEEP_IMAGES = Number(process.env.SPUNTO_FC_KEEP_IMAGES ?? 3)
+/** Ready builds kept per base image (besides those with clones), once older than KEEP_BUILD_DAYS. */
+export const KEEP_BUILDS = Number(process.env.SPUNTO_FC_KEEP_BUILDS ?? 5)
+export const KEEP_BUILD_DAYS = Number(process.env.SPUNTO_FC_KEEP_BUILD_DAYS ?? 7)
+/** `1`: the pruning only says what it would destroy. */
+export const PRUNE_DRY_RUN = () => process.env.SPUNTO_FC_PRUNE_DRY_RUN === "1"
 export const CGROUP_ROOT = process.env.SPUNTO_FC_CGROUP_ROOT ?? "/sys/fs/cgroup"
 export const MEMINFO = process.env.SPUNTO_FC_MEMINFO ?? "/proc/meminfo"
 export const MOUNTS = process.env.SPUNTO_FC_MOUNTS ?? "/proc/self/mounts"
