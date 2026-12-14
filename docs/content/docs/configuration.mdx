@@ -47,7 +47,7 @@ The CLI and the SDK read `SBX_HOST` (`unix:///run/spunto-sandbox.sock`, or `http
 | `SPUNTO_FC_WORKSPACE_SIZE` | `20G` | a new box's `/workspace` |
 | `SPUNTO_FC_MAX_ROOT_GB` / `SPUNTO_FC_MAX_WS_GB` | `200` / `500` | what `grow` accepts, at most |
 | `SPUNTO_FC_MIN_POOL_FREE_GB` | `5` | below this left in the pool, no new box and no new memory file |
-| `SPUNTO_FC_MIN_POOL_FREE_PCT` | `10` | the same as a share of the pool: the larger of the two applies |
+| `SPUNTO_FC_MIN_POOL_FREE_PCT` | `5` | the same as a share of the pool: the larger of the two applies to a new box or build (never to growing a disk) |
 | `SPUNTO_FC_KEEP_IMAGES` | `3` | image disks kept per reference by the pruning (every 10 min and after an unpack); one with clones is never destroyed, never promoted |
 | `SPUNTO_FC_KEEP_BUILDS` | `5` | ready builds kept per base image, once older than `SPUNTO_FC_KEEP_BUILD_DAYS` (`7`); one with clones stays |
 | `SPUNTO_FC_PRUNE_DRY_RUN` | | `1`: the pruning only logs what it would destroy |

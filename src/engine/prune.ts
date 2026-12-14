@@ -2,7 +2,7 @@ import { rmSync } from "node:fs"
 import { KEEP_BUILDS, KEEP_BUILD_DAYS, KEEP_IMAGES, PRUNE_DRY_RUN } from "./config"
 import { buildDir, buildLogs, buildRuns } from "./builds"
 import { run } from "./host-commands"
-import { imageJobs } from "./images"
+import { imageJobs, repositoryOf } from "./images"
 import { reg, save, type Build, type Image } from "./registry"
 import { ds, exists } from "./zfs"
 
@@ -14,10 +14,14 @@ import { ds, exists } from "./zfs"
 const hasClones = async (dataset: string) =>
   (await run("zfs", ["list", "-H", "-t", "snapshot", "-o", "clones", "-d", "1", dataset])).split("\n").some((l) => l.trim() && l.trim() !== "-")
 
+/** `host:5000/x:tag@sha256:…` → `host:5000/x`: the digests of one repository are one group. */
+export const repoOf = (image: string) => repositoryOf(image.split("@")[0]!)
+
 /** Destroy `datasets` unless any has clones; true when they went (or would, in a dry run). */
 async function destroyUnlessCloned(datasets: string[], what: string): Promise<boolean> {
   const there: string[] = []
   for (const d of datasets) if (await exists(d)) there.push(d)
+  if (!there.length) console.log(`[firecracker] prune: ${what} has no disk left${PRUNE_DRY_RUN() ? " (dry run: would forget it)" : ": forgotten"}`)
   for (const d of there) if (await hasClones(d)) return false
   if (PRUNE_DRY_RUN()) {
     console.log(`[firecracker] prune (dry run): would destroy ${what}`)
@@ -32,7 +36,7 @@ export async function pruneImages(keep = KEEP_IMAGES): Promise<string[]> {
   const groups = new Map<string, Image[]>()
   for (const i of Object.values(reg().images)) {
     if (i.state !== "ready" || imageJobs.has(i.id)) continue
-    const k = `${i.private ? "private:" : ""}${i.image}`
+    const k = `${i.private ? "private:" : ""}${repoOf(i.image)}`
     groups.set(k, [...(groups.get(k) ?? []), i])
   }
   const gone: string[] = []
@@ -59,7 +63,7 @@ export async function pruneBuilds(keep = KEEP_BUILDS, days = KEEP_BUILD_DAYS): P
   const groups = new Map<string, Build[]>()
   for (const b of Object.values(reg().builds)) {
     if (b.state !== "ready" || buildRuns.has(b.ref)) continue
-    groups.set(b.image, [...(groups.get(b.image) ?? []), b])
+    groups.set(repoOf(b.image), [...(groups.get(repoOf(b.image)) ?? []), b])
   }
   const limit = new Date(Date.now() - days * 86_400_000).toISOString()
   const gone: string[] = []

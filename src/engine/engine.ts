@@ -346,7 +346,7 @@ export const engine: Engine = {
           if ((await volsizeOf(dataset)) > gb * GIB) throw new SandboxError(`${dataset.split("/").pop()} is larger than ${gb} GB already: disks only grow`, "invalid")
           todo.push([dataset, gb])
         }
-        await assertPoolRoom()
+        await assertPoolRoom({ grow: true })
         const running = vm.state === "running" && (await unitActive(handle))
         let changed = false
         try {

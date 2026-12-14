@@ -32,14 +32,16 @@ export const volsizeOf = async (dataset: string) => Number((await run("zfs", ["g
 /** What is left in the pool, in bytes. */
 export const poolFree = async () => Number((await run("zfs", ["get", "-Hp", "-o", "value", "available", DATASET])).trim()) || 0
 /** What a new box, build or grow must leave in the pool: MIN_POOL_FREE, or its share of the pool if larger. */
-export async function poolReserve() {
+export async function poolReserve(withShare = true) {
+  if (!withShare) return MIN_POOL_FREE
   const used = Number((await run("zfs", ["get", "-Hp", "-o", "value", "used", POOL]).catch(() => "")).trim()) || 0
   const free = await poolFree()
   return Math.max(MIN_POOL_FREE, used && free ? ((used + free) * MIN_POOL_FREE_PCT) / 100 : 0)
 }
-export const assertPoolRoom = () => step("engine.pool_room", undefined, async (span) => {
+/** `grow`: a disk of a box that exists already is held to the fixed reserve only, never to the pool's share. */
+export const assertPoolRoom = (opts: { grow?: boolean } = {}) => step("engine.pool_room", undefined, async (span) => {
   const free = await poolFree()
-  const reserve = await poolReserve()
+  const reserve = await poolReserve(!opts.grow)
   span?.setAttribute("zfs.pool.free_bytes", free)
   if (free && free < reserve) throw new SandboxError(`the machine's disk pool is nearly full (${(free / GIB).toFixed(1)} GB left): free space on it first`, "invalid")
 })

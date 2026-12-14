@@ -2388,7 +2388,7 @@ describe("Firecracker backend — traces (OpenTelemetry)", () => {
 })
 
 describe("Firecracker backend — pruning the pool", () => {
-  const img = (n: number, extra = {}) => ({ id: `i${n}`, image: "repo/app:latest", state: "ready", createdAt: `2026-12-0${n}T00:00:00Z`, ...extra })
+  const img = (n: number, extra = {}) => ({ id: `i${n}`, image: `host:5000/repo/app@sha256:${String(n).repeat(64)}`, state: "ready", createdAt: `2026-12-0${n}T00:00:00Z`, ...extra })
   const build = (n: number, extra = {}) => ({ ref: `bld-${n}`, buildId: `${n}`, image: "repo/app:latest", size: "small", net: 0, state: "ready", phase: "ready", pre: "", post: "", createdAt: `2026-11-0${n}T00:00:00Z`, ...extra })
   const seed = (images: object[], builds: object[]) => {
     writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: {}, templates: {}, images: Object.fromEntries(images.map((i: any) => [i.id, i])), builds: Object.fromEntries(builds.map((b: any) => [b.ref, b])) }))
@@ -2407,6 +2407,29 @@ describe("Firecracker backend — pruning the pool", () => {
     expect(host.commands.some((c) => c.startsWith("zfs promote"))).toBe(false)
     expect(Object.keys(reg().images).sort()).toEqual(["i2", "i4", "i5", "i6"])
     host.snapClones.clear()
+  })
+
+  it("groups digests by repository (registry port apart) and keeps private ones separate", async () => {
+    const { repoOf, pruneImages } = await import("../src/engine/prune")
+    expect(repoOf("host:5000/x/runner:v1@sha256:" + "a".repeat(64))).toBe("host:5000/x/runner")
+    expect(repoOf("host:5000/x")).toBe("host:5000/x")
+    seed([1, 2, 3, 4, 5].map((n) => img(n)).concat(img(6, { private: true }) as any), [])
+    expect(await pruneImages()).toEqual(["i2", "i1"])
+  })
+
+  it("forgets an image whose disk is gone, and keeps one whose destroy failed", async () => {
+    const { pruneImages } = await import("../src/engine/prune")
+    const { reg } = await import("../src/engine/registry")
+    seed([1, 2, 3, 4, 5].map((n) => img(n)), [])
+    host.missing.add("default/spunto/images/i1")
+    host.failing = /zfs destroy -r default\/spunto\/images\/i2/
+    try {
+      expect(await pruneImages()).toEqual(["i1"])
+    } finally {
+      host.failing = null
+      host.missing.delete("default/spunto/images/i1")
+    }
+    expect(Object.keys(reg().images).sort()).toEqual(["i2", "i3", "i4", "i5"])
   })
 
   it("says what it would destroy and destroys nothing in a dry run", async () => {
@@ -2439,12 +2462,13 @@ describe("Firecracker backend — pruning the pool", () => {
     host.snapClones.clear()
   })
 
-  it("refuses a box on 10 % of the pool, not only on 5 GB", async () => {
+  it("reserves 5 % of the pool for a new box, 5 GB for a grow, not only on 5 GB", async () => {
     const { poolReserve } = await import("../src/engine/zfs")
     const GIB = 1024 ** 3
     host.poolFree = 30 * GIB
     host.poolUsed = 346 * GIB
-    expect(await poolReserve()).toBe(37.6 * GIB)
+    expect(await poolReserve()).toBe(18.8 * GIB)
+    expect(await poolReserve(false)).toBe(5 * GIB)
     host.poolUsed = 0
     host.poolFree = 500 * GIB
   })
