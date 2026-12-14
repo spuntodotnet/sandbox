@@ -98,6 +98,13 @@ export async function pruneUserRam(days = KEEP_USER_RAM_DAYS): Promise<string[]>
   if (!days) return []
   const limit = new Date(Date.now() - days * 86_400_000).toISOString()
   const gone: string[] = []
+  // A template in error has no RAM dataset left: its path is only noise in the registry.
+  for (const t of Object.values(reg().templates)) {
+    if (t.state === "error" && (t.mem || t.vmstate) && !PRUNE_DRY_RUN() && !(await exists(ds.mem(t.ref)))) {
+      Object.assign(t, { mem: "", vmstate: "" })
+      save()
+    }
+  }
   for (const t of Object.values(reg().templates)) {
     if (t.kind !== "user" || t.state !== "ready" || !t.mem || t.createdAt > limit) continue
     try {
@@ -130,9 +137,9 @@ export async function warnIfPoolLow() {
   return true
 }
 
+/** Each kind of pruning on its own: one that throws must not keep the others from running. */
 export async function pruneDisks() {
-  await pruneImages()
-  await pruneBuilds()
-  await pruneUserRam().catch(() => {})
-  await warnIfPoolLow().catch(() => {})
+  for (const job of [pruneImages, pruneBuilds, pruneUserRam, warnIfPoolLow]) {
+    await job().catch((err) => console.warn(`[firecracker] ${job.name}: ${err instanceof Error ? err.message : String(err)}`))
+  }
 }
