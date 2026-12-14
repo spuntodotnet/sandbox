@@ -1,10 +1,10 @@
 import { rmSync } from "node:fs"
-import { KEEP_BUILDS, KEEP_BUILD_DAYS, KEEP_IMAGES, PRUNE_DRY_RUN } from "./config"
+import { KEEP_USER_RAM_DAYS, KEEP_BUILDS, KEEP_BUILD_DAYS, KEEP_IMAGES, PRUNE_DRY_RUN } from "./config"
 import { buildDir, buildLogs, buildRuns } from "./builds"
 import { run } from "./host-commands"
 import { imageJobs, repositoryOf } from "./images"
 import { reg, save, type Build, type Image } from "./registry"
-import { ds, exists } from "./zfs"
+import { poolFree, poolReserve, ds, exists } from "./zfs"
 
 // ── Pruning ─────────────────────────────────────────────────────────────────
 // The pool filled up twice (2026-12-13/14) for want of this: every image a new digest unpacked, and
@@ -88,7 +88,51 @@ export async function pruneBuilds(keep = KEEP_BUILDS, days = KEEP_BUILD_DAYS): P
   return gone
 }
 
+/**
+ * The RAM of a member's model (`kind: "user"`) older than `days`: the template becomes a `disks` one
+ * (its boxes boot its disks, postStart included — only the processes it had are lost) and the RAM
+ * dataset goes. The registry first: a destroy that fails leaves an orphan RAM, never a template
+ * that points at nothing. Never one a box holds a clone of.
+ */
+export async function pruneUserRam(days = KEEP_USER_RAM_DAYS): Promise<string[]> {
+  if (!days) return []
+  const limit = new Date(Date.now() - days * 86_400_000).toISOString()
+  const gone: string[] = []
+  for (const t of Object.values(reg().templates)) {
+    if (t.kind !== "user" || t.state !== "ready" || !t.mem || t.createdAt > limit) continue
+    try {
+      const mem = ds.mem(t.ref)
+      if (!(await exists(mem)) || (await hasClones(mem).catch(() => true))) continue
+      if (PRUNE_DRY_RUN()) {
+        console.log(`[firecracker] prune (dry run): would drop the RAM of ${t.ref} (older than ${days} days)`)
+        gone.push(t.ref)
+        continue
+      }
+      Object.assign(t, { kind: "disks", vmstate: "", mem: "" })
+      save()
+      gone.push(t.ref)
+      console.log(`[firecracker] template ${t.ref}: RAM dropped after ${days} days, its boxes boot its disks`)
+      await run("zfs", ["destroy", "-r", mem], { timeoutMs: 120_000 })
+      await run("zfs", ["destroy", `${ds.mem(t.handle)}@${t.ref}`]).catch(() => {})
+    } catch (err) {
+      console.warn(`[firecracker] could not drop the RAM of ${t.ref}: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+  return gone
+}
+
+/** Below twice the reserve a box or a build is still accepted, but the next deployment may not be: say so, greppable. */
+export async function warnIfPoolLow() {
+  const [free, reserve] = [await poolFree(), await poolReserve()]
+  if (!free || free >= 2 * reserve) return false
+  const gb = (n: number) => (n / 1024 ** 3).toFixed(1)
+  console.warn(`[firecracker] POOL LOW: ${gb(free)} GB free, ${gb(reserve)} GB reserved (new boxes and builds are refused below it)`)
+  return true
+}
+
 export async function pruneDisks() {
   await pruneImages()
   await pruneBuilds()
+  await pruneUserRam().catch(() => {})
+  await warnIfPoolLow().catch(() => {})
 }

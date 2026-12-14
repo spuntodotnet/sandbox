@@ -147,6 +147,8 @@ export const KEEP_IMAGES = Number(process.env.SPUNTO_FC_KEEP_IMAGES ?? 3)
 /** Ready builds kept per base image (besides those with clones), once older than KEEP_BUILD_DAYS. */
 export const KEEP_BUILDS = Number(process.env.SPUNTO_FC_KEEP_BUILDS ?? 5)
 export const KEEP_BUILD_DAYS = Number(process.env.SPUNTO_FC_KEEP_BUILD_DAYS ?? 7)
+/** Days a `user` template keeps its RAM; then it becomes a `disks` template (cold boot from its disks) and the RAM goes. 0: never. */
+export const KEEP_USER_RAM_DAYS = Number(process.env.SPUNTO_FC_KEEP_USER_RAM_DAYS ?? 2)
 /** `1`: the pruning only says what it would destroy. */
 export const PRUNE_DRY_RUN = () => process.env.SPUNTO_FC_PRUNE_DRY_RUN === "1"
 export const CGROUP_ROOT = process.env.SPUNTO_FC_CGROUP_ROOT ?? "/sys/fs/cgroup"

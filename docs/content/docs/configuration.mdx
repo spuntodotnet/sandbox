@@ -51,6 +51,7 @@ The CLI and the SDK read `SBX_HOST` (`unix:///run/spunto-sandbox.sock`, or `http
 | `SPUNTO_FC_KEEP_IMAGES` | `3` | image disks kept per reference by the pruning (every 10 min and after an unpack); one with clones is never destroyed, never promoted |
 | `SPUNTO_FC_KEEP_BUILDS` | `5` | ready builds kept per base image, once older than `SPUNTO_FC_KEEP_BUILD_DAYS` (`7`); one with clones stays |
 | `SPUNTO_FC_PRUNE_DRY_RUN` | | `1`: the pruning only logs what it would destroy |
+| `SPUNTO_FC_KEEP_USER_RAM_DAYS` | `2` | a member's model (`user` template) older than this loses its RAM: it becomes a `disks` template (boxes boot its disks, postStart included; only its running processes are lost) and the RAM dataset goes, unless a box holds a clone of it. `0`: never |
 | `SPUNTO_FC_DISCARD` | on | `0`: no `discard` on the boxes' drives (sent only to a Firecracker 1.17 or later, which the binary's `--version` says). A box restored from a memory snapshot (pause, fork) keeps the drive configuration of that snapshot: it gets discard at its next cold boot (a stop then a start, a rebuild). |
 | `SPUNTO_FC_MEM_RECORDSIZE` | `64K` | the `recordsize` of memory datasets |
 

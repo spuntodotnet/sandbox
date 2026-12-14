@@ -2499,3 +2499,34 @@ describe("Firecracker backend — discard", () => {
     }
   })
 })
+
+describe("Firecracker backend — pool low alert", () => {
+  it("warns below twice the reserve, not above", async () => {
+    const { warnIfPoolLow } = await import("../src/engine/prune")
+    const GIB = 1024 ** 3
+    host.poolFree = 8 * GIB
+    expect(await warnIfPoolLow()).toBe(true)
+    host.poolFree = 11 * GIB
+    expect(await warnIfPoolLow()).toBe(false)
+    host.poolFree = 500 * GIB
+  })
+})
+
+describe("Firecracker backend — RAM of old user templates", () => {
+  const tpl = (ref: string, days: number, extra = {}) => ({ ref, handle: `sbx-${ref}`, size: "small", kind: "user", state: "ready", vmstate: `/m/${ref}/vmstate`, mem: `/m/${ref}/mem`, createdAt: new Date(Date.now() - days * 86_400_000).toISOString(), ...extra })
+  it("turns the model's RAM into a disks template after N days, never one with clones, young or a prebuild", async () => {
+    const { pruneUserRam } = await import("../src/engine/prune")
+    const { reg } = await import("../src/engine/registry")
+    const all = [tpl("usr-old", 3), tpl("usr-young", 1), tpl("usr-cloned", 5), tpl("tpl-pre", 9, { kind: "prebuild" })]
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: {}, templates: Object.fromEntries(all.map((t) => [t.ref, t])), images: {}, builds: {} }))
+    _test.restart()
+    for (const r of ["usr-old", "usr-young", "usr-cloned"]) mkdirSync(`${STATE}/mem/${r}`, { recursive: true })
+    host.snapClones.set("default/spunto/mem/usr-cloned", "default/spunto/mem/sbx-x\n")
+    host.commands.length = 0
+    expect(await pruneUserRam()).toEqual(["usr-old"])
+    expect(reg().templates["usr-old"]).toMatchObject({ kind: "disks", vmstate: "", mem: "" })
+    expect(reg().templates["usr-cloned"]!.kind).toBe("user")
+    expect(host.commands.filter((c) => c.startsWith("zfs destroy"))).toEqual(["zfs destroy -r default/spunto/mem/usr-old", "zfs destroy default/spunto/mem/sbx-usr-old@usr-old"])
+    host.snapClones.clear()
+  })
+})
