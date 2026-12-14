@@ -58,6 +58,8 @@ const host = vi.hoisted(() => {
     volsizes: new Map<string, number>(),
     /** What the pool has left, in bytes. */
     poolFree: 500 * 1024 ** 3,
+    /** What the pool holds (`used`): 0 is not known, only the fixed reserve applies. */
+    poolUsed: 0,
     /** What each clone was cloned from, for `zfs get origin`. */
     origins: new Map<string, string>(),
     /** Commands that fail (a full disk, a broken tool), by their command line. */
@@ -213,9 +215,11 @@ vi.mock("node:child_process", async (orig) => {
     if (cmd === "cp") writeFileSync(args[args.length - 1]!, "x")
     if (cmd === "zfs" && args[0] === "get" && args.includes("origin")) out = `${host.origins.get(args[args.length - 1]!) ?? "-"}\n`
     if (cmd === "zfs" && args[0] === "get" && args.includes("volsize")) out = `${host.volsizes.get(args[args.length - 1]!) ?? 10 * 1024 ** 3}\n`
+    if (cmd === "zfs" && args[0] === "get" && args.includes("used") && !args.includes("available")) out = `${host.poolUsed}\n`
     if (cmd === "zfs" && args[0] === "get" && args.includes("available")) out = `${host.poolFree}\n`
     if (cmd === "zfs" && args[0] === "get" && args.includes("property,value")) out = host.memProps
     if (cmd === "zfs" && args[0] === "get" && args.includes("mounted")) out = "yes\n"
+    if (cmd === "zfs" && args[0] === "list" && args.includes("clones") && !args.includes("createtxg")) out = host.snapClones.get(last) ?? ""
     if (cmd === "zfs" && args[0] === "list" && args.includes("createtxg")) out = host.snapClones.get(last) ?? ""
     if (cmd === "zfs" && args[0] === "list" && args.includes("snapshot") && args.includes("name") && !args.includes("createtxg")) out = host.snapNames.get(last) ?? ""
     if (cmd === "zfs" && args[0] === "set" && args[1]!.startsWith("volsize=")) host.volsizes.set(args[2]!, Number(args[1]!.slice(8)))
@@ -2380,5 +2384,68 @@ describe("Firecracker backend — traces (OpenTelemetry)", () => {
       })
       expect(spans().map((s) => s.name)).toEqual(["node.describe"])
     })
+  })
+})
+
+describe("Firecracker backend — pruning the pool", () => {
+  const img = (n: number, extra = {}) => ({ id: `i${n}`, image: "repo/app:latest", state: "ready", createdAt: `2026-12-0${n}T00:00:00Z`, ...extra })
+  const build = (n: number, extra = {}) => ({ ref: `bld-${n}`, buildId: `${n}`, image: "repo/app:latest", size: "small", net: 0, state: "ready", phase: "ready", pre: "", post: "", createdAt: `2026-11-0${n}T00:00:00Z`, ...extra })
+  const seed = (images: object[], builds: object[]) => {
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: {}, templates: {}, images: Object.fromEntries(images.map((i: any) => [i.id, i])), builds: Object.fromEntries(builds.map((b: any) => [b.ref, b])) }))
+    _test.restart()
+  }
+  const destroyed = () => host.commands.filter((c) => c.startsWith("zfs destroy"))
+
+  it("keeps the 3 newest images of a repository and any with clones, never promoting", async () => {
+    const { pruneImages } = await import("../src/engine/prune")
+    const { reg } = await import("../src/engine/registry")
+    seed([1, 2, 3, 4, 5, 6].map((n) => img(n)), [])
+    host.snapClones.set("default/spunto/images/i2", "default/spunto/vms/x-root\n")
+    host.commands.length = 0
+    expect(await pruneImages()).toEqual(["i3", "i1"])
+    expect(destroyed()).toEqual(["zfs destroy -r default/spunto/images/i3", "zfs destroy -r default/spunto/images/i1"])
+    expect(host.commands.some((c) => c.startsWith("zfs promote"))).toBe(false)
+    expect(Object.keys(reg().images).sort()).toEqual(["i2", "i4", "i5", "i6"])
+    host.snapClones.clear()
+  })
+
+  it("says what it would destroy and destroys nothing in a dry run", async () => {
+    const { pruneImages, pruneBuilds } = await import("../src/engine/prune")
+    const { reg } = await import("../src/engine/registry")
+    seed([1, 2, 3, 4].map((n) => img(n)), [1, 2, 3, 4, 5, 6, 7].map((n) => build(n)))
+    process.env.SPUNTO_FC_PRUNE_DRY_RUN = "1"
+    host.commands.length = 0
+    try {
+      expect(await pruneImages()).toEqual(["i1"])
+      expect(await pruneBuilds()).toEqual(["bld-2", "bld-1"])
+    } finally {
+      delete process.env.SPUNTO_FC_PRUNE_DRY_RUN
+    }
+    expect(destroyed()).toEqual([])
+    expect(Object.keys(reg().images)).toHaveLength(4)
+    expect(Object.keys(reg().builds)).toHaveLength(7)
+  })
+
+  it("prunes old builds beyond the newest 5, with their scratch disk, unless young or cloned", async () => {
+    const { pruneBuilds } = await import("../src/engine/prune")
+    const { reg } = await import("../src/engine/registry")
+    seed([], [1, 2, 3, 4, 5, 6, 7].map((n) => build(n)).concat(build(8, { createdAt: new Date().toISOString() }) as any))
+    host.snapClones.set("default/spunto/builds/bld-1", "default/spunto/vms/y-root\n")
+    host.commands.length = 0
+    expect(await pruneBuilds()).toEqual(["bld-3", "bld-2"])
+    expect(destroyed()).toEqual(["zfs destroy -r default/spunto/builds/bld-3", "zfs destroy -r default/spunto/builds/bld-3-ws", "zfs destroy -r default/spunto/builds/bld-2", "zfs destroy -r default/spunto/builds/bld-2-ws"])
+    expect(reg().builds["bld-2"]).toBeUndefined()
+    expect(reg().builds["bld-1"]).toBeDefined()
+    host.snapClones.clear()
+  })
+
+  it("refuses a box on 10 % of the pool, not only on 5 GB", async () => {
+    const { poolReserve } = await import("../src/engine/zfs")
+    const GIB = 1024 ** 3
+    host.poolFree = 30 * GIB
+    host.poolUsed = 346 * GIB
+    expect(await poolReserve()).toBe(37.6 * GIB)
+    host.poolUsed = 0
+    host.poolFree = 500 * GIB
   })
 })

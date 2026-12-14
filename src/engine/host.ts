@@ -7,6 +7,7 @@ import { BIN, DATASET, DRIVE_ROOT, DRIVE_WS, GUEST_KERNEL, JAIL_BASE, KVM, OPT, 
 import { ms, ok, run,  } from "./host-commands"
 import { cpuLimits, ensureJailer, jailIdOf, unjail } from "./jail"
 import { removeVm } from "./lifecycle"
+import { pruneDisks } from "./prune"
 import { ensureMemRoot, ensureScratch, sweepMem } from "./memory"
 import { ensureHostNetwork, guardNet, netOf } from "./network"
 import { reg, save, serial } from "./registry"
@@ -196,7 +197,7 @@ async function resume() {
     else if (vm.state === "running") await settleIfDead(vm, "its microVM was not running when the node daemon started (the machine restarted?)")
   }
   // A box that dies while nobody asks about it is settled within 10 min, not at the next describe.
-  setInterval(() => void settleDeadVms().then(sweepForks).then(sweepMem).catch(() => {}), 10 * 60_000).unref()
+  setInterval(() => void settleDeadVms().then(sweepForks).then(sweepMem).then(() => pruneDisks()).catch(() => {}), 10 * 60_000).unref()
   if (process.env.SPUNTO_FC_MEM_MIGRATE !== "0") void migrateLegacyMemory()
   // A builder outlives the daemon (its own unit): its end is read from its console.
   for (const b of Object.values(reg().builds)) if (b.state === "running") startBuild(b, null)

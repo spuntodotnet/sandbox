@@ -415,6 +415,7 @@ export const ensureImage = stepOf("image.ensure", (image: string) => ({ "sandbox
       save()
       console.log(`[firecracker] image ${pull} unpacked in ${ms(t0)} ms (${Math.round(bytes / 1024 ** 2)} MB)`)
       if (digest) await dropSuperseded(image, id, !!isPrivate)
+      await import("./prune").then((m) => m.pruneImages()).catch(() => {})
       return id
     })().finally(() => imageJobs.delete(id))
     imageJobs.set(id, job)
