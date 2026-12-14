@@ -143,6 +143,8 @@ export const MIN_POOL_FREE = Number(process.env.SPUNTO_FC_MIN_POOL_FREE_GB ?? 5)
 /** The same as a share of the pool (default 5 %, 10 % once the pruning has done its work): the larger of the two applies — 5 GB is nothing on a 376 GB pool. */
 export const MIN_POOL_FREE_PCT = Number(process.env.SPUNTO_FC_MIN_POOL_FREE_PCT ?? 5)
 /** Images kept per repository by `pruneImages`, besides those boxes or builds are still clones of. */
+/** The floor for a create that reuses a /workspace already here (`assertPoolRoom({ reuse })`). */
+export const MIN_POOL_FREE_REUSE = Number(process.env.SPUNTO_FC_MIN_POOL_FREE_REUSE_GB ?? 1) * GIB
 export const KEEP_IMAGES = Number(process.env.SPUNTO_FC_KEEP_IMAGES ?? 3)
 /** Ready builds kept per base image (besides those with clones), once older than KEEP_BUILD_DAYS. */
 export const KEEP_BUILDS = Number(process.env.SPUNTO_FC_KEEP_BUILDS ?? 5)

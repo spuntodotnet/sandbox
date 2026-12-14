@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
 import { SandboxError } from "./types"
-import { DATASET, GIB, POOL, MIN_POOL_FREE, MIN_POOL_FREE_PCT, SCRATCH, ZVOL, bytesOf } from "./config"
+import { DATASET, GIB, POOL, MIN_POOL_FREE, MIN_POOL_FREE_PCT, MIN_POOL_FREE_REUSE, SCRATCH, ZVOL, bytesOf } from "./config"
 import { ok, run } from "./host-commands"
 import { step } from "./trace"
 
@@ -39,9 +39,14 @@ export async function poolReserve(withShare = true) {
   return Math.max(MIN_POOL_FREE, used && free ? ((used + free) * MIN_POOL_FREE_PCT) / 100 : 0)
 }
 /** `grow`: a disk of a box that exists already is held to the fixed reserve only, never to the pool's share. */
-export const assertPoolRoom = (opts: { grow?: boolean } = {}) => step("engine.pool_room", undefined, async (span) => {
+/**
+ * `reuse`: a create that takes back a /workspace already on this machine (a rollback, a rebuild): its
+ * big disk is allocated, only a clone of the root is new — held to a floor of `SPUNTO_FC_MIN_POOL_FREE_REUSE_GB` (1)
+ * rather than refused with the new boxes, or a full pool would refuse the very rollback that frees it.
+ */
+export const assertPoolRoom = (opts: { grow?: boolean; reuse?: boolean } = {}) => step("engine.pool_room", undefined, async (span) => {
   const free = await poolFree()
-  const reserve = await poolReserve(!opts.grow)
+  const reserve = opts.reuse ? Math.min(await poolReserve(false), MIN_POOL_FREE_REUSE) : await poolReserve(!opts.grow)
   span?.setAttribute("zfs.pool.free_bytes", free)
   if (free && free < reserve) throw new SandboxError(`the machine's disk pool is nearly full (${(free / GIB).toFixed(1)} GB left): free space on it first`, "invalid")
 })

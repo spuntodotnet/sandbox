@@ -20,9 +20,20 @@ import { canLoad, cleanShutdown, finishStop, freezeDisks, freezeTemplate, sameKe
 import { asyncTrace, background, detached, op, type Outcome } from "./trace"
 import { boxUsage } from "./usage"
 import { coldBoot, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive } from "./vmm"
-import { assertPoolRoom, destroyDataset, ds, growTo, volsizeOf } from "./zfs"
+import { assertPoolRoom, destroyDataset, ds, exists, growTo, volsizeOf } from "./zfs"
 
 export const engine: Engine = {
+
+  checkRoom(input) {
+    const handle = handleOf(input.sandboxId)
+    return op("checkRoom", { "sandbox.id": input.sandboxId, "sandbox.handle": handle }, async () => {
+      await ensureHost()
+      const size = sizeOf(input.size).id
+      await assertPoolRoom({ reuse: await exists(ds.ws(input.sandboxId)) })
+      await assertMemoryRoom((input.from && reg().templates[input.from]?.size) || size, handle)
+      return { ok: true as const }
+    })
+  },
 
   create(input) {
     const handle = handleOf(input.sandboxId)
@@ -40,7 +51,8 @@ export const engine: Engine = {
       // Checked now, the caller's mistake its answer; used in the background, kept nowhere (not in `vm`).
       const registryAuth = checkRegistryAuth(input.image, input.registryAuth)
       const size = sizeOf(input.size).id
-      await assertPoolRoom()
+      // A /workspace already here (a rollback, a rebuild) is no new allocation: see `assertPoolRoom`.
+      await assertPoolRoom({ reuse: await exists(ds.ws(input.sandboxId)) })
       // A copy takes the size of what it is a copy of.
       await assertMemoryRoom((input.from && reg().templates[input.from]?.size) || size, handle)
       if (existing?.state === "error") detached(() => void removeVm(existing, true).catch(() => {}))

@@ -159,6 +159,11 @@ export type AsyncTrace = { asyncTraceId?: string }
 export type Engine = {
   /** Make a box: answers at once, `describe` says `creating` (and the step) until it runs. */
   create(input: CreateInput): Promise<{ handle: string; ignoredFrom?: string } & AsyncTrace>
+  /**
+   * What `create` would answer about room (the pool's, the memory's), without making anything: `{ ok: true }`
+   * or the error `create` would throw. For a caller that stops the old box before the new one exists.
+   */
+  checkRoom(input: { sandboxId: string; size?: string; from?: string }): Promise<{ ok: true }>
   /** Run a stopped box: its RAM loaded when it was paused (processes kept), its disk booted otherwise. */
   start(input: HandleInput): Promise<void>
   /** Stop a box, its disks kept and its RAM dropped (a clean shutdown first). Answers at once. */
