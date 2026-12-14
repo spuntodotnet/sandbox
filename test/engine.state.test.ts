@@ -1065,7 +1065,21 @@ describe("Firecracker backend — a system disk the size of the box, grown under
     writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: {}, templates: {}, images: {}, builds: {} }))
     _test.restart()
     host.poolFree = 2 * GIB
-    await expect(fc.create({ sandboxId: "g4", name: "g4", image: "img:g", bootstrap: "true", env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" } })).rejects.toThrow(/pool is nearly full \(2\.0 GB left\)/)
+    host.missing.add("default/spunto/ws/g4")
+    try {
+      await expect(fc.create({ sandboxId: "g4", name: "g4", image: "img:g", bootstrap: "true", env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" } })).rejects.toThrow(/pool is nearly full \(2\.0 GB left\)/)
+      // Its answer without making anything.
+      await expect(fc.checkRoom({ sandboxId: "g4", size: "small" })).rejects.toThrow(/nearly full/)
+      host.poolFree = 500 * GIB
+      expect(await fc.checkRoom({ sandboxId: "g4", size: "small" })).toEqual({ ok: true })
+    } finally {
+      host.missing.delete("default/spunto/ws/g4")
+    }
+    // A /workspace already here (a rollback): only a 1 GB floor, not the reserve.
+    host.poolFree = 2 * GIB
+    expect(await fc.checkRoom({ sandboxId: "g4", size: "small" })).toEqual({ ok: true })
+    host.poolFree = 0.5 * GIB
+    await expect(fc.checkRoom({ sandboxId: "g4", size: "small" })).rejects.toThrow(/nearly full/)
     host.poolFree = 500 * GIB
   })
 })
