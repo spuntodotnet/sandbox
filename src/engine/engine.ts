@@ -20,7 +20,7 @@ import { canLoad, cleanShutdown, finishStop, freezeDisks, freezeTemplate, sameKe
 import { asyncTrace, background, detached, op, type Outcome } from "./trace"
 import { boxUsage } from "./usage"
 import { coldBoot, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive } from "./vmm"
-import { checkVolumes, growable, tplPart, volDataset, volParent } from "./volumes"
+import { checkVolumes, singleDiskDefault, growable, tplPart, volDataset, volParent } from "./volumes"
 import { assertPoolRoom, destroyDataset, ds, exists, growTo, volsizeOf } from "./zfs"
 
 /**
@@ -42,10 +42,17 @@ const resourceAttrs = (r: unknown) => {
 }
 
 /** What `volumes` asks of a create: checked, and not with a template (its disks are its own). */
-function volumesFor(raw: unknown, from?: string) {
-  const volumes = checkVolumes(raw)
-  if (volumes && from && (reg().templates[from] || from.startsWith("frk-"))) throw new SandboxError("volumes cannot be combined with a template or a fork (`from`): their disks are their own", "invalid")
-  return volumes
+async function volumesFor(input: { sandboxId: string; volumes?: unknown; from?: string; previousHandle?: string }) {
+  const { from } = input
+  const volumes = checkVolumes(input.volumes)
+  const copy = !!from && (!!reg().templates[from] || from.startsWith("frk-"))
+  if (volumes && copy) throw new SandboxError("volumes cannot be combined with a template or a fork (`from`): their disks are their own", "invalid")
+  if (volumes || input.volumes !== undefined) return volumes
+  // `volumes` absent. The machine's default (`SPUNTO_FC_SINGLE_DISK_DEFAULT=1`): the system disk alone —
+  // for a box that is new. Never one that takes back a /workspace this machine holds (a rebuild, a
+  // rollback: a service's volume) nor a copy (its template says what it has): those stay as they were.
+  if (singleDiskDefault() && !copy && !input.previousHandle && !(await exists(ds.ws(input.sandboxId)))) return []
+  return undefined
 }
 /** A create that takes back a data disk already on this machine (a rollback, a rebuild) is no new allocation. */
 const hasDisksHere = async (sandboxId: string, volumes?: { name: string }[]) =>
@@ -63,7 +70,7 @@ export const engine: Engine = {
       await ensureHost()
       const size = sizeOf(input.size).id
       const resources = resourcesFor(input.resources, input.from)
-      const volumes = volumesFor(input.volumes, input.from)
+      const volumes = await volumesFor(input)
       await assertPoolRoom({ reuse: await hasDisksHere(input.sandboxId, volumes) })
       await assertMemoryRoom((input.from && reg().templates[input.from]?.size) || size, handle, memoryOf(resources, input.from))
       return { ok: true as const }
@@ -87,7 +94,7 @@ export const engine: Engine = {
       const registryAuth = checkRegistryAuth(input.image, input.registryAuth)
       const size = sizeOf(input.size).id
       const resources = resourcesFor(input.resources, input.from)
-      const volumes = volumesFor(input.volumes, input.from)
+      const volumes = await volumesFor(input)
       // A /workspace already here (a rollback, a rebuild) is no new allocation: see `assertPoolRoom`.
       await assertPoolRoom({ reuse: await hasDisksHere(input.sandboxId, volumes) })
       // A copy takes the size of what it is a copy of.

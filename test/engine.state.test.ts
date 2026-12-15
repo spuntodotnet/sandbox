@@ -5,7 +5,7 @@
 import { EventEmitter } from "node:events"
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { SpanKind, SpanStatusCode, context, trace } from "@opentelemetry/api"
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks"
 import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor, type ReadableSpan } from "@opentelemetry/sdk-trace-base"
@@ -2993,5 +2993,68 @@ describe("Firecracker backend — grow and snapshotDisks per disk (BAC-393)", ()
     await until(() => registry().vms["sbx-sd6"].state !== "creating")
     expect(host.commands).toContain(`zfs create -p -s -V 20G -o volblocksize=16k ${P}/ws/sd6`)
     expect(host.commands.some((c) => c.includes(`${lean.ref}-ws`))).toBe(false)
+  })
+})
+
+describe("Firecracker backend — SPUNTO_FC_SINGLE_DISK_DEFAULT (BAC-393)", () => {
+  const P = "default/spunto"
+  const input = (id: string, extra: object = {}) => ({ sandboxId: id, name: id, image: "img:s", from: "bld-s1", bootstrap: "true", env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" }, ...extra })
+  const seed = (templates: Record<string, unknown> = {}) => {
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: {}, templates, images: {}, builds: { "bld-s1": { ref: "bld-s1", buildId: "s1", image: "img:s", size: "small", net: 99, state: "ready", phase: "ready", pre: "", post: "", createdAt: "t" } } }))
+    _test.restart()
+    host.missing.clear()
+    host.commands.length = 0
+    host.api.length = 0
+  }
+  const make = async (id: string, extra: object = {}) => {
+    await fc.create(input(id, extra))
+    await until(() => registry().vms[`sbx-${id}`].state !== "creating")
+    return registry().vms[`sbx-${id}`]
+  }
+  const drives = () => host.api.filter((c) => c.method === "PUT" && c.path.startsWith("/drives/")).map((c) => c.body.drive_id)
+  afterEach(() => void delete process.env.SPUNTO_FC_SINGLE_DISK_DEFAULT)
+
+  it("off (the default): volumes absent is the implicit workspace, as ever", async () => {
+    seed()
+    host.missing.add(`${P}/ws/sd0`)
+    const vm = await make("sd0")
+    expect(vm).not.toHaveProperty("volumes")
+    expect(drives()).toEqual(["root", "ws"])
+  })
+
+  it("on: volumes absent gives one disk; explicit volumes and volumes: [] are as asked", async () => {
+    process.env.SPUNTO_FC_SINGLE_DISK_DEFAULT = "1"
+    seed()
+    host.missing.add(`${P}/ws/sd1`)
+    expect((await make("sd1")).volumes).toEqual([])
+    expect(drives()).toEqual(["root"])
+    expect(host.commands.some((c) => c.startsWith("zfs create") && c.includes("/ws/sd1"))).toBe(false)
+    host.api.length = 0
+    for (const d of ["ws/sd2"]) host.missing.add(`${P}/${d}`)
+    const withWs = await make("sd2", { volumes: [{ name: "workspace", size: 4, mount: "/workspace" }] })
+    expect(withWs.volumes).toHaveLength(1)
+    expect(drives()).toEqual(["root", "ws"])
+  })
+
+  it("on: a create that takes back a /workspace already here, or says previousHandle, keeps it — a service's rebuild is untouched", async () => {
+    process.env.SPUNTO_FC_SINGLE_DISK_DEFAULT = "1"
+    seed()
+    // ws/sd3 is on the machine (not "missing"): the box is a rebuild's.
+    host.missing.clear()
+    await make("sd3")
+    expect(registry().vms["sbx-sd3"]).not.toHaveProperty("volumes")
+    seed()
+    host.missing.add(`${P}/ws/sd4`)
+    const vm = await make("sd4", { previousHandle: "sbx-sd4" })
+    expect(vm).not.toHaveProperty("volumes")
+  })
+
+  it("on: a copy keeps what its template has (a box from before: its workspace)", async () => {
+    process.env.SPUNTO_FC_SINGLE_DISK_DEFAULT = "1"
+    seed({ "tpl-sd": { ref: "tpl-sd", handle: "sbx-src", size: "small", kind: "disks", state: "ready", vmstate: "", mem: "", kernel: KERNEL_ID, createdAt: "t" } })
+    host.missing.add(`${P}/ws/sd5`)
+    const vm = await make("sd5", { from: "tpl-sd" })
+    expect(vm).not.toHaveProperty("volumes")
+    expect(host.commands).toContain(`zfs clone ${P}/templates/tpl-sd-ws@ready ${P}/ws/sd5`)
   })
 })
