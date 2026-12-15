@@ -28,6 +28,9 @@ export type Snapshot = {
   at: string
 }
 
+/** A data volume as the registry keeps it. */
+export type Volume = { name: string; sizeGb: number; mount: string; persist: "box" | "keep" }
+
 export type Vm = {
   handle: string
   sandboxId: string
@@ -35,6 +38,8 @@ export type Vm = {
   size: string
   /** `CreateInput.resources`: what replaces its size's CPU, memory, system disk. Absent: the size's own. */
   resources?: Resources
+  /** `CreateInput.volumes`, checked. Absent: a box from before them, its implicit `workspace` (`volumes.ts`). */
+  volumes?: Volume[]
   image: string
   imageId?: string
   /** Its /30 in 10.89.0.0/16. */

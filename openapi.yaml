@@ -117,6 +117,17 @@ paths:
                     cpus: { type: number, example: 1.5, description: "CPU: cores' worth (fractions allowed); the guest sees ceil(cpus) vCPUs" }
                     memoryMib: { type: integer, example: 3072 }
                     diskGb: { type: integer, example: 60, description: "the system disk (/), GiB; never shrinks" }
+                volumes:
+                  type: array
+                  description: "Data disks. Absent: the implicit /workspace (20 GB) as ever. `[]`: the system disk alone. Otherwise exactly these, mounted by the box's bootstrap. Not with `from`."
+                  items:
+                    type: object
+                    required: [name, size, mount]
+                    properties:
+                      name: { type: string, pattern: "^[a-z][a-z0-9-]{0,30}$", description: "`workspace` is the historical one, on /workspace" }
+                      size: { type: integer, description: "GiB" }
+                      mount: { type: string, example: /data }
+                      persist: { type: string, enum: [box, keep], default: box, description: "`keep` survives a destroy that keeps volumes (a rebuild)" }
                 env: { type: object, additionalProperties: { type: string } }
                 labels: { type: object, additionalProperties: { type: string } }
                 from: { type: string, description: "a snapshot (id or name) or a build" }
