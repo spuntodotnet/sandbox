@@ -54,6 +54,11 @@ The CLI and the SDK read `SBX_HOST` (`unix:///run/spunto-sandbox.sock`, or `http
 | `SPUNTO_FC_PRUNE_DRY_RUN` | | `1`: the pruning only logs what it would destroy |
 | `SPUNTO_FC_KEEP_USER_RAM_DAYS` | `2` | a member's model (`user` template) older than this loses its RAM: it becomes a `disks` template (boxes boot its disks, postStart included; only its running processes are lost) and the RAM dataset goes, unless a box holds a clone of it. `0`: never |
 | `SPUNTO_FC_DISCARD` | on | `0`: no `discard` on the boxes' drives (sent only to a Firecracker 1.17 or later, which the binary's `--version` says). A box restored from a memory snapshot (pause, fork) keeps the drive configuration of that snapshot: it gets discard at its next cold boot (a stop then a start, a rebuild). |
+| `SPUNTO_FC_DISCARD_BOXES` | | boxes (handle or sandbox id, comma-separated) that get discard although `SPUNTO_FC_DISCARD=0`; also read, one per line, from `<state>/discard-boxes` at each cold boot (no daemon restart). For a trial on a disposable box |
+| `SPUNTO_FC_POOL_ALERT_PCT` | `8` | under this share of the pool free: a `POOL LOW` line, and the pruning turns aggressive (one image per repository, builds and user RAM of a day or more) |
+| `SPUNTO_FC_PANIC_POOL_FREE_PCT` | `2` | **pool panic**: under this share of the pool free, the running boxes are paused (`POOL PANIC` lines) rather than let the pool fill up and corrupt their disks. They resume once the pool is above its reserve again and after `SPUNTO_FC_PANIC_MIN_PAUSE_SEC`. The pruning goes on meanwhile. `0`: never |
+| `SPUNTO_FC_PANIC_MIN_PAUSE_SEC` | `300` | the least a pause lasts before a resume is considered |
+| `SPUNTO_FC_PANIC_DRY_RUN` | | `1`: the panic only logs which boxes it would pause |
 | `SPUNTO_FC_MEM_RECORDSIZE` | `64K` | the `recordsize` of memory datasets |
 
 ### Memory

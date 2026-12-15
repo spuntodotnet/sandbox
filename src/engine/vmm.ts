@@ -250,23 +250,33 @@ export async function addBalloon(handle: string) {
  * the binary on this machine says 1.17 or later; `SPUNTO_FC_DISCARD=0` turns it off.
  */
 let discardOk: Promise<boolean> | undefined
-export const supportsDiscard = () =>
-  (discardOk ??= process.env.SPUNTO_FC_DISCARD === "0"
-    ? Promise.resolve(false)
-    : run(BIN("firecracker"), ["--version"]).then(
-        (out) => {
-          const m = /(\d+)\.(\d+)\.\d+/.exec(out)
-          return !!m && (Number(m[1]) > 1 || Number(m[2]) >= 17)
-        },
-        () => false,
-      ))
+const binaryDiscards = () =>
+  (discardOk ??= run(BIN("firecracker"), ["--version"]).then(
+    (out) => {
+      const m = /(\d+)\.(\d+)\.\d+/.exec(out)
+      return !!m && (Number(m[1]) > 1 || Number(m[2]) >= 17)
+    },
+    () => false,
+  ))
+export const supportsDiscard = async () => process.env.SPUNTO_FC_DISCARD !== "0" && (await binaryDiscards())
 export const resetDiscard = () => void (discardOk = undefined)
-export const writableDrive = async (id: "root" | "ws", path: string) => ({
+/**
+ * Boxes that get discard although `SPUNTO_FC_DISCARD=0`: handles or sandbox ids in `SPUNTO_FC_DISCARD_BOXES`
+ * (comma-separated) or one per line in `${STATE}/discard-boxes`, read at each cold boot (no restart of the
+ * daemon). For a trial on a disposable box; the Firecracker 1.17 check still applies.
+ */
+export function discardListed(vm?: Pick<Vm, "handle" | "sandboxId">) {
+  if (!vm) return false
+  const file = `${STATE}/discard-boxes`
+  const lines = (existsSync(file) ? readFileSync(file, "utf8").split("\n") : []).concat((process.env.SPUNTO_FC_DISCARD_BOXES ?? "").split(","))
+  return lines.map((l) => l.trim()).some((l) => l && (l === vm.handle || l === vm.sandboxId))
+}
+export const writableDrive = async (id: "root" | "ws", path: string, vm?: Pick<Vm, "handle" | "sandboxId">) => ({
   drive_id: id,
   path_on_host: path,
   is_root_device: id === "root",
   is_read_only: false,
-  ...((await supportsDiscard()) ? { discard: true } : {}),
+  ...((await supportsDiscard()) || (discardListed(vm) && (await binaryDiscards())) ? { discard: true } : {}),
 })
 
 export const coldBoot = stepOf("vmm.boot", (vm: Vm) => ({ "sandbox.handle": vm.handle, "sandbox.size": vm.size }))(async function coldBoot(vm: Vm) {
@@ -274,8 +284,8 @@ export const coldBoot = stepOf("vmm.boot", (vm: Vm) => ({ "sandbox.handle": vm.h
   await spawnVmm(vm)
   const h = vm.handle
   await fc(h, "PUT", "/boot-source", { kernel_image_path: kernelPathOf(), boot_args: kernelArgs() })
-  await fc(h, "PUT", "/drives/root", await writableDrive("root", DRIVE_ROOT))
-  await fc(h, "PUT", "/drives/ws", await writableDrive("ws", DRIVE_WS))
+  await fc(h, "PUT", "/drives/root", await writableDrive("root", DRIVE_ROOT, vm))
+  await fc(h, "PUT", "/drives/ws", await writableDrive("ws", DRIVE_WS, vm))
   await fc(h, "PUT", "/machine-config", { vcpu_count: size.vcpus, mem_size_mib: size.memMib, track_dirty_pages: true })
   await fc(h, "PUT", "/network-interfaces/eth0", { iface_id: "eth0", host_dev_name: "tap0", guest_mac: GUEST_MAC })
   await addBalloon(h)

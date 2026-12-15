@@ -1,10 +1,10 @@
 import { rmSync } from "node:fs"
-import { KEEP_USER_RAM_DAYS, KEEP_BUILDS, KEEP_BUILD_DAYS, KEEP_IMAGES, PRUNE_DRY_RUN } from "./config"
+import { POOL_ALERT_PCT, KEEP_USER_RAM_DAYS, KEEP_BUILDS, KEEP_BUILD_DAYS, KEEP_IMAGES, PRUNE_DRY_RUN } from "./config"
 import { buildDir, buildLogs, buildRuns } from "./builds"
 import { run } from "./host-commands"
 import { imageJobs, repositoryOf } from "./images"
 import { reg, save, type Build, type Image } from "./registry"
-import { poolFree, poolReserve, ds, exists } from "./zfs"
+import { poolFree, poolReserve, poolSize, ds, exists } from "./zfs"
 
 // ── Pruning ─────────────────────────────────────────────────────────────────
 // The pool filled up twice (2026-12-13/14) for want of this: every image a new digest unpacked, and
@@ -130,16 +130,21 @@ export async function pruneUserRam(days = KEEP_USER_RAM_DAYS): Promise<string[]>
 
 /** Below twice the reserve a box or a build is still accepted, but the next deployment may not be: say so, greppable. */
 export async function warnIfPoolLow() {
-  const [free, reserve] = [await poolFree(), await poolReserve()]
-  if (!free || free >= 2 * reserve) return false
+  const [free, reserve, size] = [await poolFree(), await poolReserve(), await poolSize()]
+  if (!free || (free >= 2 * reserve && !(size && free < (size * POOL_ALERT_PCT) / 100))) return false
   const gb = (n: number) => (n / 1024 ** 3).toFixed(1)
-  console.warn(`[firecracker] POOL LOW: ${gb(free)} GB free, ${gb(reserve)} GB reserved (new boxes and builds are refused below it)`)
+  console.warn(`[firecracker] POOL LOW: ${gb(free)} GB free (${size ? ((free / size) * 100).toFixed(1) : "?"} %), ${gb(reserve)} GB reserved (new boxes and builds are refused below it)`)
   return true
 }
 
 /** Each kind of pruning on its own: one that throws must not keep the others from running. */
 export async function pruneDisks() {
-  for (const job of [pruneImages, pruneBuilds, pruneUserRam, warnIfPoolLow]) {
-    await job().catch((err) => console.warn(`[firecracker] ${job.name}: ${err instanceof Error ? err.message : String(err)}`))
+  // Under the alert, the pruning turns aggressive: one image per repository, builds of a day or more, RAM of user templates after a day.
+  const low = await warnIfPoolLow().catch(() => false)
+  const jobs = low
+    ? [() => pruneImages(1), () => pruneBuilds(1, 1), () => pruneUserRam(Math.min(1, KEEP_USER_RAM_DAYS || 1))]
+    : [pruneImages, pruneBuilds, pruneUserRam]
+  for (const job of jobs) {
+    await job().catch((err) => console.warn(`[firecracker] prune: ${err instanceof Error ? err.message : String(err)}`))
   }
 }

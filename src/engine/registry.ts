@@ -42,6 +42,8 @@ export type Vm = {
   /** The platform's labels for the box (`CreateInput.labels`): shown by `ctl list`, nothing more. */
   labels?: Record<string, string>
   bootstrap: string
+  /** Set while the pool panic holds the box paused (`panic.ts`): survives a restart of the daemon, so the box is resumed. */
+  frozenAt?: string
   /** `destroying` stays in the registry until the disks are gone: a failure is seen, and retried at the next start. */
   state: "creating" | "running" | "stopping" | "stopped" | "archived" | "destroying" | "error"
   /**

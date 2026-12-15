@@ -2561,3 +2561,112 @@ describe("Firecracker backend — pruning jobs are independent", () => {
   })
 })
 
+
+describe("Firecracker backend — pool panic", () => {
+  const GIB = 1024 ** 3
+  const vmOf = (handle: string, state = "running") => ({ handle, sandboxId: `sbx_${handle}`, name: handle, size: "small", image: "i", net: 1, env: {}, bootstrap: "", state, createdAt: "t" })
+  const seed = async (vms: any[]) => {
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: Object.fromEntries(vms.map((v) => [v.handle, v])), templates: {}, images: {}, builds: {} }))
+    _test.restart()
+    host.api.length = 0
+    host.poolUsed = 500 * GIB
+    for (const v of vms) host.active.add(`spunto-fc-${v.handle}`)
+  }
+  const states = () => host.api.filter((c) => c.path === "/vm").map((c) => c.body.state)
+  const reset = async () => {
+    delete process.env.SPUNTO_FC_PANIC_DRY_RUN
+    host.poolUsed = 0
+    host.poolFree = 500 * GIB
+    ;(await import("../src/engine/panic")).resetPanicLog()
+  }
+
+  it("says what it would pause in a dry run, and pauses nothing", async () => {
+    const { poolPanic } = await import("../src/engine/panic")
+    await seed([vmOf("sbx-a"), vmOf("sbx-b", "stopped")])
+    process.env.SPUNTO_FC_PANIC_DRY_RUN = "1"
+    host.poolFree = 5 * GIB // 1 % of 505 GB
+    try {
+      expect((await poolPanic()).wouldPause).toEqual(["sbx-a"])
+      expect(states()).toEqual([])
+    } finally {
+      await reset()
+    }
+  })
+
+  it("pauses the running boxes under 2 %, resumes only above the reserve and after the minimum pause", async () => {
+    const { poolPanic } = await import("../src/engine/panic")
+    const { reg } = await import("../src/engine/registry")
+    await seed([vmOf("sbx-a"), vmOf("sbx-b", "stopped")])
+    try {
+      host.poolFree = 5 * GIB
+      const t0 = Date.now()
+      expect((await poolPanic(t0)).paused).toEqual(["sbx-a"])
+      expect(states()).toEqual(["Paused"])
+      expect(reg().vms["sbx-a"]!.frozenAt).toBeTruthy()
+      // above the reserve (25 GB) but too soon: still paused
+      host.poolFree = 60 * GIB
+      expect((await poolPanic(t0 + 60_000)).resumed).toEqual([])
+      // late but still under the reserve: still paused
+      host.poolFree = 15 * GIB
+      expect((await poolPanic(t0 + 3_600_000)).resumed).toEqual([])
+      host.poolFree = 60 * GIB
+      expect((await poolPanic(t0 + 3_600_000)).resumed).toEqual(["sbx-a"])
+      expect(states()).toEqual(["Paused", "Resumed"])
+      expect(reg().vms["sbx-a"]!.frozenAt).toBeUndefined()
+    } finally {
+      await reset()
+    }
+  })
+
+  it("does nothing above 2 %", async () => {
+    const { poolPanic } = await import("../src/engine/panic")
+    await seed([vmOf("sbx-a")])
+    host.poolFree = 20 * GIB
+    try {
+      expect(await poolPanic()).toEqual({ paused: [], resumed: [], wouldPause: [] })
+    } finally {
+      await reset()
+    }
+  })
+
+  it("warns under 8 % free and prunes harder", async () => {
+    const { warnIfPoolLow } = await import("../src/engine/prune")
+    host.poolUsed = 500 * GIB
+    try {
+      host.poolFree = 39 * GIB // 7.2 %, above twice the reserve (25 GB)
+      expect(await warnIfPoolLow()).toBe(true)
+      host.poolFree = 60 * GIB
+      expect(await warnIfPoolLow()).toBe(false)
+    } finally {
+      await reset()
+    }
+  })
+})
+
+describe("Firecracker backend — discard for chosen boxes", () => {
+  it("gives discard to a listed box although it is off for the others, and still needs Firecracker 1.17", async () => {
+    const { writableDrive, resetDiscard } = await import("../src/engine/vmm")
+    const box = { handle: "sbx-trial", sandboxId: "sbx_trial" }
+    try {
+      process.env.SPUNTO_FC_DISCARD = "0"
+      resetDiscard()
+      expect(await writableDrive("ws", "/p", box)).not.toHaveProperty("discard")
+      process.env.SPUNTO_FC_DISCARD_BOXES = "sbx_other, sbx_trial"
+      expect(await writableDrive("ws", "/p", box)).toMatchObject({ discard: true })
+      expect(await writableDrive("ws", "/p", { handle: "sbx-x", sandboxId: "sbx_x" })).not.toHaveProperty("discard")
+      delete process.env.SPUNTO_FC_DISCARD_BOXES
+      writeFileSync(join(STATE, "discard-boxes"), "sbx-trial\n")
+      expect(await writableDrive("root", "/p", box)).toMatchObject({ discard: true })
+      rmSync(join(STATE, "discard-boxes"))
+      host.fcVersion = "Firecracker v1.14.1"
+      resetDiscard()
+      process.env.SPUNTO_FC_DISCARD_BOXES = "sbx-trial"
+      expect(await writableDrive("ws", "/p", box)).not.toHaveProperty("discard")
+    } finally {
+      delete process.env.SPUNTO_FC_DISCARD
+      delete process.env.SPUNTO_FC_DISCARD_BOXES
+      host.fcVersion = "Firecracker v1.17.0"
+      resetDiscard()
+    }
+  })
+})
