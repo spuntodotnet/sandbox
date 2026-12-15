@@ -30,9 +30,24 @@ const RESERVED = ["/proc", "/sys", "/dev", "/run", "/.spunto"]
 export const singleDiskDefault = () => process.env.SPUNTO_FC_SINGLE_DISK_DEFAULT === "1"
 export const maxVolumes = () => Math.floor(positiveEnv("SPUNTO_FC_MAX_VOLUMES", 8))
 
+/**
+ * What Spunto Cloud has sent with EVERY create since before this field meant anything (the engine ignored it):
+ * `volumes: [{ name: "workspace", path: "/workspace" }]` — no `size`. It says "the /workspace as ever", not a
+ * volume to size: it is the box from before volumes, the implicit workspace (20 GB, kept by `keepVolumes`).
+ * Anything else without a `size` stays a mistake.
+ */
+export function isLegacyWorkspace(input: unknown) {
+  if (!Array.isArray(input) || input.length !== 1) return false
+  const v = input[0] as Record<string, unknown> | null
+  if (!v || typeof v !== "object" || v.name !== WORKSPACE || v.size !== undefined) return false
+  const where = v.mount ?? v.path
+  return where === undefined || where === "/workspace"
+}
+
 /** `volumes` as asked, checked: `invalid` for a mistake. Undefined stays undefined (the box as before). */
 export function checkVolumes(input: unknown): Volume[] | undefined {
   if (input === undefined || input === null) return undefined
+  if (isLegacyWorkspace(input)) return undefined
   if (!Array.isArray(input)) throw new SandboxError("volumes must be a list [{ name, size, mount, persist? }]", "invalid")
   if (input.length > maxVolumes()) throw new SandboxError(`at most ${maxVolumes()} volumes`, "invalid")
   if (input.length && !JAILED) throw new SandboxError("volumes need the jailer (SPUNTO_FC_JAILER is off on this machine)", "invalid")
@@ -42,7 +57,9 @@ export function checkVolumes(input: unknown): Volume[] | undefined {
   for (const raw of input as VolumeInput[]) {
     const v = raw as Partial<VolumeInput> | null
     if (!v || typeof v !== "object") throw new SandboxError("a volume is { name, size, mount, persist? }", "invalid")
-    const { name, size, mount, persist = "box" } = v
+    const { name, size, persist = "box" } = v
+    // `path` is what Spunto Cloud calls the mount point.
+    const mount = v.mount ?? (v as { path?: string }).path
     if (typeof name !== "string" || !NAME.test(name)) throw new SandboxError(`volume name ${JSON.stringify(name)}: a lowercase letter, then letters, digits and dashes (31 at most)`, "invalid")
     if (seen.has(name)) throw new SandboxError(`two volumes named ${name}`, "invalid")
     seen.add(name)
