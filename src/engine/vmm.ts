@@ -193,6 +193,19 @@ export function mmdsData(vm: Vm, opts: { resume?: boolean; reidentify?: boolean 
   }
 }
 
+/**
+ * `SPUNTO_FC_PAGE_REPORTING_ORDER=N` (0–10): the smallest free block the guest reports to the balloon, as a power of two
+ * of pages (default 9 = 2 MiB, the pageblock). A guest's free memory is fragmented — 4.6 GB free in a box, almost
+ * none of it in 2 MiB blocks — and stays resident on the host; measured on Strasbourg (2026-12-15, 3 GB touched then
+ * freed in a 4 GB box): order 9 gave back 1.5 GB, order 5 (128 KiB) 2.4 GB, with no CPU cost beyond the noise.
+ * Unset: nothing changes. Cold boots only; a running box takes it with
+ * `echo N > /sys/module/page_reporting/parameters/page_reporting_order` (a RAM value: it survives a pause).
+ */
+export const pageReportingArgs = () => {
+  const n = process.env.SPUNTO_FC_PAGE_REPORTING_ORDER
+  return n !== undefined && /^([0-9]|10)$/.test(n) ? [`page_reporting.page_reporting_order=${n}`] : []
+}
+
 export function kernelArgs(opts: { init?: string; readOnly?: boolean; args?: string[] } = {}) {
   return [
     "console=ttyS0",
@@ -212,6 +225,7 @@ export function kernelArgs(opts: { init?: string; readOnly?: boolean; args?: str
     // reporting instead (`BALLOON`). `SPUNTO_FC_INIT_ON_FREE=1` brings it back, for a machine whose
     // boxes are few and small; `SPUNTO_FC_KERNEL_EXTRA_ARGS` adds other arguments.
     ...(process.env.SPUNTO_FC_INIT_ON_FREE === "1" ? ["init_on_free=1"] : []),
+    ...pageReportingArgs(),
     ...(process.env.SPUNTO_FC_KERNEL_EXTRA_ARGS ?? "").split(/\s+/).filter((a) => /^[a-z0-9_.]+(=[A-Za-z0-9_.,:-]+)?$/.test(a)),
     `init=${opts.init ?? "/.spunto/tini"}`,
     "--",
