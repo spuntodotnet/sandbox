@@ -2855,6 +2855,42 @@ describe("Firecracker backend — volumes (BAC-393)", () => {
     expect(host.commands).toContain(`zfs destroy -r ${P}/vol/v4`)
   })
 
+  it("what Spunto Cloud sends with every create — volumes: [{ name: workspace, path: /workspace }], no size — is the implicit workspace as ever", async () => {
+    const cloud = [{ name: "workspace", path: "/workspace" }]
+    for (const single of [undefined, "1"]) {
+      if (single) process.env.SPUNTO_FC_SINGLE_DISK_DEFAULT = single
+      try {
+        seed()
+        host.missing.add(`${P}/ws/c0`)
+        const vm = await make("c0", { volumes: cloud })
+        expect(vm.state).toBe("running")
+        expect(vm).not.toHaveProperty("volumes")
+        expect(host.commands).toContain(`zfs create -p -s -V 20G -o volblocksize=16k ${P}/ws/c0`)
+        expect(driveIds()).toEqual(["root", "ws"])
+        expect(bootstrapOf()).toBe("echo hi")
+        // a service's volume survives a rebuild
+        host.missing.clear()
+        host.commands.length = 0
+        await fc.destroy({ handle: "sbx-c0", keepVolumes: true })
+        await until(() => !registry().vms["sbx-c0"])
+        expect(host.commands.some((c) => c === `zfs destroy -r ${P}/ws/c0`)).toBe(false)
+      } finally {
+        delete process.env.SPUNTO_FC_SINGLE_DISK_DEFAULT
+      }
+    }
+    await expect(fc.checkRoom({ sandboxId: "c1", volumes: cloud as never })).resolves.toBeDefined()
+  })
+
+  it("a volume without a size is a mistake, but the legacy workspace shape; `path` is accepted for `mount`", async () => {
+    seed()
+    for (const volumes of [[{ name: "data", path: "/data" }], [{ name: "workspace", path: "/elsewhere" }], [{ name: "workspace", path: "/workspace" }, { name: "x", size: 1, mount: "/x" }]]) {
+      await expect(fc.create(input("c2", { volumes }))).rejects.toMatchObject({ code: "invalid" })
+    }
+    host.missing.add(`${P}/vol/c3/data`)
+    const vm = await make("c3", { volumes: [{ name: "data", size: 2, path: "/data" }] })
+    expect(vm.volumes).toEqual([{ name: "data", sizeGb: 2, mount: "/data", persist: "box" }])
+  })
+
   it("a box from before volumes: keepVolumes still keeps its /workspace, a plain destroy takes it", async () => {
     seed()
     host.missing.add(`${P}/ws/v5`)
