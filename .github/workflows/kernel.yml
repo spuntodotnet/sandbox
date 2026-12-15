@@ -5,6 +5,7 @@ name: Guest kernel
 # ghcr.io as an OCI blob addressed by that sha256: the public package spuntodotnet/spunto-fc-kernel,
 # this repository's own (its GITHUB_TOKEN may write it; coderhammer/spunto-fc-kernel, the first one,
 # refused it — kept as it is, the engine falls back on it).
+# Runs on Spunto CI (`spunto-large`, 4 vCPU), on main and by hand only: no PR ever reaches the registry token.
 
 on:
   push:
@@ -17,7 +18,7 @@ on:
 jobs:
   build:
     name: Build (reproducible) & publish
-    runs-on: ubuntu-latest
+    runs-on: spunto-large
     permissions:
       contents: read
       packages: write
