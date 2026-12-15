@@ -220,13 +220,13 @@ export type Engine = {
   exportBuild(input: { ref: string; target: WriteTarget }): Promise<{ format: BuildFormat } & AsyncTrace>
   exportStatus(input: { ref: string }): Promise<ExportStatus>
   /** Grow a box's disks, running or not; never shrink. `resizeInGuest`: grow the filesystems from inside now. */
-  grow(input: HandleInput & { rootGb?: number; workspaceGb?: number }): Promise<{ rootGb: number; workspaceGb: number; changed: boolean; running: boolean; resizeInGuest: boolean }>
+  grow(input: HandleInput & { rootGb?: number; workspaceGb?: number; /** One disk by name — `root`, or a volume's — to `gb`. */ disk?: string; gb?: number }): Promise<{ rootGb: number; workspaceGb: number; /** Every disk's size, by name: `root` and each volume. */ disks: Record<string, number>; changed: boolean; running: boolean; resizeInGuest: boolean }>
   /** A template of a running box (RAM and disks), kept for many copies: `create({ from: ref })`. */
   snapshot(input: HandleInput): Promise<{ ref: string } & AsyncTrace>
   /** A copy of a running box, for one `create({ from: ref })` (or many: `model`). Answers once the source runs again. */
   fork(input: HandleInput & { model?: boolean }): Promise<{ ref: string; pauseMs?: number; ram?: RamKind } & AsyncTrace>
   /** A running box's disks without its RAM: boxes made from it boot. A pause of milliseconds. */
-  snapshotDisks(input: HandleInput): Promise<{ ref: string; pauseMs?: number }>
+  snapshotDisks(input: HandleInput & { /** Which volumes to keep (by name; `root` is always kept): all of them when absent. */ disks?: string[] }): Promise<{ ref: string; pauseMs?: number }>
   templateStatus(input: { ref: string }): Promise<{ state: "pending" | "ready" | "error"; detail?: string; stale?: boolean }>
   deleteTemplate(input: { ref: string }): Promise<void>
   /** The sizes a box can be made at. */

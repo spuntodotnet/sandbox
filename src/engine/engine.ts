@@ -20,7 +20,7 @@ import { canLoad, cleanShutdown, finishStop, freezeDisks, freezeTemplate, sameKe
 import { asyncTrace, background, detached, op, type Outcome } from "./trace"
 import { boxUsage } from "./usage"
 import { coldBoot, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive } from "./vmm"
-import { checkVolumes, drivesOf, volParent, volDataset } from "./volumes"
+import { checkVolumes, growable, tplPart, volDataset, volParent } from "./volumes"
 import { assertPoolRoom, destroyDataset, ds, exists, growTo, volsizeOf } from "./zfs"
 
 /**
@@ -377,18 +377,25 @@ export const engine: Engine = {
    * platform runs that through the agent (`resizeInGuest`), or the init does at the next boot. Never
    * a shrink.
    */
-  grow({ handle, rootGb, workspaceGb }) {
-    return op("grow", { "sandbox.handle": handle, ...(rootGb != null ? { "sandbox.disk.root_gb": rootGb } : {}), ...(workspaceGb != null ? { "sandbox.disk.workspace_gb": workspaceGb } : {}) }, async () => {
+  grow({ handle, rootGb, workspaceGb, disk, gb }) {
+    return op("grow", { "sandbox.handle": handle, ...(disk != null ? { "sandbox.disk.name": disk } : {}), ...(rootGb != null ? { "sandbox.disk.root_gb": rootGb } : {}), ...(workspaceGb != null ? { "sandbox.disk.workspace_gb": workspaceGb } : {}) }, async () => {
       await ensureHost()
       return serial(handle, async () => {
         const vm = vmOf(handle)
         if (!["running", "stopped", "stopping"].includes(vm.state)) throw new SandboxError(`cannot grow a sandbox that is ${vm.state}`, "invalid")
-        if (workspaceGb != null && vm.volumes && !vm.volumes.some((v) => v.name === "workspace")) throw new SandboxError("this sandbox has no workspace volume: grow its volumes by name (not available yet)", "invalid")
+        if (workspaceGb != null && vm.volumes && !vm.volumes.some((v) => v.name === "workspace")) throw new SandboxError("this sandbox has no workspace volume: name the disk to grow (`disk`, `gb`)", "invalid")
+        if ((disk == null) !== (gb == null)) throw new SandboxError("`disk` and `gb` go together: the disk's name and its new size", "invalid")
         const max = maxDiskGb()
         const want: [string, number | undefined, number][] = [
           [ds.root(handle), rootGb, max.root],
-          [ds.ws(vm.sandboxId), workspaceGb, max.ws],
+          ...(vm.volumes && !vm.volumes.some((v) => v.name === "workspace") ? [] : ([[ds.ws(vm.sandboxId), workspaceGb, max.ws]] as [string, number | undefined, number][])),
         ]
+        // One disk by name: `root`, or a volume's.
+        if (disk != null) {
+          const dataset = growable(vm, disk)
+          if (!dataset) throw new SandboxError(`no disk named ${disk} on this sandbox (root${(vm.volumes ?? [{ name: "workspace" }]).map((v) => `, ${v.name}`).join("")})`, "invalid")
+          want.push([dataset, gb, dataset === ds.root(handle) ? max.root : max.ws])
+        }
         // Everything checked first — sizes, never a shrink, the pool — then grown: a refusal must not
         // leave one disk grown and the guest never told.
         const todo: [string, number][] = []
@@ -409,7 +416,9 @@ export const engine: Engine = {
           if (running) await refreshDrives(handle, vm)
         }
         const gbOf = async (d: string) => Math.round((await volsizeOf(d)) / GIB)
-        return { rootGb: await gbOf(ds.root(handle)), workspaceGb: (await exists(ds.ws(vm.sandboxId))) ? await gbOf(ds.ws(vm.sandboxId)) : 0, changed, running, resizeInGuest: running }
+        const disks: Record<string, number> = { root: await gbOf(ds.root(handle)) }
+        for (const v of vm.volumes ?? [{ name: "workspace" }]) disks[v.name] = await gbOf(volDataset(vm.sandboxId, v.name))
+        return { rootGb: disks.root!, workspaceGb: disks.workspace ?? 0, disks, changed, running, resizeInGuest: running }
       })
     })
   },
@@ -438,10 +447,9 @@ export const engine: Engine = {
 
   /** A running box's disks, without its RAM (RFC 0060): boxes made from it boot, postStart included. */
   // Done before the answer: nothing goes on after it, no trace of its own.
-  snapshotDisks({ handle }) {
-    return op("snapshot_disks", { "sandbox.handle": handle }, async () => {
-      assertLegacyDisks(vmOf(handle), "snapshotDisks")
-      const tpl = await freezeDisks(handle)
+  snapshotDisks({ handle, disks }) {
+    return op("snapshot_disks", { "sandbox.handle": handle, ...(disks ? { "sandbox.disks": disks.join(",") } : {}) }, async () => {
+      const tpl = await freezeDisks(handle, disks)
       return { ref: tpl.ref, pauseMs: tpl.pauseMs }
     })
   },
@@ -474,7 +482,8 @@ export const engine: Engine = {
       // Its disks are clones of `@<ref>` snapshots on the box it was taken from: those go too, unless
       // something still depends on them (boxes cloned from the template, after a promote).
       const origins: string[] = []
-      for (const part of ["root", "ws"] as const) {
+      const parts = ["root", "ws", ...(tpl.volumes ?? []).filter((v) => v.name !== "workspace").map((v) => tplPart(v.name))]
+      for (const part of parts) {
         const origin = (await run("zfs", ["get", "-H", "-o", "value", "origin", ds.tpl(ref, part)]).catch(() => "")).trim()
         if (origin.includes(`@${ref}`)) origins.push(origin)
         // Boxes cloned from it keep its blocks (destroyDataset promotes one of them).

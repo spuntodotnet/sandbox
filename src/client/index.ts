@@ -393,7 +393,7 @@ export class Sandbox {
     return this.c.call<SnapshotInfo>("POST", path(this.id, "/snapshots"), opts)
   }
   /** Grow its disks (never shrink), running or not. */
-  async grow(opts: { rootGb?: number; workspaceGb?: number }) {
+  async grow(opts: { rootGb?: number; workspaceGb?: number; /** One disk by name (`root`, or a volume's) to `gb`. */ disk?: string; gb?: number }) {
     return this.c.call("POST", path(this.id, "/grow"), opts)
   }
   /** Its serial console: the kernel, the init, the bootstrap. */
