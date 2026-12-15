@@ -49,7 +49,7 @@ turns it off.
 
 ## Disks
 
-A box's two disks are sparse ZFS volumes: they take what is written, lz4-compressed. Their size is
+A box's disks (its system disk, and its volumes — by default one `/workspace`) are sparse ZFS volumes: they take what is written, lz4-compressed. Their size is
 their bound — a guest cannot write past its disk's end. `grow` stops at `SPUNTO_FC_MAX_ROOT_GB` (200)
 and `SPUNTO_FC_MAX_WS_GB` (500). Below `SPUNTO_FC_MIN_POOL_FREE_GB` (5) left in the pool, no new box
 and no new memory file: a full pool would fail every box's writes.

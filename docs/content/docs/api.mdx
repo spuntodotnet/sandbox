@@ -28,19 +28,19 @@ done; `?wait=false` answers at once, and `GET` follows (`state`, `transition`).
 | | |
 |---|---|
 | `GET /v1/sandboxes` | list |
-| `POST /v1/sandboxes` | make one: `{ image, name?, size?, env?, labels?, from?, registryAuth? }` — a [private image](/docs/concepts/sandboxes#private-images): `registryAuth: { username, password, registry? }` |
+| `POST /v1/sandboxes` | make one: `{ image, name?, size?, resources?, volumes?, env?, labels?, from?, registryAuth? }` — `resources: { cpus?, memoryMib?, diskGb? }` replaces the size field by field within `limits` (`GET /v1/sizes`), `volumes: [{ name, size, mount, persist? }]` the data disks ([Volumes](/docs/concepts/sandboxes#volumes)) — a [private image](/docs/concepts/sandboxes#private-images): `registryAuth: { username, password, registry? }` |
 | `GET /v1/sandboxes/{id}` | one |
 | `DELETE /v1/sandboxes/{id}` | destroy |
 | `POST /v1/sandboxes/{id}/pause` | stop, keeping its memory |
 | `POST /v1/sandboxes/{id}/resume` · `/start` | run again |
 | `POST /v1/sandboxes/{id}/stop` | clean shutdown, memory dropped |
 | `POST /v1/sandboxes/{id}/fork` | `{ name? }` → the copy, running |
-| `POST /v1/sandboxes/{id}/snapshots` | `{ name?, memory? }` → a snapshot |
+| `POST /v1/sandboxes/{id}/snapshots` | `{ name?, memory?, disks? }` → a snapshot; `disks` (with `memory: false`): the volumes to keep, all by default |
 | `POST /v1/sandboxes/{id}/exec` | `{ cmd, env?, cwd?, user?, stdin?, timeoutMs?, detach? }` → `{ exitCode, stdout, stderr, durationMs }` |
 | `POST /v1/sandboxes/{id}/attach` | an upgrade to the agent's frames (below) |
 | `GET /v1/sandboxes/{id}/files?path=` | a file's bytes (`X-Sbx-Mode`) |
 | `PUT /v1/sandboxes/{id}/files?path=&mode=` | write one: the body is its content |
-| `POST /v1/sandboxes/{id}/grow` | `{ rootGb?, workspaceGb? }` |
+| `POST /v1/sandboxes/{id}/grow` | `{ rootGb?, workspaceGb?, disk?, gb? }` — `disk`: `root` or a volume's name, with its `gb` |
 | `GET /v1/sandboxes/{id}/logs?lines=` | its serial console, text |
 | `GET /v1/sandboxes/{id}/usage` | its counters, measured on the host |
 
