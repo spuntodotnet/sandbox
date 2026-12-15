@@ -94,7 +94,7 @@ export async function freezeTemplate(handle: string, kind: NonNullable<Template[
   const prefix = kind === "fork" ? "frk" : kind === "user" ? "usr" : "tpl"
   const ref = `${prefix}-${handle.replace(/^sbx-/, "")}-${Date.now().toString(36)}`
   const dir = memDir(ref)
-  const tpl: Template = { ref, handle, size: vm.size, kind, state: "pending", vmstate: join(dir, "vmstate"), mem: join(dir, "mem"), kernel: vm.kernel, createdAt: new Date().toISOString() }
+  const tpl: Template = { ref, handle, size: vm.size, ...(vm.resources ? { resources: vm.resources } : {}), kind, state: "pending", vmstate: join(dir, "vmstate"), mem: join(dir, "mem"), kernel: vm.kernel, createdAt: new Date().toISOString() }
   // Known from now: a create from it waits for it (`readyTemplateOf`), whatever this call answers.
   reg().templates[ref] = tpl
   save()
@@ -200,7 +200,7 @@ export async function freezeDisks(handle: string): Promise<Template> {
       for (const snap of [disks.root, disks.ws]) await run("zfs", ["destroy", snap]).catch(() => {})
       throw err
     }
-    const tpl: Template = { ref, handle, size: vm.size, kind: "disks", state: "ready", vmstate: "", mem: "", kernel: vm.kernel, pauseMs, createdAt: new Date().toISOString() }
+    const tpl: Template = { ref, handle, size: vm.size, ...(vm.resources ? { resources: vm.resources } : {}), kind: "disks", state: "ready", vmstate: "", mem: "", kernel: vm.kernel, pauseMs, createdAt: new Date().toISOString() }
     reg().templates[ref] = tpl
     save()
     console.log(`[firecracker] disks ${ref} of ${handle}: paused ${pauseMs} ms`)

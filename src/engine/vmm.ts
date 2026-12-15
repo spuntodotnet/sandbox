@@ -5,7 +5,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs"
 import http from "node:http"
 import { SandboxError } from "./types"
 
-import { BIN, DRIVE_ROOT, DRIVE_WS, FC_ARGS, GUEST_IP, GUEST_MAC, GW_IP, JAILED, JAILER_BIN, JAIL_BASE, MEM_ROOT, NETNS_DIR, RUN, SLICE, STATE, WAKE_PORT, sizeOf } from "./config"
+import { BIN, DRIVE_ROOT, DRIVE_WS, FC_ARGS, GUEST_IP, GUEST_MAC, GW_IP, JAILED, JAILER_BIN, JAIL_BASE, MEM_ROOT, NETNS_DIR, RUN, SLICE, STATE, WAKE_PORT, specOf } from "./config"
 import { ok, q, run,  } from "./host-commands"
 import { cpuLimits, ensureJailer, jailIdOf, jailSockOf, kernelPathOf, makeJail, plainSockOf, sockOf, uidOf, unjail, withVmmPaths } from "./jail"
 import { ensureNet, netOf } from "./network"
@@ -152,7 +152,7 @@ export const spawn = stepOf("vmm.spawn", (l: Launch) => ({ "sandbox.handle": l.h
 })
 
 export async function spawnVmm(vm: Vm) {
-  const size = sizeOf(vm.size)
+  const size = specOf(vm)
   await spawn({ handle: vm.handle, net: vm.net, memMib: size.memMib, vcpus: size.vcpus, cores: size.cpus, root: dev(ds.root(vm.handle)), ws: dev(ds.ws(vm.sandboxId)), description: `Spunto sandbox ${vm.sandboxId} (${vm.name})`, sandboxId: vm.sandboxId })
 }
 
@@ -280,7 +280,7 @@ export const writableDrive = async (id: "root" | "ws", path: string, vm?: Pick<V
 })
 
 export const coldBoot = stepOf("vmm.boot", (vm: Vm) => ({ "sandbox.handle": vm.handle, "sandbox.size": vm.size }))(async function coldBoot(vm: Vm) {
-  const size = sizeOf(vm.size)
+  const size = specOf(vm)
   await spawnVmm(vm)
   const h = vm.handle
   await fc(h, "PUT", "/boot-source", { kernel_image_path: kernelPathOf(), boot_args: kernelArgs() })

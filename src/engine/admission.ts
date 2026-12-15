@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import { SandboxError } from "./types"
-import { CGROUP_ROOT, GIB, MEMINFO, SLICE, sizeOf } from "./config"
+import { CGROUP_ROOT, GIB, MEMINFO, SLICE, sizeOf, specOf } from "./config"
 import { run } from "./host-commands"
 import { reg } from "./registry"
 import { step } from "./trace"
@@ -94,7 +94,7 @@ export const heldNow = () => {
 export function committedMib(self: string): number {
   const active = new Map<string, number>()
   for (const vm of Object.values(reg().vms)) {
-    if (vm.state === "creating" || vm.state === "running" || vm.state === "stopping") active.set(vm.handle, sizeOf(vm.size).memMib)
+    if (vm.state === "creating" || vm.state === "running" || vm.state === "stopping") active.set(vm.handle, specOf(vm).memMib)
   }
   for (const b of Object.values(reg().builds ?? {})) if (b.state === "running") active.set(b.ref, sizeOf(b.size).memMib)
   for (const h of held) if (!active.has(h.key)) active.set(h.key, h.mib)
@@ -112,14 +112,14 @@ export function committedMib(self: string): number {
  * two admissions at once cannot both take the same room. `SPUNTO_FC_ADMIT=0` turns both off.
  * `key`: the box's handle (or the builder's ref) — itself is not its own neighbour on a start.
  */
-export function assertMemoryRoom(size: string, key: string) {
-  return step("engine.memory_room", { "sandbox.size": size, "admission.key": key }, () => admit(size, key))
+export function assertMemoryRoom(size: string, key: string, memoryMib?: number) {
+  return step("engine.memory_room", { "sandbox.size": size, "admission.key": key, ...(memoryMib != null ? { "sandbox.memory_mib": memoryMib } : {}) }, () => admit(size, key, memoryMib))
 }
-async function admit(size: string, key: string) {
+async function admit(size: string, key: string, memoryMib?: number) {
   if (process.env.SPUNTO_FC_ADMIT === "0") return
   // A box dead under the registry would count its size in `committedMib`: settled first.
   await settleDeadVms()
-  const memMib = sizeOf(size).memMib
+  const memMib = memoryMib ?? sizeOf(size).memMib
   const m = await memoryNow()
   const pending = heldNow()
   const room = memoryRoom(m) - pending

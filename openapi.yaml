@@ -67,7 +67,10 @@ components:
         createdAt: { type: string, format: date-time }
     Size:
       type: object
-      properties: { id: { type: string }, label: { type: string }, cpus: { type: number, description: "Cores it may use at most: 0.25 for nano, 0.5 for micro (its guest sees one vCPU)" }, memoryGb: { type: number } }
+      properties: { id: { type: string }, label: { type: string }, cpus: { type: number, description: "Cores it may use at most: 0.25 for nano, 0.5 for micro (its guest sees one vCPU)" }, memoryGb: { type: number }, diskGb: { type: number, description: "its system disk, GiB" }, limits: { type: object, description: "what `resources` may ask for on this machine, per field", properties: { cpus: { $ref: "#/components/schemas/Bounds" }, memoryMib: { $ref: "#/components/schemas/Bounds" }, diskGb: { $ref: "#/components/schemas/Bounds" } } } }
+    Bounds:
+      type: object
+      properties: { min: { type: number }, max: { type: number } }
 paths:
   /v1/health:
     get:
@@ -107,6 +110,13 @@ paths:
                     password: { type: string, description: "a password or a token (Artifact Registry: an access token)" }
                 name: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$" }
                 size: { type: string, enum: [nano, micro, small, default, large, xlarge], default: small }
+                resources:
+                  type: object
+                  description: "Overrides of the size, field by field, within the machine's `limits` (GET /v1/sizes): 400 `invalid` outside them. cpu and memory cannot differ for a box resumed from a memory snapshot."
+                  properties:
+                    cpus: { type: number, example: 1.5, description: "CPU: cores' worth (fractions allowed); the guest sees ceil(cpus) vCPUs" }
+                    memoryMib: { type: integer, example: 3072 }
+                    diskGb: { type: integer, example: 60, description: "the system disk (/), GiB; never shrinks" }
                 env: { type: object, additionalProperties: { type: string } }
                 labels: { type: object, additionalProperties: { type: string } }
                 from: { type: string, description: "a snapshot (id or name) or a build" }

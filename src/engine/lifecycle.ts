@@ -1,7 +1,7 @@
 import { rmSync } from "node:fs"
 import { join } from "node:path"
 import { SandboxError, type CreateInput } from "./types"
-import { STATE, WS_SIZE, rootSizeFor } from "./config"
+import { STATE, WS_SIZE, rootSizeOf } from "./config"
 import { ms, run } from "./host-commands"
 import { ensureImage } from "./images"
 import { destroyMem, inMem, memDir } from "./memory"
@@ -13,6 +13,12 @@ import { destroyDataset, dev, ds, exists, growTo, waitDev } from "./zfs"
 import { annotate, mark, stepOf } from "./trace"
 
 // ── Creation ────────────────────────────────────────────────────────────────
+
+/** A copy runs its source's machine: the template's `resources`, under what the create asked for. */
+function inheritResources(vm: Vm, template: Template) {
+  const merged = { ...template.resources, ...vm.resources }
+  if (Object.keys(merged).length) vm.resources = merged
+}
 
 /** A fresh /workspace, unless the sandbox already has one (a rebuild keeps it). */
 export async function ensureWorkspace(ws: string) {
@@ -86,7 +92,8 @@ export async function createInBackground(vm: Vm, input: CreateInput) {
       await waitDev(ds.root(vm.handle))
       await waitDev(ws)
       vm.size = template.size
-      await growTo(ds.root(vm.handle), rootSizeFor(vm.size))
+      inheritResources(vm, template)
+      await growTo(ds.root(vm.handle), rootSizeOf(vm))
       if (sameKernel(template)) {
         // Its memory dataset — a clone of the source's base, made by the freeze — becomes this
         // box's own: a rename. A fork from before the datasets (a restart in between) is copied in.
@@ -125,7 +132,8 @@ export async function createInBackground(vm: Vm, input: CreateInput) {
       await waitDev(ds.root(vm.handle))
       await waitDev(ws)
       vm.size = template.size
-      await growTo(ds.root(vm.handle), rootSizeFor(vm.size))
+      inheritResources(vm, template)
+      await growTo(ds.root(vm.handle), rootSizeOf(vm))
       if (keepWs || template.kind === "disks" || !sameKernel(template)) {
         // Disks only, or a template under another kernel: its disks, booted on the current one.
         progress("booting")
@@ -140,7 +148,7 @@ export async function createInBackground(vm: Vm, input: CreateInput) {
       // The build's disk, the recipe done on it: a boot, and the agent goes straight to the worker script.
       progress("cloning the build's disk")
       await run("zfs", ["clone", `${ds.build(build.ref)}@ready`, ds.root(vm.handle)])
-      await growTo(ds.root(vm.handle), rootSizeFor(vm.size))
+      await growTo(ds.root(vm.handle), rootSizeOf(vm))
       await ensureWorkspace(ws)
       await waitDev(ds.root(vm.handle))
       progress("booting")
@@ -150,7 +158,7 @@ export async function createInBackground(vm: Vm, input: CreateInput) {
       vm.imageId = await ensureImage(input.image, progress, input.registryAuth)
       progress("creating disks")
       await run("zfs", ["clone", `${ds.image(vm.imageId)}@ready`, ds.root(vm.handle)])
-      await growTo(ds.root(vm.handle), rootSizeFor(vm.size))
+      await growTo(ds.root(vm.handle), rootSizeOf(vm))
       await ensureWorkspace(ws)
       await waitDev(ds.root(vm.handle))
       progress("booting")
