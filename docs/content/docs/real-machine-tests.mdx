@@ -1,0 +1,66 @@
+---
+title: Tests on a real machine
+description: What the fake host of the test suite cannot show — RAM and disk space given back, volumes on a real daemon — how to run it and what it measured.
+---
+
+The engine's test suite runs against a fake host. It cannot say whether RAM really goes back to the host, whether
+discard really frees pool space, or whether a caller's real payload is accepted: **0.6.0 refused every create from
+Spunto Cloud** (it has always sent `volumes: [{ name: "workspace", path: "/workspace" }]`, which the engine used to
+ignore) and the fake host had never been shown that shape. These scripts run on a real machine.
+
+## Running them
+
+```sh
+scripts/up.sh                    # a GCP machine, KVM nested, ZFS pool `default`; deleted after 4 h
+scripts/try.sh -- sbx ls         # this tree built, installed on it
+scp scripts/e2e/*.sh scripts/e2e/*.mjs <machine>:/tmp/
+sudo bash /tmp/memory-and-disks.sh     # RAM given back, disk space given back
+sudo bash /tmp/volumes.sh              # volumes through the daemon socket
+# keep-volumes.mjs talks to the engine itself: stop the daemon first (one engine per machine)
+```
+
+## RAM given back to the host
+
+A box of `default` (2 vCPU, 4 GB): 3 GB touched in the guest, then freed at random page by page, 2 % of the pages left
+in place (free memory as fragmented as a busy box's). Host RSS of the box's VMM, in MB; the kernel argument
+`page_reporting.page_reporting_order` (here set at run time in the guest) is the smallest free block the guest reports.
+
+| reporting order | fresh box | 3 GB touched | 98 % freed | all freed |
+|---|---|---|---|---|
+| 9 (2 MiB, the kernel's default) | 217 | 3461 | 3467 | 1959 |
+| 5 (128 KiB) | 219 | 3460 | 1881 | 999 |
+
+The same numbers were read on Strasbourg (2026-12-15) with two 4 GB boxes. CPU: ten cycles of 2 GB allocated, touched
+and freed took the same time at orders 9, 5 and 3 (noise ±5 s), and the order set at run time survives a pause and
+resume. See `SPUNTO_FC_PAGE_REPORTING_ORDER` in [configuration](/docs/configuration).
+
+## Disk space given back to the pool
+
+A volume of 20 GB (`/workspace`), 2 GB of random data written, then deleted and `fstrim -v /workspace`. The guest sees
+`discard_max_bytes = 134217728`. ZFS `referenced` of the zvol:
+
+| empty | after 2 GB written | after `rm` + `fstrim` |
+|---|---|---|
+| 1 MB | 1365 MB | 1 MB |
+
+## Volumes on a real daemon
+
+Through the daemon socket (`scripts/e2e/volumes.sh`):
+
+| create | result |
+|---|---|
+| `volumes: [{ name: "workspace", path: "/workspace" }]` (what Spunto Cloud sends) | runs; `/workspace` 20 GB on `vdb`; zvol `ws/<id>` |
+| `volumes: [{ name: "data", size: 2, mount: "/data", persist: "keep" }]` | runs; `/data` 2 GB on `vdb`; `/workspace` is not a mount point; a file written is read back |
+| no `volumes` | runs; `/workspace` 20 GB, as before |
+| `volumes: [{ name: "data", path: "/data" }]` (no size) | `invalid`: a size is needed |
+
+Through the engine (`scripts/e2e/keep-volumes.mjs`): a box with a `keep` volume `data` (1 GB) and a `box` volume
+`tmp` (1 GB) runs; `destroy({ keepVolumes: true })` leaves `vol/<id>/data` and removes `tmp`; a create with the same
+`sandboxId` finds `data` again and makes `tmp`; `grow({ disk: "data", gb: 2 })` takes `data` to 2 GB with the
+filesystem resized in the guest (`workspaceGb: 0` for a box with no workspace volume); a pause writes the RAM; a plain
+`destroy` removes everything.
+
+## Not covered yet
+
+A filesystem check after discard under a full pool; a second machine; fork and RAM snapshot of a box with volumes
+(refused for now); a data check of a volume across `destroy keepVolumes` (the datasets are, the file in them is not).

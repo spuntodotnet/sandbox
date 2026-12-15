@@ -18,6 +18,7 @@
     "operations",
     "tracing",
     "benchmarks",
+    "real-machine-tests",
     "design",
     "contributing",
     "spunto-cloud"
