@@ -22,6 +22,18 @@ export type Size = { id: string; label: string; cpus?: number; memoryGb?: number
 /** What a box may be given by `CreateInput.resources`, per field: this machine's bounds (`limits` of `sizes`). */
 export type ResourceLimits = { cpus: { min: number; max: number }; memoryMib: { min: number; max: number }; diskGb: { min: number; max: number } }
 
+/** A data disk of a box, asked at its creation (`CreateInput.volumes`). */
+export type VolumeInput = {
+  /** Lowercase letters, digits, dashes. `workspace` is the historical one (`ws/<sandboxId>`, on /workspace); the others are `vol/<sandboxId>/<name>`. */
+  name: string
+  /** GiB, a whole number; the disk is sparse. */
+  size: number
+  /** An absolute path in the box, mounted by its bootstrap. */
+  mount: string
+  /** `box` (the default): goes with the box. `keep`: survives `destroy({ keepVolumes: true })` (a rebuild), found again by a create with the same `sandboxId`. */
+  persist?: "box" | "keep"
+}
+
 /** Each field replaces the one of the box's `size` (a preset); an absent one keeps it. */
 export type Resources = {
   /** vCPUs' worth of CPU: the share of cores the box may use (fractions allowed, as `nano`'s 0.25). The guest sees `ceil(cpus)` vCPUs. */
@@ -67,6 +79,12 @@ export type CreateInput = {
    * for a box that loads a RAM (`from` a template with memory): its guest has its own.
    */
   resources?: Resources
+  /**
+   * The box's data disks. Absent: as before — one implicit `workspace` volume (`ws/<sandboxId>`, 20 GB, on
+   * /workspace) next to the system disk. `[]`: no data disk, the system disk alone. Otherwise exactly these.
+   * Not with `from` (a template's disks are its own).
+   */
+  volumes?: VolumeInput[]
   /**
    * The box's main process: a shell script the guest's init runs (with `sh -c`: the image's `sh`, or
    * busybox's when it has none) once its env is read, restarted if it exits, started over when the
@@ -154,6 +172,8 @@ export type Description = {
   /** `saved`: a start resumes the box (a pause); `none`: a start boots it. */
   ram?: "saved" | "none"
   timings?: Record<string, number>
+  /** The box's volumes, when it was made with `volumes` (absent for a box from before: its implicit `workspace`). */
+  volumes?: Required<VolumeInput>[]
   /** How its VMM ended when it died on its own (`oom-kill`, `signal`…). */
   exit?: string
 }
@@ -182,7 +202,7 @@ export type Engine = {
    * What `create` would answer about room (the pool's, the memory's), without making anything: `{ ok: true }`
    * or the error `create` would throw. For a caller that stops the old box before the new one exists.
    */
-  checkRoom(input: { sandboxId: string; size?: string; resources?: Resources; from?: string }): Promise<{ ok: true }>
+  checkRoom(input: { sandboxId: string; size?: string; resources?: Resources; volumes?: VolumeInput[]; from?: string }): Promise<{ ok: true }>
   /** Run a stopped box: its RAM loaded when it was paused (processes kept), its disk booted otherwise. */
   start(input: HandleInput): Promise<void>
   /** Stop a box, its disks kept and its RAM dropped (a clean shutdown first). Answers at once. */

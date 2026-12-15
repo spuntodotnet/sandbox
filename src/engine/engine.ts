@@ -20,6 +20,7 @@ import { canLoad, cleanShutdown, finishStop, freezeDisks, freezeTemplate, sameKe
 import { asyncTrace, background, detached, op, type Outcome } from "./trace"
 import { boxUsage } from "./usage"
 import { coldBoot, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive } from "./vmm"
+import { checkVolumes, drivesOf, volParent, volDataset } from "./volumes"
 import { assertPoolRoom, destroyDataset, ds, exists, growTo, volsizeOf } from "./zfs"
 
 /**
@@ -40,6 +41,20 @@ const resourceAttrs = (r: unknown) => {
   return { ...(x.cpus != null ? { "sandbox.cpus": Number(x.cpus) } : {}), ...(x.memoryMib != null ? { "sandbox.memory_mib": Number(x.memoryMib) } : {}), ...(x.diskGb != null ? { "sandbox.disk_gb": Number(x.diskGb) } : {}) }
 }
 
+/** What `volumes` asks of a create: checked, and not with a template (its disks are its own). */
+function volumesFor(raw: unknown, from?: string) {
+  const volumes = checkVolumes(raw)
+  if (volumes && from && (reg().templates[from] || from.startsWith("frk-"))) throw new SandboxError("volumes cannot be combined with a template or a fork (`from`): their disks are their own", "invalid")
+  return volumes
+}
+/** A create that takes back a data disk already on this machine (a rollback, a rebuild) is no new allocation. */
+const hasDisksHere = async (sandboxId: string, volumes?: { name: string }[]) =>
+  volumes ? (volumes.length > 0 && ((await exists(volParent(sandboxId))) || (volumes.some((v) => v.name === "workspace") && (await exists(ds.ws(sandboxId)))))) : exists(ds.ws(sandboxId))
+/** Boxes with `volumes` do not snapshot, fork or archive yet: a clear refusal, not a zfs error on a disk that is not there. */
+function assertLegacyDisks(vm: { volumes?: unknown; handle: string }, what: string) {
+  if (vm.volumes) throw new SandboxError(`${what} is not available for a sandbox made with volumes yet`, "invalid")
+}
+
 export const engine: Engine = {
 
   checkRoom(input) {
@@ -48,7 +63,8 @@ export const engine: Engine = {
       await ensureHost()
       const size = sizeOf(input.size).id
       const resources = resourcesFor(input.resources, input.from)
-      await assertPoolRoom({ reuse: await exists(ds.ws(input.sandboxId)) })
+      const volumes = volumesFor(input.volumes, input.from)
+      await assertPoolRoom({ reuse: await hasDisksHere(input.sandboxId, volumes) })
       await assertMemoryRoom((input.from && reg().templates[input.from]?.size) || size, handle, memoryOf(resources, input.from))
       return { ok: true as const }
     })
@@ -56,7 +72,7 @@ export const engine: Engine = {
 
   create(input) {
     const handle = handleOf(input.sandboxId)
-    const about = { "sandbox.id": input.sandboxId, "sandbox.handle": handle, "sandbox.image": input.image, ...(input.size ? { "sandbox.size": input.size } : {}), ...resourceAttrs(input.resources), ...(input.from ? { "sandbox.from": input.from } : {}) }
+    const about = { "sandbox.id": input.sandboxId, "sandbox.handle": handle, "sandbox.image": input.image, ...(input.size ? { "sandbox.size": input.size } : {}), ...resourceAttrs(input.resources), ...(Array.isArray(input.volumes) ? { "sandbox.volumes": input.volumes.length } : {}), ...(input.from ? { "sandbox.from": input.from } : {}) }
     return op("create", about, async (span) => {
       await ensureHost()
       const existing = reg().vms[handle]
@@ -71,8 +87,9 @@ export const engine: Engine = {
       const registryAuth = checkRegistryAuth(input.image, input.registryAuth)
       const size = sizeOf(input.size).id
       const resources = resourcesFor(input.resources, input.from)
+      const volumes = volumesFor(input.volumes, input.from)
       // A /workspace already here (a rollback, a rebuild) is no new allocation: see `assertPoolRoom`.
-      await assertPoolRoom({ reuse: await exists(ds.ws(input.sandboxId)) })
+      await assertPoolRoom({ reuse: await hasDisksHere(input.sandboxId, volumes) })
       // A copy takes the size of what it is a copy of.
       await assertMemoryRoom((input.from && reg().templates[input.from]?.size) || size, handle, memoryOf(resources, input.from))
       if (existing?.state === "error") detached(() => void removeVm(existing, true).catch(() => {}))
@@ -83,6 +100,7 @@ export const engine: Engine = {
         name: input.name,
         size,
         ...(resources ? { resources } : {}),
+        ...(volumes ? { volumes } : {}),
         image: input.image,
         net: freeNet(),
         env: input.env,
@@ -216,7 +234,7 @@ export const engine: Engine = {
     const vm = reg().vms[handle]
     if (!vm) return { state: "missing" }
     if (vm.state === "destroying") return vm.error ? { state: "error", detail: vm.error } : { state: "missing", detail: "being destroyed" }
-    const extra = { timings: vm.timings, ram: canLoad(vm.snapshot) ? ("saved" as const) : ("none" as const) }
+    const extra = { timings: vm.timings, ram: canLoad(vm.snapshot) ? ("saved" as const) : ("none" as const), ...(vm.volumes ? { volumes: vm.volumes.map(({ name, sizeGb, mount, persist }) => ({ name, size: sizeGb, mount, persist })) } : {}) }
     if (vm.state === "creating") return { state: "creating", detail: vm.step ?? "creating", ...extra }
     if (vm.state === "error") return { state: "error", detail: vm.error, ...extra }
     if (vm.state === "stopping") {
@@ -365,6 +383,7 @@ export const engine: Engine = {
       return serial(handle, async () => {
         const vm = vmOf(handle)
         if (!["running", "stopped", "stopping"].includes(vm.state)) throw new SandboxError(`cannot grow a sandbox that is ${vm.state}`, "invalid")
+        if (workspaceGb != null && vm.volumes && !vm.volumes.some((v) => v.name === "workspace")) throw new SandboxError("this sandbox has no workspace volume: grow its volumes by name (not available yet)", "invalid")
         const max = maxDiskGb()
         const want: [string, number | undefined, number][] = [
           [ds.root(handle), rootGb, max.root],
@@ -387,10 +406,10 @@ export const engine: Engine = {
         } finally {
           // A running guest is told, even if a later step failed — and even when nothing changed now: a
           // grow a previous call made may never have reached it (the call is safe to repeat).
-          if (running) await refreshDrives(handle)
+          if (running) await refreshDrives(handle, vm)
         }
         const gbOf = async (d: string) => Math.round((await volsizeOf(d)) / GIB)
-        return { rootGb: await gbOf(ds.root(handle)), workspaceGb: await gbOf(ds.ws(vm.sandboxId)), changed, running, resizeInGuest: running }
+        return { rootGb: await gbOf(ds.root(handle)), workspaceGb: (await exists(ds.ws(vm.sandboxId))) ? await gbOf(ds.ws(vm.sandboxId)) : 0, changed, running, resizeInGuest: running }
       })
     })
   },
@@ -399,6 +418,7 @@ export const engine: Engine = {
 
   snapshot({ handle }) {
     return op("snapshot", { "sandbox.handle": handle }, async () => {
+      assertLegacyDisks(vmOf(handle), "snapshot")
       const tpl = await freezeTemplate(handle, "prebuild")
       return { ref: tpl.ref, ...asyncTrace(tpl.asyncTraceId) }
     })
@@ -410,6 +430,7 @@ export const engine: Engine = {
    */
   fork({ handle, model }) {
     return op("fork", { "sandbox.handle": handle, "sandbox.fork.model": model === true }, async () => {
+      assertLegacyDisks(vmOf(handle), "fork")
       const tpl = await freezeTemplate(handle, model ? "user" : "fork")
       return { ref: tpl.ref, pauseMs: tpl.pauseMs, ram: tpl.ramKind, ...asyncTrace(tpl.asyncTraceId) }
     })
@@ -419,6 +440,7 @@ export const engine: Engine = {
   // Done before the answer: nothing goes on after it, no trace of its own.
   snapshotDisks({ handle }) {
     return op("snapshot_disks", { "sandbox.handle": handle }, async () => {
+      assertLegacyDisks(vmOf(handle), "snapshotDisks")
       const tpl = await freezeDisks(handle)
       return { ref: tpl.ref, pauseMs: tpl.pauseMs }
     })
@@ -482,6 +504,7 @@ export const engine: Engine = {
   archive({ handle, targets }) {
     return op("archive", { "sandbox.handle": handle }, async () => {
       await ensureHost()
+      assertLegacyDisks(vmOf(handle), "archive")
       return serial(handle, () => archiveVm(vmOf(handle), targets))
     })
   },

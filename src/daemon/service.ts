@@ -5,7 +5,7 @@
  */
 
 import { execFile } from "node:child_process"
-import { engine, registryOf, SandboxError, sizeOf, type Description, type RegistryAuth, type Resources } from "../engine"
+import { engine, registryOf, SandboxError, sizeOf, type Description, type RegistryAuth, type Resources, type VolumeInput } from "../engine"
 import { frame, T, type Exit, type Hello } from "../protocol"
 import { agentRequest, dialAgent, waitAgent } from "./agent"
 import { CREATE_TIMEOUT_MS, DEFAULT_SIZE } from "./config"
@@ -71,6 +71,8 @@ export type CreateRequest = {
   size?: string
   /** Overrides of the size's CPU, memory and system disk, within the machine's `limits` (`GET /v1/sizes`). */
   resources?: Resources
+  /** Data disks: `[{ name, size (GiB), mount, persist? }]`; absent: the implicit /workspace, `[]`: the system disk alone. */
+  volumes?: VolumeInput[]
   env?: Record<string, string>
   labels?: Record<string, string>
   /** A snapshot's id (or name), or a build's id. */
@@ -134,7 +136,7 @@ export async function create(req: CreateRequest): Promise<SandboxView> {
   persist()
   try {
     const registryAuth = registryAuthOf(image, req.registryAuth)
-    await engine.create({ sandboxId: id, name, image, size, ...(req.resources ? { resources: req.resources } : {}), env: { ...env, SPUNTO_SANDBOX_TOKEN: tokenOf(id), SPUNTO_SANDBOX_ID: id }, bootstrap: BOOTSTRAP, labels: { "sbx.name": name, ...req.labels }, from: source?.ref, ...(registryAuth ? { registryAuth } : {}) })
+    await engine.create({ sandboxId: id, name, image, size, ...(req.resources ? { resources: req.resources } : {}), ...(req.volumes ? { volumes: req.volumes } : {}), env: { ...env, SPUNTO_SANDBOX_TOKEN: tokenOf(id), SPUNTO_SANDBOX_ID: id }, bootstrap: BOOTSTRAP, labels: { "sbx.name": name, ...req.labels }, from: source?.ref, ...(registryAuth ? { registryAuth } : {}) })
   } catch (err) {
     delete db().sandboxes[id]
     persist()

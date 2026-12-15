@@ -11,6 +11,7 @@ import { cpuLimits, ensureJailer, jailIdOf, jailSockOf, kernelPathOf, makeJail, 
 import { ensureNet, netOf } from "./network"
 import { Snapshot, Vm, reg, save } from "./registry"
 import { dev, ds } from "./zfs"
+import { devicesOf, drivesOf, preambleOf } from "./volumes"
 import { step, stepOf } from "./trace"
 
 // ── Firecracker API (HTTP over the box's unix socket) ───────────────────────
@@ -95,7 +96,10 @@ export type Launch = {
   /** The cores it may use (`CPUQuota`): its vCPUs, or less (a `nano`'s quarter). */
   cores: number
   root: string
-  ws: string
+  /** The workspace's device; none for a box with no workspace volume (BAC-393). */
+  ws?: string
+  /** The data volumes after it, in the order of `DRIVE_VOL(n)`. */
+  volumes?: string[]
   /** The root drive is opened read-only (the unpacker's, shared). */
   rootReadOnly?: boolean
   description: string
@@ -145,7 +149,7 @@ export const spawn = stepOf("vmm.spawn", (l: Launch) => ({ "sandbox.handle": l.h
           "--api-sock", "/run/api.sock",
           ...FC_ARGS,
         ]
-      : [`${STATE}/launch.sh`, netOf(l.net).netns, l.root, l.ws, sock]),
+      : [`${STATE}/launch.sh`, netOf(l.net).netns, l.root, l.ws ?? "/dev/null", sock]),
   ])
   for (let i = 0; i < 200 && !existsSync(sock); i++) await new Promise((r) => setTimeout(r, 10))
   if (!existsSync(sock)) throw new SandboxError(`firecracker did not start — journalctl -u ${unitOf(l.handle)}`)
@@ -153,7 +157,8 @@ export const spawn = stepOf("vmm.spawn", (l: Launch) => ({ "sandbox.handle": l.h
 
 export async function spawnVmm(vm: Vm) {
   const size = specOf(vm)
-  await spawn({ handle: vm.handle, net: vm.net, memMib: size.memMib, vcpus: size.vcpus, cores: size.cpus, root: dev(ds.root(vm.handle)), ws: dev(ds.ws(vm.sandboxId)), description: `Spunto sandbox ${vm.sandboxId} (${vm.name})`, sandboxId: vm.sandboxId })
+  const drives = devicesOf(vm)
+  await spawn({ handle: vm.handle, net: vm.net, memMib: size.memMib, vcpus: size.vcpus, cores: size.cpus, root: dev(ds.root(vm.handle)), ws: drives.find((d) => d.id === "ws")?.device, volumes: drives.filter((d) => d.id !== "ws").map((d) => d.device), description: `Spunto sandbox ${vm.sandboxId} (${vm.name})`, sandboxId: vm.sandboxId })
 }
 
 /**
@@ -187,7 +192,7 @@ export function mmdsData(vm: Vm, opts: { resume?: boolean; reidentify?: boolean 
       now: String(Math.floor(Date.now() / 1000)),
       hostname: vm.name.toLowerCase().replace(/[^a-z0-9-]/g, "-").slice(0, 63) || "sandbox",
       env: Buffer.from(`${env}\n`).toString("base64"),
-      bootstrap: Buffer.from(vm.bootstrap).toString("base64"),
+      bootstrap: Buffer.from(preambleOf(vm) + vm.bootstrap).toString("base64"),
       ...(opts.reidentify ? { resume: "reidentify" } : opts.resume ? { resume: "reconnect" } : {}),
     },
   }
@@ -271,7 +276,7 @@ export function discardListed(vm?: Pick<Vm, "handle" | "sandboxId">) {
   const lines = (existsSync(file) ? readFileSync(file, "utf8").split("\n") : []).concat((process.env.SPUNTO_FC_DISCARD_BOXES ?? "").split(","))
   return lines.map((l) => l.trim()).some((l) => l && (l === vm.handle || l === vm.sandboxId))
 }
-export const writableDrive = async (id: "root" | "ws", path: string, vm?: Pick<Vm, "handle" | "sandboxId">) => ({
+export const writableDrive = async (id: string, path: string, vm?: Pick<Vm, "handle" | "sandboxId">) => ({
   drive_id: id,
   path_on_host: path,
   is_root_device: id === "root",
@@ -285,7 +290,8 @@ export const coldBoot = stepOf("vmm.boot", (vm: Vm) => ({ "sandbox.handle": vm.h
   const h = vm.handle
   await fc(h, "PUT", "/boot-source", { kernel_image_path: kernelPathOf(), boot_args: kernelArgs() })
   await fc(h, "PUT", "/drives/root", await writableDrive("root", DRIVE_ROOT, vm))
-  await fc(h, "PUT", "/drives/ws", await writableDrive("ws", DRIVE_WS, vm))
+  // After the root, in this order: the guest sees them as vdb, vdc… (`preambleOf`).
+  for (const d of drivesOf(vm)) await fc(h, "PUT", `/drives/${d.id}`, await writableDrive(d.id, d.path, vm))
   await fc(h, "PUT", "/machine-config", { vcpu_count: size.vcpus, mem_size_mib: size.memMib, track_dirty_pages: true })
   await fc(h, "PUT", "/network-interfaces/eth0", { iface_id: "eth0", host_dev_name: "tap0", guest_mac: GUEST_MAC })
   await addBalloon(h)
@@ -324,7 +330,7 @@ export const loadSnapshot = stepOf("vmm.load", (vm: Vm, snap: Snapshot, opts: { 
   await fc(h, "PUT", "/mmds", mmdsData(vm, opts.reidentify ? { reidentify: true } : { resume: snap.own }))
   // Its RAM knows its disks at the size they had when it was frozen: Firecracker re-reads them
   // before the resume — so before the knock, after which the init's `grow_fs` reads the size.
-  await refreshDrives(h)
+  await refreshDrives(h, vm)
   await fc(h, "PATCH", "/vm", { state: "Resumed" })
   vm.diffable = snap.own
   vm.sinceBoot = false
@@ -339,8 +345,9 @@ export const loadSnapshot = stepOf("vmm.load", (vm: Vm, snap: Snapshot, opts: { 
  * the guest's virtio-blk, which sees the new capacity at once — its filesystem is grown next, from
  * inside (`grow_fs` in the init, or the platform's post-fork for an older init).
  */
-export async function refreshDrives(handle: string) {
-  for (const [id, path] of [["root", DRIVE_ROOT], ["ws", DRIVE_WS]] as const) await fc(handle, "PATCH", `/drives/${id}`, { drive_id: id, path_on_host: path })
+export async function refreshDrives(handle: string, vm?: Pick<Vm, "sandboxId" | "volumes">) {
+  const drives = [{ id: "root", path: DRIVE_ROOT }, ...(vm ? drivesOf(vm) : [{ id: "ws", path: DRIVE_WS }])]
+  for (const { id, path } of drives) await fc(handle, "PATCH", `/drives/${id}`, { drive_id: id, path_on_host: path })
 }
 
 /**

@@ -1,3 +1,4 @@
+import { drivesOf } from "./volumes"
 import { KERNEL } from "./host"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -65,7 +66,7 @@ export const readNum = (path: string) => {
 /** Every running box's and builder's usage, by handle — one `systemctl show`, then files. */
 export async function boxUsage(): Promise<Record<string, BoxUsage>> {
   const boxes: { handle: string; net: number; disks: string[] }[] = [
-    ...Object.values(reg().vms).filter((vm) => vm.state === "running" || vm.state === "stopping").map((vm) => ({ handle: vm.handle, net: vm.net, disks: [ds.root(vm.handle), ds.ws(vm.sandboxId)] })),
+    ...Object.values(reg().vms).filter((vm) => vm.state === "running" || vm.state === "stopping").map((vm) => ({ handle: vm.handle, net: vm.net, disks: [ds.root(vm.handle), ...drivesOf(vm).map((d) => d.dataset)] })),
     ...Object.values(reg().builds).filter((b) => b.state === "running").map((b) => ({ handle: builderOf(b.ref), net: b.net, disks: [ds.build(b.ref), ds.buildWs(b.ref)] })),
   ]
   if (!boxes.length) return {}

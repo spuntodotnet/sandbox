@@ -2747,3 +2747,158 @@ describe("Firecracker backend — resources override the size (BAC-393)", () => 
     await expect(fc.checkRoom({ sandboxId: "r5", from: "tpl-r", resources: { cpus: 2 } })).rejects.toMatchObject({ code: "invalid" })
   })
 })
+
+describe("Firecracker backend — volumes (BAC-393)", () => {
+  const P = "default/spunto"
+  const input = (id: string, extra: object = {}) => ({ sandboxId: id, name: id, image: "img:v", from: "bld-v1", bootstrap: "echo hi", env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" }, ...extra })
+  const seed = () => {
+    writeFileSync(
+      join(STATE, "registry.json"),
+      JSON.stringify({ vms: {}, templates: {}, images: {}, builds: { "bld-v1": { ref: "bld-v1", buildId: "v1", image: "img:v", size: "small", net: 90, state: "ready", phase: "ready", pre: "", post: "", createdAt: "t" } } }),
+    )
+    _test.restart()
+    host.missing.clear()
+    host.commands.length = 0
+    host.api.length = 0
+  }
+  const make = async (id: string, extra: object = {}) => {
+    await fc.create(input(id, extra))
+    await until(() => registry().vms[`sbx-${id}`].state !== "creating")
+    return registry().vms[`sbx-${id}`]
+  }
+  const bootstrapOf = () => Buffer.from(host.api.filter((c) => c.path === "/mmds").at(-1)!.body.spunto.bootstrap, "base64").toString()
+  const driveIds = () => host.api.filter((c) => c.method === "PUT" && c.path.startsWith("/drives/")).map((c) => c.body.drive_id)
+
+  it("volumes absent: the implicit workspace, as ever — ws/<id>, drive ws, bootstrap untouched, nothing recorded", async () => {
+    seed()
+    host.missing.add(`${P}/ws/v0`)
+    const vm = await make("v0")
+    expect(vm.state).toBe("running")
+    expect(vm).not.toHaveProperty("volumes")
+    expect(host.commands).toContain(`zfs create -p -s -V 20G -o volblocksize=16k ${P}/ws/v0`)
+    expect(driveIds()).toEqual(["root", "ws"])
+    expect(bootstrapOf()).toBe("echo hi")
+    expect((await fc.describe({ handle: "sbx-v0" }))).not.toHaveProperty("volumes")
+    await fc.destroy({ handle: "sbx-v0" })
+  })
+
+  it("volumes: [] — one disk: no workspace made, no second drive, bootstrap untouched", async () => {
+    seed()
+    const vm = await make("v1", { volumes: [] })
+    expect(vm.volumes).toEqual([])
+    expect(host.commands.some((c) => c.startsWith("zfs create") && c.includes("/ws/v1"))).toBe(false)
+    expect(driveIds()).toEqual(["root"])
+    expect(bootstrapOf()).toBe("echo hi")
+    await fc.destroy({ handle: "sbx-v1" })
+    expect(host.commands.some((c) => c.includes("/ws/v1") && c.startsWith("zfs destroy"))).toBe(false)
+  })
+
+  it("volumes: made as vol/<id>/<name>, drives in order after the root, mounted by the bootstrap (MMDS), reported by describe", async () => {
+    seed()
+    for (const d of ["ws/v2", "vol/v2", "vol/v2/data", "vol/v2/cache"]) host.missing.add(`${P}/${d}`)
+    const vm = await make("v2", { volumes: [{ name: "data", size: 5, mount: "/data", persist: "keep" }, { name: "cache", size: 2, mount: "/var/cache/app" }, { name: "workspace", size: 7, mount: "/workspace" }] })
+    expect(vm.volumes).toEqual([
+      { name: "data", sizeGb: 5, mount: "/data", persist: "keep" },
+      { name: "cache", sizeGb: 2, mount: "/var/cache/app", persist: "box" },
+      { name: "workspace", sizeGb: 7, mount: "/workspace", persist: "box" },
+    ])
+    expect(host.commands).toContain(`zfs create -p -s -V 5G -o volblocksize=16k ${P}/vol/v2/data`)
+    expect(host.commands).toContain(`zfs create -p -s -V 2G -o volblocksize=16k ${P}/vol/v2/cache`)
+    expect(host.commands).toContain(`zfs create -p -s -V 7G -o volblocksize=16k ${P}/ws/v2`)
+    expect(host.commands.filter((c) => c.startsWith("mkfs.ext4")).length).toBe(3)
+    // The workspace first (the init mounts vdb on /workspace), then the others as given.
+    expect(driveIds()).toEqual(["root", "ws", "vol0", "vol1"])
+    expect(host.commands.filter((c) => /drive\/vol[01]$/.test(c) && /^(mknod|mount --bind)/.test(c)).length).toBe(2)
+    const b = bootstrapOf()
+    expect(b).toContain("mount -t ext4 /dev/vdc '/data'")
+    expect(b).toContain("mount -t ext4 /dev/vdd '/var/cache/app'")
+    expect(b).not.toContain("umount /workspace")
+    expect(b.endsWith("echo hi")).toBe(true)
+    expect(await fc.describe({ handle: "sbx-v2" })).toMatchObject({ volumes: [{ name: "data", size: 5, mount: "/data", persist: "keep" }, { name: "cache", size: 2, mount: "/var/cache/app", persist: "box" }, { name: "workspace", size: 7, mount: "/workspace", persist: "box" }] })
+    await fc.destroy({ handle: "sbx-v2" })
+  })
+
+  it("without a workspace volume the first volume is vdb: the bootstrap lets go of /workspace first", async () => {
+    seed()
+    for (const d of ["vol/v3", "vol/v3/data"]) host.missing.add(`${P}/${d}`)
+    await make("v3", { volumes: [{ name: "data", size: 3, mount: "/data" }] })
+    expect(driveIds()).toEqual(["root", "vol0"])
+    expect(bootstrapOf()).toContain("umount /workspace")
+    expect(bootstrapOf()).toContain("mount -t ext4 /dev/vdb '/data'")
+    await fc.destroy({ handle: "sbx-v3" })
+  })
+
+  it("destroy keepVolumes keeps the `keep` volumes and destroys the `box` ones; a plain destroy takes everything", async () => {
+    seed()
+    for (const d of ["vol/v4", "vol/v4/keep", "vol/v4/tmp"]) host.missing.add(`${P}/${d}`)
+    const volumes = [{ name: "keep", size: 1, mount: "/keep", persist: "keep" }, { name: "tmp", size: 1, mount: "/tmp2" }]
+    await make("v4", { volumes })
+    host.missing.clear()
+    host.commands.length = 0
+    await fc.destroy({ handle: "sbx-v4", keepVolumes: true })
+    await until(() => !registry().vms["sbx-v4"])
+    expect(host.commands).toContain(`zfs destroy -r ${P}/vol/v4/tmp`)
+    expect(host.commands).not.toContain(`zfs destroy -r ${P}/vol/v4/keep`)
+    expect(host.commands).not.toContain(`zfs destroy -r ${P}/vol/v4`)
+    // A rebuild: same sandboxId; the kept volume is found again (no create, no mkfs), the other is new.
+    host.missing.add(`${P}/vol/v4/tmp`)
+    host.commands.length = 0
+    host.volsizes.set(`${P}/vol/v4/keep`, 1024 ** 3)
+    await make("v4", { volumes: [{ ...volumes[0]!, size: 3 }, volumes[1]] })
+    expect(host.commands.some((c) => c.startsWith("zfs create") && c.includes("vol/v4/keep"))).toBe(false)
+    expect(host.commands).toContain(`zfs set volsize=${3 * 1024 ** 3} ${P}/vol/v4/keep`)
+    expect(host.commands).toContain(`zfs create -p -s -V 1G -o volblocksize=16k ${P}/vol/v4/tmp`)
+    host.commands.length = 0
+    await fc.destroy({ handle: "sbx-v4" })
+    await until(() => !registry().vms["sbx-v4"])
+    expect(host.commands).toContain(`zfs destroy -r ${P}/vol/v4/keep`)
+    expect(host.commands).toContain(`zfs destroy -r ${P}/vol/v4`)
+  })
+
+  it("a box from before volumes: keepVolumes still keeps its /workspace, a plain destroy takes it", async () => {
+    seed()
+    host.missing.add(`${P}/ws/v5`)
+    await make("v5")
+    host.missing.clear()
+    host.commands.length = 0
+    await fc.destroy({ handle: "sbx-v5", keepVolumes: true })
+    await until(() => !registry().vms["sbx-v5"])
+    expect(host.commands.some((c) => c === `zfs destroy -r ${P}/ws/v5`)).toBe(false)
+    await make("v5")
+    host.commands.length = 0
+    await fc.destroy({ handle: "sbx-v5" })
+    await until(() => !registry().vms["sbx-v5"])
+    expect(host.commands).toContain(`zfs destroy -r ${P}/ws/v5`)
+  })
+
+  it("refuses what is not a volume: names, sizes, mounts, duplicates, a template — invalid, nothing made", async () => {
+    seed()
+    const bad: unknown[] = [
+      "x", [{ name: "Data", size: 1, mount: "/d" }], [{ name: "d", size: 0, mount: "/d" }], [{ name: "d", size: 1.5, mount: "/d" }], [{ name: "d", size: 501, mount: "/d" }],
+      [{ name: "d", size: 1, mount: "d" }], [{ name: "d", size: 1, mount: "/" }], [{ name: "d", size: 1, mount: "/a/../b" }], [{ name: "d", size: 1, mount: "/a b" }], [{ name: "d", size: 1, mount: "/proc/x" }],
+      [{ name: "d", size: 1, mount: "/d", persist: "forever" }], [{ name: "workspace", size: 1, mount: "/data" }],
+      [{ name: "d", size: 1, mount: "/d" }, { name: "d", size: 1, mount: "/e" }], [{ name: "d", size: 1, mount: "/d" }, { name: "e", size: 1, mount: "/d/" }],
+      Array.from({ length: 9 }, (_, i) => ({ name: `v${i}`, size: 1, mount: `/v${i}` })),
+    ]
+    for (const volumes of bad) await expect(fc.create(input("vx", { volumes }))).rejects.toMatchObject({ code: "invalid" })
+    expect(registry().vms["sbx-vx"]).toBeUndefined()
+    await expect(fc.checkRoom({ sandboxId: "vx", volumes: [{ name: "D", size: 1, mount: "/d" }] })).rejects.toMatchObject({ code: "invalid" })
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: {}, builds: {}, images: {}, templates: { "tpl-v": { ref: "tpl-v", handle: "sbx-src", size: "small", kind: "disks", state: "ready", vmstate: "", mem: "", createdAt: "t" } } }))
+    _test.restart()
+    await expect(fc.create(input("vy", { from: "tpl-v", volumes: [] }))).rejects.toMatchObject({ code: "invalid", message: expect.stringMatching(/template/) })
+  })
+
+  it("a box with volumes is not snapshotted, forked or archived yet: a clear invalid, not a zfs error", async () => {
+    seed()
+    host.missing.add(`${P}/ws/v6`)
+    await make("v6", { volumes: [] })
+    host.missing.clear()
+    host.missing.add(`${P}/ws/v6`)
+    for (const call of [() => fc.snapshot({ handle: "sbx-v6" }), () => fc.fork({ handle: "sbx-v6" }), () => fc.snapshotDisks({ handle: "sbx-v6" })]) {
+      await expect(call()).rejects.toMatchObject({ code: "invalid", message: expect.stringMatching(/volumes/) })
+    }
+    await expect(fc.grow({ handle: "sbx-v6", workspaceGb: 30 })).rejects.toMatchObject({ code: "invalid" })
+    expect(await fc.grow({ handle: "sbx-v6", rootGb: 50 })).toMatchObject({ rootGb: 50, workspaceGb: 0 })
+    await fc.destroy({ handle: "sbx-v6" })
+  })
+})

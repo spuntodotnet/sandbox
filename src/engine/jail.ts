@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { SandboxError } from "./types"
-import { DRIVE_ROOT, DRIVE_WS, JAILED, JAILER_BIN, JAIL_BASE, MOUNTS, RUN, STATE, UID_BASE } from "./config"
+import { DRIVE_ROOT, DRIVE_VOL, DRIVE_WS, JAILED, JAILER_BIN, JAIL_BASE, MOUNTS, RUN, STATE, UID_BASE } from "./config"
 import { sha256Of } from "./host"
 import { ms, q, run, sh } from "./host-commands"
 import { vmmPath } from "./memory"
@@ -62,7 +62,8 @@ export const makeJail = stepOf("jail.make", (l: Launch, uid: number) => ({ "sand
   mkdirSync(join(root, dirname(DRIVE_ROOT)), { recursive: true, mode: 0o755 })
   const drives = [
     { at: join(root, DRIVE_ROOT), from: l.root, readOnly: !!l.rootReadOnly },
-    { at: join(root, DRIVE_WS), from: l.ws, readOnly: false },
+    ...(l.ws ? [{ at: join(root, DRIVE_WS), from: l.ws, readOnly: false }] : []),
+    ...(l.volumes ?? []).map((from, n) => ({ at: join(root, DRIVE_VOL(n)), from, readOnly: false })),
   ]
   // Through the link (`/dev/zvol/…` → `/dev/zdN`), both in one call.
   const kinds = (await run("stat", ["-L", "-c", "%F %t %T", ...drives.map((d) => d.from)])).split("\n")

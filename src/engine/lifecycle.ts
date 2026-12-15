@@ -11,6 +11,7 @@ import { cleanShutdown, copyIn, readyTemplateOf, sameKernel, vmDir } from "./sna
 import { coldBoot, loadSnapshot, stopVmm } from "./vmm"
 import { destroyDataset, dev, ds, exists, growTo, waitDev } from "./zfs"
 import { annotate, mark, stepOf } from "./trace"
+import { destroyVolumes, ensureVolume, volumesToDestroy, volDataset } from "./volumes"
 
 // ── Creation ────────────────────────────────────────────────────────────────
 
@@ -18,6 +19,12 @@ import { annotate, mark, stepOf } from "./trace"
 function inheritResources(vm: Vm, template: Template) {
   const merged = { ...template.resources, ...vm.resources }
   if (Object.keys(merged).length) vm.resources = merged
+}
+
+/** A box's data disks as it asked for them: the implicit /workspace of a box from before volumes, or its `volumes`. */
+async function ensureDisks(vm: Vm) {
+  if (!vm.volumes) return ensureWorkspace(ds.ws(vm.sandboxId))
+  for (const v of vm.volumes) await ensureVolume(volDataset(vm.sandboxId, v.name), v.sizeGb, v.name)
 }
 
 /** A fresh /workspace, unless the sandbox already has one (a rebuild keeps it). */
@@ -149,7 +156,7 @@ export async function createInBackground(vm: Vm, input: CreateInput) {
       progress("cloning the build's disk")
       await run("zfs", ["clone", `${ds.build(build.ref)}@ready`, ds.root(vm.handle)])
       await growTo(ds.root(vm.handle), rootSizeOf(vm))
-      await ensureWorkspace(ws)
+      await ensureDisks(vm)
       await waitDev(ds.root(vm.handle))
       progress("booting")
       await coldBoot(vm)
@@ -159,7 +166,7 @@ export async function createInBackground(vm: Vm, input: CreateInput) {
       progress("creating disks")
       await run("zfs", ["clone", `${ds.image(vm.imageId)}@ready`, ds.root(vm.handle)])
       await growTo(ds.root(vm.handle), rootSizeOf(vm))
-      await ensureWorkspace(ws)
+      await ensureDisks(vm)
       await waitDev(ds.root(vm.handle))
       progress("booting")
       await coldBoot(vm)
@@ -210,9 +217,10 @@ export function removeVm(vm: Vm, keepVolumes: boolean): Promise<void> {
       await stopVmm(handle)
       await removeNet(vm)
       // A copy's disks and memory are clones of its source's `@frk-…` snapshots: those go with the last copy.
-      const origins = await forkOrigins([ds.root(handle), ds.mem(handle), ...(keepVolumes ? [] : [ds.ws(vm.sandboxId)])])
+      const origins = await forkOrigins([ds.root(handle), ds.mem(handle), ...volumesToDestroy(vm, keepVolumes)])
       await destroyDataset(ds.root(handle))
-      if (!keepVolumes) await destroyDataset(ds.ws(vm.sandboxId))
+      // A rebuild keeps what is `persist: "keep"` (and a box from before volumes its /workspace).
+      await destroyVolumes(vm, keepVolumes)
       // A template made from it has a clone of its memory: promoted, it keeps those blocks.
       await destroyMem(handle)
       for (const o of origins) await run("zfs", ["destroy", o]).catch(() => {})

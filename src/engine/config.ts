@@ -49,6 +49,8 @@ export const GW_MAC = "06:00:ac:10:00:01"
 /** Where a box's drives are, as its Firecracker process sees them: bind mounts in its own mount namespace. */
 export const DRIVE_ROOT = `${STATE}/drive/root`
 export const DRIVE_WS = `${STATE}/drive/ws`
+/** The data volumes after the workspace (BAC-393): the same kind of fixed path, one per drive. */
+export const DRIVE_VOL = (n: number) => `${STATE}/drive/vol${n}`
 
 /**
  * Smallest first. `nano` and `micro` are for what barely needs a machine — a little web service, a
