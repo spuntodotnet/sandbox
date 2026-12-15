@@ -92,5 +92,5 @@ given the variables) with the browser's `Origin`: the gate takes the token only 
 
 A tag `v<version>` (= package.json) → `.github/workflows/release.yml`: the tarball
 `spunto-sandbox-linux-x64.tar.gz` (sandboxd.mjs, sbx.mjs, sbx-agent) and the npm tarball, as release
-assets, and that npm tarball published as `@spunto/sandbox` (with the `NPM_TOKEN` secret of the `release`
-environment, no provenance: jobs run on Spunto CI (`runs-on: spunto`), no GitHub runner; 0.1.1 was published by hand to create the package).
+assets, and that npm tarball published as `@spunto/sandbox` (trusted publishing: no npm token, the
+workflow's OIDC identity, no provenance: jobs run on Spunto CI (`runs-on: spunto`), no GitHub runner; 0.1.1 was published by hand to create the package).
