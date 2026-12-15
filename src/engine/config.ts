@@ -1,5 +1,5 @@
 
-import { SandboxError, type Size } from "./types"
+import { SandboxError, type ResourceLimits, type Resources, type Size } from "./types"
 
 export const OPT = process.env.SPUNTO_FC_OPT ?? "/opt/spunto-fc"
 export const STATE = process.env.SPUNTO_FC_STATE ?? "/var/lib/spunto-fc"
@@ -83,6 +83,47 @@ export const ROOT_GB: Record<string, number> = { nano: 20, micro: 20, small: 40,
 export const rootSizeFor = (size: string) => process.env.SPUNTO_FC_ROOT_SIZE ?? `${ROOT_GB[size] ?? 40}G`
 if (process.env.SPUNTO_FC_ROOT_SIZE && !process.env.SPUNTO_FC_IMAGE_SIZE)
   console.warn(`[firecracker] SPUNTO_FC_ROOT_SIZE=${process.env.SPUNTO_FC_ROOT_SIZE} is every box's system disk now, not the image's filesystem (SPUNTO_FC_IMAGE_SIZE)`)
+/** The box's system disk, as `zfs` reads a size: the `resources.diskGb` it was given, else its size's. */
+export const rootSizeOf = (vm: { size: string; resources?: Resources }) => (vm.resources?.diskGb != null ? `${vm.resources.diskGb}G` : rootSizeFor(vm.size))
+
+/**
+ * The bounds of `CreateInput.resources`, published in `sizes` (`limits`). The machine's own:
+ * `SPUNTO_FC_MAX_CPUS` (16), `SPUNTO_FC_MAX_MEMORY_MIB` (32768) and `SPUNTO_FC_MAX_ROOT_GB` (200, the one
+ * `grow` holds too). The floors are what a guest needs to boot (a quarter of a core, 256 MiB) and the
+ * image's own filesystem: a system disk is never smaller than what an image is unpacked into.
+ */
+export const resourceLimits = (): ResourceLimits => ({
+  cpus: { min: 0.25, max: positiveEnv("SPUNTO_FC_MAX_CPUS", 16) },
+  memoryMib: { min: 256, max: Math.floor(positiveEnv("SPUNTO_FC_MAX_MEMORY_MIB", 32768)) },
+  diskGb: { min: Math.max(1, Math.ceil(bytesOf(IMAGE_SIZE) / GIB)), max: Math.max(1, maxDiskGb().root) },
+})
+
+/** `resources` as asked, checked against the bounds: the fields given, nothing else; `invalid` for a mistake. */
+export function checkResources(input: unknown): Resources | undefined {
+  if (input == null) return undefined
+  if (typeof input !== "object" || Array.isArray(input)) throw new SandboxError("resources must be an object { cpus?, memoryMib?, diskGb? }", "invalid")
+  const lim = resourceLimits()
+  const given = input as Record<string, unknown>
+  const out: Resources = {}
+  for (const k of Object.keys(given)) if (!["cpus", "memoryMib", "diskGb"].includes(k) && given[k] !== undefined) throw new SandboxError(`resources.${k}: unknown field (cpus, memoryMib, diskGb)`, "invalid")
+  for (const k of ["cpus", "memoryMib", "diskGb"] as const) {
+    const v = given[k]
+    if (v === undefined) continue
+    if (typeof v !== "number" || !Number.isFinite(v)) throw new SandboxError(`resources.${k} must be a number`, "invalid")
+    if (k !== "cpus" && !Number.isInteger(v)) throw new SandboxError(`resources.${k} must be a whole number`, "invalid")
+    if (v < lim[k].min || v > lim[k].max) throw new SandboxError(`resources.${k}=${v} is out of bounds on this machine: ${lim[k].min} to ${lim[k].max}`, "invalid")
+    out[k] = v
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+/** What a box runs with: its size's preset, each field replaced by its `resources`. `vcpus` is what the guest sees. */
+export function specOf(vm: { size: string; resources?: Resources }) {
+  const s = sizeOf(vm.size)
+  const cpus = vm.resources?.cpus ?? s.cpus
+  return { cpus, vcpus: vm.resources?.cpus != null ? Math.max(1, Math.ceil(cpus)) : s.vcpus, memMib: vm.resources?.memoryMib ?? s.memMib }
+}
+
 /**
  * What `grow` accepts, at most, per disk: a mistake — or a stranger, on a machine of the fleet —
  * should not take a machine's pool with it. The machine's ceiling (`SPUNTO_FC_MAX_ROOT_GB`,

@@ -5,7 +5,7 @@
  */
 
 import { execFile } from "node:child_process"
-import { engine, registryOf, SandboxError, sizeOf, type Description, type RegistryAuth } from "../engine"
+import { engine, registryOf, SandboxError, sizeOf, type Description, type RegistryAuth, type Resources } from "../engine"
 import { frame, T, type Exit, type Hello } from "../protocol"
 import { agentRequest, dialAgent, waitAgent } from "./agent"
 import { CREATE_TIMEOUT_MS, DEFAULT_SIZE } from "./config"
@@ -69,6 +69,8 @@ export type CreateRequest = {
   image?: string
   name?: string
   size?: string
+  /** Overrides of the size's CPU, memory and system disk, within the machine's `limits` (`GET /v1/sizes`). */
+  resources?: Resources
   env?: Record<string, string>
   labels?: Record<string, string>
   /** A snapshot's id (or name), or a build's id. */
@@ -127,12 +129,12 @@ export async function create(req: CreateRequest): Promise<SandboxView> {
   const env = { ...(source?.env ?? {}), ...checkEnv(req.env) }
   const size = sizeOf(req.size ?? source?.size ?? DEFAULT_SIZE).id
   if (req.size && req.size !== size) throw new SandboxError(`no size ${req.size} (nano, micro, small, default, large, xlarge)`, "invalid")
-  const r: SandboxRecord = { id, name, image, size, env, ...(req.labels ? { labels: req.labels } : {}), ...(req.from ? { from: req.from } : {}), createdAt: new Date().toISOString() }
+  const r: SandboxRecord = { id, name, image, size, ...(req.resources ? { resources: req.resources } : {}), env, ...(req.labels ? { labels: req.labels } : {}), ...(req.from ? { from: req.from } : {}), createdAt: new Date().toISOString() }
   db().sandboxes[id] = r
   persist()
   try {
     const registryAuth = registryAuthOf(image, req.registryAuth)
-    await engine.create({ sandboxId: id, name, image, size, env: { ...env, SPUNTO_SANDBOX_TOKEN: tokenOf(id), SPUNTO_SANDBOX_ID: id }, bootstrap: BOOTSTRAP, labels: { "sbx.name": name, ...req.labels }, from: source?.ref, ...(registryAuth ? { registryAuth } : {}) })
+    await engine.create({ sandboxId: id, name, image, size, ...(req.resources ? { resources: req.resources } : {}), env: { ...env, SPUNTO_SANDBOX_TOKEN: tokenOf(id), SPUNTO_SANDBOX_ID: id }, bootstrap: BOOTSTRAP, labels: { "sbx.name": name, ...req.labels }, from: source?.ref, ...(registryAuth ? { registryAuth } : {}) })
   } catch (err) {
     delete db().sandboxes[id]
     persist()

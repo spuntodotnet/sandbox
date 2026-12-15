@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { SandboxError } from "./types"
 import { STATE } from "./config"
 import { stepSync } from "./trace"
-import type { RamKind } from "./types"
+import type { RamKind, Resources } from "./types"
 
 // ── Registry ────────────────────────────────────────────────────────────────
 
@@ -33,6 +33,8 @@ export type Vm = {
   sandboxId: string
   name: string
   size: string
+  /** `CreateInput.resources`: what replaces its size's CPU, memory, system disk. Absent: the size's own. */
+  resources?: Resources
   image: string
   imageId?: string
   /** Its /30 in 10.89.0.0/16. */
@@ -95,6 +97,8 @@ export type Template = {
   ref: string
   handle: string
   size: string
+  /** Its source's `resources`: a copy runs the same machine. */
+  resources?: Resources
   kind?: "prebuild" | "user" | "disks" | "fork"
   state: "pending" | "ready" | "error"
   error?: string

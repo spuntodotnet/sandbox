@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { SandboxError } from "./types"
 import { poolPanic } from "./panic"
 import { builderOf, startBuild } from "./builds"
-import { BIN, DATASET, DRIVE_ROOT, DRIVE_WS, GUEST_KERNEL, JAIL_BASE, KVM, OPT, PINNED_KERNEL, RUN, STATE, SYSFS_NET, UDEV_RULES, sizeOf } from "./config"
+import { BIN, DATASET, DRIVE_ROOT, DRIVE_WS, GUEST_KERNEL, JAIL_BASE, KVM, OPT, PINNED_KERNEL, RUN, STATE, SYSFS_NET, UDEV_RULES, sizeOf, specOf } from "./config"
 import { ms, ok, run,  } from "./host-commands"
 import { cpuLimits, ensureJailer, jailIdOf, unjail } from "./jail"
 import { removeVm } from "./lifecycle"
@@ -92,7 +92,7 @@ export async function fetchKernel() {
  */
 export async function settleRunningVmms() {
   const coresOf = new Map<string, number>()
-  for (const vm of Object.values(reg().vms)) coresOf.set(unitOf(vm.handle), sizeOf(vm.size).cpus)
+  for (const vm of Object.values(reg().vms)) coresOf.set(unitOf(vm.handle), specOf(vm).cpus)
   for (const b of Object.values(reg().builds)) coresOf.set(unitOf(builderOf(b.ref)), sizeOf(b.size).cpus)
   for (const [unit, cores] of coresOf) {
     const limits = cpuLimits(cores)

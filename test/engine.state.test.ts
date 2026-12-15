@@ -2670,3 +2670,80 @@ describe("Firecracker backend — discard for chosen boxes", () => {
     }
   })
 })
+
+describe("Firecracker backend — resources override the size (BAC-393)", () => {
+  const input = (id: string, extra: object = {}) => ({ sandboxId: id, name: id, image: "img:r", from: "bld-r1", bootstrap: "true", env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" }, ...extra })
+  const seed = () => {
+    writeFileSync(
+      join(STATE, "registry.json"),
+      JSON.stringify({ vms: {}, templates: {}, images: {}, builds: { "bld-r1": { ref: "bld-r1", buildId: "r1", image: "img:r", size: "small", net: 80, state: "ready", phase: "ready", pre: "", post: "", createdAt: "t" } } }),
+    )
+    _test.restart()
+  }
+
+  it("sizes publish the machine's bounds (limits) and each size's system disk", async () => {
+    const sizes = (await fc.sizes()) as { id: string; diskGb?: number; limits?: any }[]
+    expect(sizes.map((s) => s.id)).toEqual(["nano", "micro", "small", "default", "large", "xlarge"])
+    expect(sizes[0]!.limits).toEqual({ cpus: { min: 0.25, max: 16 }, memoryMib: { min: 256, max: 32768 }, diskGb: { min: 10, max: 200 } })
+    expect(sizes.find((s) => s.id === "xlarge")!.diskGb).toBe(60)
+  })
+
+  it("a create with resources boots that CPU, memory and system disk, kept in the registry", async () => {
+    seed()
+    host.commands.length = 0
+    host.api.length = 0
+    await fc.create(input("r1", { size: "small", resources: { cpus: 3, memoryMib: 3072, diskGb: 80 } }))
+    await until(() => registry().vms["sbx-r1"].state !== "creating")
+    expect(registry().vms["sbx-r1"]).toMatchObject({ state: "running", size: "small", resources: { cpus: 3, memoryMib: 3072, diskGb: 80 } })
+    expect(host.api.find((c) => c.path === "/machine-config")!.body).toMatchObject({ vcpu_count: 3, mem_size_mib: 3072 })
+    expect(host.commands).toContain(`zfs set volsize=${80 * 1024 ** 3} default/spunto/vms/sbx-r1-root`)
+    expect(host.commands.find((c) => c.includes("--unit=spunto-fc-sbx-r1"))).toContain("MemoryMax=3328M")
+    await fc.destroy({ handle: "sbx-r1" })
+  })
+
+  it("a fractional cpus gives the guest ceil(cpus) vCPUs", async () => {
+    seed()
+    host.api.length = 0
+    await fc.create(input("r2", { resources: { cpus: 1.5 } }))
+    await until(() => registry().vms["sbx-r2"].state !== "creating")
+    expect(host.api.find((c) => c.path === "/machine-config")!.body).toMatchObject({ vcpu_count: 2, mem_size_mib: 2048 })
+    await fc.destroy({ handle: "sbx-r2" })
+  })
+
+  it("without resources: the size's preset, nothing recorded", async () => {
+    seed()
+    host.api.length = 0
+    await fc.create(input("r3", { size: "large" }))
+    await until(() => registry().vms["sbx-r3"].state !== "creating")
+    expect(registry().vms["sbx-r3"]).not.toHaveProperty("resources")
+    expect(host.api.find((c) => c.path === "/machine-config")!.body).toMatchObject({ vcpu_count: 4, mem_size_mib: 8192 })
+    await fc.destroy({ handle: "sbx-r3" })
+  })
+
+  it("out of bounds, unknown field, wrong type: invalid, and nothing is made", async () => {
+    seed()
+    for (const resources of [{ cpus: 0.1 }, { cpus: 17 }, { memoryMib: 128 }, { memoryMib: 40000 }, { memoryMib: 1024.5 }, { diskGb: 5 }, { diskGb: 201 }, { cpus: "2" }, { gpus: 1 }, []]) {
+      await expect(fc.create(input("rx", { resources }))).rejects.toMatchObject({ code: "invalid" })
+    }
+    expect(registry().vms["sbx-rx"]).toBeUndefined()
+    await expect(fc.checkRoom({ sandboxId: "rx", resources: { diskGb: 9999 } })).rejects.toMatchObject({ code: "invalid" })
+  })
+
+  it("memory is admitted as asked: a box that does not fit is a capacity error", async () => {
+    seed()
+    // 16 GB slice, 15 GB touched: 1 GB left. 16 GB of RAM asked does not fit.
+    host.slice = { max: 16 * 1024 ** 3, current: 15 * 1024 ** 3 }
+    await expect(fc.create(input("r4", { resources: { memoryMib: 16384 } }))).rejects.toMatchObject({ code: "capacity", message: expect.stringMatching(/16384|not enough memory/) })
+    expect(registry().vms["sbx-r4"]).toBeUndefined()
+  })
+
+  it("a box that loads a RAM cannot change its CPU or memory", async () => {
+    writeFileSync(
+      join(STATE, "registry.json"),
+      JSON.stringify({ vms: {}, builds: {}, images: {}, templates: { "tpl-r": { ref: "tpl-r", handle: "sbx-src", size: "small", kind: "user", state: "ready", vmstate: "x", mem: "y", kernel: KERNEL_ID, createdAt: "t" } } }),
+    )
+    _test.restart()
+    await expect(fc.create(input("r5", { from: "tpl-r", resources: { memoryMib: 4096 } }))).rejects.toMatchObject({ code: "invalid" })
+    await expect(fc.checkRoom({ sandboxId: "r5", from: "tpl-r", resources: { cpus: 2 } })).rejects.toMatchObject({ code: "invalid" })
+  })
+})

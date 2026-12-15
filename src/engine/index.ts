@@ -50,7 +50,7 @@
 export { engine, netnsOf } from "./engine"
 export { BIN, GUEST_IP, STATE, DATASET, SLICE } from "./config"
 export * from "./types"
-export { IFB_UP, IFB_DOWN, GUEST_KERNEL, SIZES, sizeOf, rootSizeFor, maxDiskGb, bytesOf } from "./config"
+export { IFB_UP, IFB_DOWN, GUEST_KERNEL, SIZES, sizeOf, rootSizeFor, rootSizeOf, specOf, resourceLimits, checkResources, maxDiskGb, bytesOf } from "./config"
 export { JAILER_RELEASE, uidOf, jailIdOf, blockDeviceOf, cpuLimits } from "./jail"
 export { ensureHost, KERNEL, kernelId } from "./host"
 export { firecrackerHostInfo as hostInfo, firecrackerHostInfo, boxUsage, unitCgroups, objsetStats, type BoxUsage } from "./usage"

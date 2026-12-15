@@ -14,6 +14,7 @@ export type SandboxRecord = {
   name: string
   image: string
   size: string
+  resources?: { cpus?: number; memoryMib?: number; diskGb?: number }
   /** What the caller gave, without the token (derived: `tokenOf`). */
   env: Record<string, string>
   labels?: Record<string, string>

@@ -8,7 +8,7 @@ import { SandboxError, type Engine, type ExportStatus } from "./types"
 import { assertMemoryRoom } from "./admission"
 import { archiveVm, handleOf, restoreVm } from "./archive"
 import { buildDir, buildLogs, buildRefOf, buildRuns, builderOf, deleted, exited, exportsByRef, readBuildLog, startBuild } from "./builds"
-import { GIB, GUEST_KERNEL, SIZES, STATE, maxDiskGb, rootSizeFor, sizeOf } from "./config"
+import { GIB, GUEST_KERNEL, SIZES, STATE, checkResources, bytesOf, maxDiskGb, resourceLimits, rootSizeFor, rootSizeOf, sizeOf, specOf } from "./config"
 import { ensureHost } from "./host"
 import { ms, run } from "./host-commands"
 import { checkRegistryAuth } from "./images"
@@ -22,6 +22,24 @@ import { boxUsage } from "./usage"
 import { coldBoot, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive } from "./vmm"
 import { assertPoolRoom, destroyDataset, ds, exists, growTo, volsizeOf } from "./zfs"
 
+/**
+ * `resources` checked against the machine's bounds, and against what the box loads: a RAM (a template
+ * with memory, a fork) fixes the guest's CPUs and memory — only its system disk may differ.
+ */
+function resourcesFor(raw: unknown, from?: string) {
+  const resources = checkResources(raw)
+  const tpl = from ? reg().templates[from] : undefined
+  if (resources && tpl && tpl.kind !== "disks" && (resources.cpus != null || resources.memoryMib != null))
+    throw new SandboxError(`resources.cpus and memoryMib cannot differ for a box that loads the memory of ${from}: its guest has its own`, "invalid")
+  return resources
+}
+/** The RAM a create announces: what it asked for, else (a copy) its source's, else its size's. */
+const memoryOf = (resources: { memoryMib?: number } | undefined, from?: string) => resources?.memoryMib ?? (from ? specOf({ size: reg().templates[from]?.size ?? "small", resources: reg().templates[from]?.resources }).memMib : undefined)
+const resourceAttrs = (r: unknown) => {
+  const x = (r && typeof r === "object" ? r : {}) as Record<string, unknown>
+  return { ...(x.cpus != null ? { "sandbox.cpus": Number(x.cpus) } : {}), ...(x.memoryMib != null ? { "sandbox.memory_mib": Number(x.memoryMib) } : {}), ...(x.diskGb != null ? { "sandbox.disk_gb": Number(x.diskGb) } : {}) }
+}
+
 export const engine: Engine = {
 
   checkRoom(input) {
@@ -29,15 +47,16 @@ export const engine: Engine = {
     return op("checkRoom", { "sandbox.id": input.sandboxId, "sandbox.handle": handle }, async () => {
       await ensureHost()
       const size = sizeOf(input.size).id
+      const resources = resourcesFor(input.resources, input.from)
       await assertPoolRoom({ reuse: await exists(ds.ws(input.sandboxId)) })
-      await assertMemoryRoom((input.from && reg().templates[input.from]?.size) || size, handle)
+      await assertMemoryRoom((input.from && reg().templates[input.from]?.size) || size, handle, memoryOf(resources, input.from))
       return { ok: true as const }
     })
   },
 
   create(input) {
     const handle = handleOf(input.sandboxId)
-    const about = { "sandbox.id": input.sandboxId, "sandbox.handle": handle, "sandbox.image": input.image, ...(input.size ? { "sandbox.size": input.size } : {}), ...(input.from ? { "sandbox.from": input.from } : {}) }
+    const about = { "sandbox.id": input.sandboxId, "sandbox.handle": handle, "sandbox.image": input.image, ...(input.size ? { "sandbox.size": input.size } : {}), ...resourceAttrs(input.resources), ...(input.from ? { "sandbox.from": input.from } : {}) }
     return op("create", about, async (span) => {
       await ensureHost()
       const existing = reg().vms[handle]
@@ -51,10 +70,11 @@ export const engine: Engine = {
       // Checked now, the caller's mistake its answer; used in the background, kept nowhere (not in `vm`).
       const registryAuth = checkRegistryAuth(input.image, input.registryAuth)
       const size = sizeOf(input.size).id
+      const resources = resourcesFor(input.resources, input.from)
       // A /workspace already here (a rollback, a rebuild) is no new allocation: see `assertPoolRoom`.
       await assertPoolRoom({ reuse: await exists(ds.ws(input.sandboxId)) })
       // A copy takes the size of what it is a copy of.
-      await assertMemoryRoom((input.from && reg().templates[input.from]?.size) || size, handle)
+      await assertMemoryRoom((input.from && reg().templates[input.from]?.size) || size, handle, memoryOf(resources, input.from))
       if (existing?.state === "error") detached(() => void removeVm(existing, true).catch(() => {}))
       // Behind a destroy still running (a rebuild): `serial` below waits for it, disks and network.
       const vm: Vm = {
@@ -62,6 +82,7 @@ export const engine: Engine = {
         sandboxId: input.sandboxId,
         name: input.name,
         size,
+        ...(resources ? { resources } : {}),
         image: input.image,
         net: freeNet(),
         env: input.env,
@@ -96,13 +117,13 @@ export const engine: Engine = {
         const t0 = performance.now()
         await stopVmm(handle) // a process left over (the daemon died mid-operation)
         // After it: a leftover VMM of this very box would count against it.
-        await assertMemoryRoom(vm.size, handle)
+        await assertMemoryRoom(vm.size, handle, specOf(vm).memMib)
         // A box made before system disks went by size (§ 4.12) still has 10 GB: grown to its size's
         // now (sparse, never shrunk) — its ext4 follows at the agent's hello (§ 16).
         // Not a reason to refuse the start (the box boots on the disk it has): said, and on.
-        await growTo(ds.root(handle), rootSizeFor(vm.size)).then(
-          (grew) => grew && console.log(`[firecracker] ${handle}: system disk grown to ${rootSizeFor(vm.size)}`),
-          (err) => console.warn(`[firecracker] ${handle}: system disk not grown to ${rootSizeFor(vm.size)} (${err instanceof Error ? err.message : err}) — started on the one it has`),
+        await growTo(ds.root(handle), rootSizeOf(vm)).then(
+          (grew) => grew && console.log(`[firecracker] ${handle}: system disk grown to ${rootSizeOf(vm)}`),
+          (err) => console.warn(`[firecracker] ${handle}: system disk not grown to ${rootSizeOf(vm)} (${err instanceof Error ? err.message : err}) — started on the one it has`),
         )
         let how = "booted from disk"
         if (canLoad(vm.snapshot) && !sameKernel(vm.snapshot!)) {
@@ -452,7 +473,8 @@ export const engine: Engine = {
   },
 
   async sizes() {
-    return SIZES.map(({ vcpus: _v, memMib: _m, ...s }) => s)
+    const limits = resourceLimits()
+    return SIZES.map(({ vcpus: _v, memMib: _m, ...s }) => ({ ...s, diskGb: Math.round(bytesOf(rootSizeFor(s.id)) / GIB), limits }))
   },
 
 

@@ -17,7 +17,20 @@ export class SandboxError extends Error {
 }
 
 /** A size a box can be made at. */
-export type Size = { id: string; label: string; cpus?: number; memoryGb?: number; diskGb?: number }
+export type Size = { id: string; label: string; cpus?: number; memoryGb?: number; diskGb?: number; limits?: ResourceLimits }
+
+/** What a box may be given by `CreateInput.resources`, per field: this machine's bounds (`limits` of `sizes`). */
+export type ResourceLimits = { cpus: { min: number; max: number }; memoryMib: { min: number; max: number }; diskGb: { min: number; max: number } }
+
+/** Each field replaces the one of the box's `size` (a preset); an absent one keeps it. */
+export type Resources = {
+  /** vCPUs' worth of CPU: the share of cores the box may use (fractions allowed, as `nano`'s 0.25). The guest sees `ceil(cpus)` vCPUs. */
+  cpus?: number
+  /** The guest's RAM, in MiB. */
+  memoryMib?: number
+  /** The system disk (`/`), in GiB. Never shrinks a disk that is larger already. */
+  diskGb?: number
+}
 
 /**
  * Credentials for the registry of one image, for one call: what `docker login <registry>` takes. Short
@@ -48,6 +61,12 @@ export type CreateInput = {
   registryAuth?: RegistryAuth
   /** One of `SIZES` (`small` when unknown). */
   size?: string
+  /**
+   * Overrides of the preset `size`, field by field, within the machine's bounds (`sizes` publishes them as
+   * `limits`): `invalid` outside them. Absent: the size alone, as always. CPU and memory cannot change
+   * for a box that loads a RAM (`from` a template with memory): its guest has its own.
+   */
+  resources?: Resources
   /**
    * The box's main process: a shell script the guest's init runs (with `sh -c`: the image's `sh`, or
    * busybox's when it has none) once its env is read, restarted if it exits, started over when the
@@ -163,7 +182,7 @@ export type Engine = {
    * What `create` would answer about room (the pool's, the memory's), without making anything: `{ ok: true }`
    * or the error `create` would throw. For a caller that stops the old box before the new one exists.
    */
-  checkRoom(input: { sandboxId: string; size?: string; from?: string }): Promise<{ ok: true }>
+  checkRoom(input: { sandboxId: string; size?: string; resources?: Resources; from?: string }): Promise<{ ok: true }>
   /** Run a stopped box: its RAM loaded when it was paused (processes kept), its disk booted otherwise. */
   start(input: HandleInput): Promise<void>
   /** Stop a box, its disks kept and its RAM dropped (a clean shutdown first). Answers at once. */
