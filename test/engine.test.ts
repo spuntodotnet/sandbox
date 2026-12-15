@@ -42,6 +42,20 @@ describe("Firecracker backend", () => {
       if (was === undefined) delete process.env.SPUNTO_FC_INIT_ON_FREE
       else process.env.SPUNTO_FC_INIT_ON_FREE = was
     }
+    const order = process.env.SPUNTO_FC_PAGE_REPORTING_ORDER
+    try {
+      delete process.env.SPUNTO_FC_PAGE_REPORTING_ORDER
+      expect(kernelArgs()).not.toContain("page_reporting")
+      process.env.SPUNTO_FC_PAGE_REPORTING_ORDER = "5"
+      expect(kernelArgs()).toContain("page_reporting.page_reporting_order=5")
+      for (const bad of ["11", "-1", "five", "5 init=/bin/sh", ""]) {
+        process.env.SPUNTO_FC_PAGE_REPORTING_ORDER = bad
+        expect(kernelArgs()).not.toContain("page_reporting")
+      }
+    } finally {
+      if (order === undefined) delete process.env.SPUNTO_FC_PAGE_REPORTING_ORDER
+      else process.env.SPUNTO_FC_PAGE_REPORTING_ORDER = order
+    }
     // Free RAM leaves the memory files through the balloon instead, which never inflates.
     expect(BALLOON).toMatchObject({ amount_mib: 0, free_page_reporting: true })
   })

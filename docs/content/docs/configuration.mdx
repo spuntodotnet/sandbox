@@ -70,6 +70,7 @@ The CLI and the SDK read `SBX_HOST` (`unix:///run/spunto-sandbox.sock`, or `http
 | `SPUNTO_FC_OVERCOMMIT` | `1.5` | how far the boxes' announced RAM may exceed the slice (`0`: no limit) |
 | `SPUNTO_FC_ADMIT_HOLD_MS` | `30000` | how long an admission holds its room for a box that is starting |
 | `SPUNTO_FC_FREE_PAGE_REPORTING` | on | `0`: no balloon, freed guest memory stays resident |
+| `SPUNTO_FC_PAGE_REPORTING_ORDER` | | `0`–`10`: the smallest free block the guest reports to the balloon, in pages as a power of two (the kernel's default is 9, 2 MiB). A guest's free memory is fragmented and stays resident on the host; `5` (128 KiB) gave back 1.5 GB more than `9` in a 4 GB box, with no measurable CPU cost. Passed as a kernel argument: cold boots only. A running box takes it with `echo 5 > /sys/module/page_reporting/parameters/page_reporting_order` (survives a pause and resume). Unset: nothing changes |
 | `SPUNTO_FC_INIT_ON_FREE` | off | `1`: the guest zeroes freed pages (touches every page at boot) |
 
 ### CPU and network
