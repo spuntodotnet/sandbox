@@ -23,6 +23,11 @@ const NAME = /^[a-z][a-z0-9-]{0,30}$/
 const MOUNT = /^\/[A-Za-z0-9._/-]+$/
 /** Where a volume may not go: what the guest's init and the kernel own. */
 const RESERVED = ["/proc", "/sys", "/dev", "/run", "/.spunto"]
+/**
+ * `SPUNTO_FC_SINGLE_DISK_DEFAULT=1`: a create with no `volumes` makes a box with one disk (the system
+ * disk), not the implicit /workspace. Per machine, off by default; never changes a box that exists.
+ */
+export const singleDiskDefault = () => process.env.SPUNTO_FC_SINGLE_DISK_DEFAULT === "1"
 export const maxVolumes = () => Math.floor(positiveEnv("SPUNTO_FC_MAX_VOLUMES", 8))
 
 /** `volumes` as asked, checked: `invalid` for a mistake. Undefined stays undefined (the box as before). */
