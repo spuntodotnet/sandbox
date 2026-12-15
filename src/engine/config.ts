@@ -153,6 +153,14 @@ export const KEEP_BUILD_DAYS = Number(process.env.SPUNTO_FC_KEEP_BUILD_DAYS ?? 7
 export const KEEP_USER_RAM_DAYS = Number(process.env.SPUNTO_FC_KEEP_USER_RAM_DAYS ?? 2)
 /** `1`: the pruning only says what it would destroy. */
 export const PRUNE_DRY_RUN = () => process.env.SPUNTO_FC_PRUNE_DRY_RUN === "1"
+/** Early alert: a `POOL LOW` line under this share of the pool free (default 8), and the pruning turns aggressive. */
+export const POOL_ALERT_PCT = Number(process.env.SPUNTO_FC_POOL_ALERT_PCT ?? 8)
+/** Panic: under this share of the pool free (default 2, above ZFS's own ~3 % slop is NOT reachable: it is the last resort before ENOSPC) the running boxes are paused. 0: never. */
+export const PANIC_POOL_FREE_PCT = Number(process.env.SPUNTO_FC_PANIC_POOL_FREE_PCT ?? 2)
+/** Seconds a pause lasts at least before a resume is considered (no yo-yo). */
+export const PANIC_MIN_PAUSE_SEC = Number(process.env.SPUNTO_FC_PANIC_MIN_PAUSE_SEC ?? 300)
+/** `1`: the panic only says what it would pause. */
+export const PANIC_DRY_RUN = () => process.env.SPUNTO_FC_PANIC_DRY_RUN === "1"
 export const CGROUP_ROOT = process.env.SPUNTO_FC_CGROUP_ROOT ?? "/sys/fs/cgroup"
 export const MEMINFO = process.env.SPUNTO_FC_MEMINFO ?? "/proc/meminfo"
 export const MOUNTS = process.env.SPUNTO_FC_MOUNTS ?? "/proc/self/mounts"

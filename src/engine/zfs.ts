@@ -31,6 +31,12 @@ export const volsizeOf = async (dataset: string) => Number((await run("zfs", ["g
 
 /** What is left in the pool, in bytes. */
 export const poolFree = async () => Number((await run("zfs", ["get", "-Hp", "-o", "value", "available", DATASET])).trim()) || 0
+/** The pool's size: what is used plus what is free; 0 when unknown. */
+export async function poolSize() {
+  const used = Number((await run("zfs", ["get", "-Hp", "-o", "value", "used", POOL]).catch(() => "")).trim()) || 0
+  const free = await poolFree()
+  return used && free ? used + free : 0
+}
 /** What a new box, build or grow must leave in the pool: MIN_POOL_FREE, or its share of the pool if larger. */
 export async function poolReserve(withShare = true) {
   if (!withShare) return MIN_POOL_FREE
