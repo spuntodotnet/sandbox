@@ -13,7 +13,7 @@ host_rss_mb() { # resident size of a box's VMM, from the host
   local pid; pid=$(systemctl show -p MainPID --value "spunto-fc-sbx-$1" 2>/dev/null)
   [ -n "$pid" ] && [ "$pid" != 0 ] && awk '/^Rss:/{print int($2/1024)}' "/proc/$pid/smaps_rollup" 2>/dev/null || echo "?"
 }
-idof() { sbx inspect "$1" 2>/dev/null | sed -n 's/.*"id": *"\(sbx_[a-z0-9]*\)".*/\1/p' | head -1; }
+idof() { sbx inspect "$1" 2>/dev/null | sed -n 's/^  "id": *"\([a-z0-9_]*\)".*/\1/p' | head -1; }
 echo "## RAM given back to the host (box of $SIZE, ${GB} GB touched then freed at random, ${KEEP} of the pages left)"
 echo "| order | fresh | touched | 98 % freed | all freed |"; echo "|---|---|---|---|---|"
 for order in $ORDERS; do
