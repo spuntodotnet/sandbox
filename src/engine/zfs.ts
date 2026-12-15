@@ -12,7 +12,7 @@ export const ds = {
   root: (handle: string) => `${DATASET}/vms/${handle}-root`,
   ws: (sandboxId: string) => `${DATASET}/ws/${sandboxId}`,
   /** A template's own copy of a disk — a clone, so the box it came from can go (`destroyDataset`). */
-  tpl: (ref: string, part: "root" | "ws") => `${DATASET}/templates/${ref}-${part}`,
+  tpl: (ref: string, part: string) => `${DATASET}/templates/${ref}-${part}`,
   /** A build's root disk (a clone of its image, the recipe run on it), and the builder's scratch /workspace. */
   build: (ref: string) => `${DATASET}/builds/${ref}`,
   buildWs: (ref: string) => `${DATASET}/builds/${ref}-ws`,

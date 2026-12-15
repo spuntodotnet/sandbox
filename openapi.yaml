@@ -227,7 +227,7 @@ paths:
     parameters: [{ $ref: "#/components/parameters/id" }]
     post:
       summary: Grow its disks (never shrink), running or not
-      requestBody: { content: { application/json: { schema: { type: object, properties: { rootGb: { type: integer }, workspaceGb: { type: integer } } } } } }
+      requestBody: { content: { application/json: { schema: { type: object, properties: { rootGb: { type: integer }, workspaceGb: { type: integer }, disk: { type: string, description: "one disk by name (root, or a volume) ... with gb" }, gb: { type: integer } } } } } }
       responses: { "200": { description: ok } }
   /v1/sandboxes/{id}/logs:
     parameters: [{ $ref: "#/components/parameters/id" }, { name: lines, in: query, schema: { type: integer, default: 200 } }]

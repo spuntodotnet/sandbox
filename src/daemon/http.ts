@@ -87,8 +87,8 @@ const routes: Route[] = [
     /^\/v1\/sandboxes\/([^/]+)\/grow$/,
     async ({ params, req }) => {
       const r = svc.find(params[0]!)
-      const b = await body<{ rootGb?: number; workspaceGb?: number }>(req)
-      const grown = await engine.grow({ handle: svc.handleOf(r.id), rootGb: b.rootGb, workspaceGb: b.workspaceGb })
+      const b = await body<{ rootGb?: number; workspaceGb?: number; disk?: string; gb?: number }>(req)
+      const grown = await engine.grow({ handle: svc.handleOf(r.id), rootGb: b.rootGb, workspaceGb: b.workspaceGb, ...(b.disk != null ? { disk: b.disk, gb: b.gb } : {}) })
       // The engine grew the disks; the filesystems follow from inside, now (the init does it too, at the next boot).
       if (grown.resizeInGuest) await svc.exec(r.id, { cmd: "true" }).catch(() => {})
       return grown

@@ -170,12 +170,12 @@ export async function fork(idOrName: string, req: { name?: string; wait?: boolea
   return { ...v, pauseMs: f.pauseMs }
 }
 
-export async function snapshot(idOrName: string, req: { name?: string; memory?: boolean } = {}): Promise<SnapshotView> {
+export async function snapshot(idOrName: string, req: { name?: string; memory?: boolean; /** Disks-only snapshot: which volumes to keep (all by default). */ disks?: string[] } = {}): Promise<SnapshotView> {
   const src = find(idOrName)
   if (req.name && Object.values(db().snapshots).some((s) => s.name === req.name)) throw new SandboxError(`a snapshot is already named ${req.name}`, "invalid")
   const memory = req.memory !== false
   // A model (`fork({ model })`): kept for many copies, each taking its own identity in place.
-  const made = memory ? await engine.fork({ handle: handleOf(src.id), model: true }) : await engine.snapshotDisks({ handle: handleOf(src.id) })
+  const made = memory ? await engine.fork({ handle: handleOf(src.id), model: true }) : await engine.snapshotDisks({ handle: handleOf(src.id), ...(req.disks ? { disks: req.disks } : {}) })
   const s: SnapshotRecord = { id: newId("snap-"), ref: made.ref, sandboxId: src.id, ...(req.name ? { name: req.name } : {}), image: src.image, size: src.size, env: src.env, kind: memory ? "memory" : "disks", createdAt: new Date().toISOString() }
   db().snapshots[s.id] = s
   persist()

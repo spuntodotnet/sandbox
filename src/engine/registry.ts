@@ -104,6 +104,9 @@ export type Template = {
   size: string
   /** Its source's `resources`: a copy runs the same machine. */
   resources?: Resources
+  /** `disks` only: its source's `volumes` (a box from it has them), and those it holds a copy of (`volumeDisks`: the others are made empty). Absent: a box from before volumes, root and workspace. */
+  volumes?: Volume[]
+  volumeDisks?: string[]
   kind?: "prebuild" | "user" | "disks" | "fork"
   state: "pending" | "ready" | "error"
   error?: string

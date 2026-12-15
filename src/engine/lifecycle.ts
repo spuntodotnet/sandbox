@@ -11,7 +11,7 @@ import { cleanShutdown, copyIn, readyTemplateOf, sameKernel, vmDir } from "./sna
 import { coldBoot, loadSnapshot, stopVmm } from "./vmm"
 import { destroyDataset, dev, ds, exists, growTo, waitDev } from "./zfs"
 import { annotate, mark, stepOf } from "./trace"
-import { destroyVolumes, ensureVolume, volumesToDestroy, volDataset } from "./volumes"
+import { destroyVolumes, ensureVolume, tplPart, volumesToDestroy, volDataset } from "./volumes"
 
 // ── Creation ────────────────────────────────────────────────────────────────
 
@@ -132,12 +132,32 @@ export async function createInBackground(vm: Vm, input: CreateInput) {
         await coldBoot(vm)
       }
     } else if (template) {
-      const keepWs = await exists(ws) // a rebuild from a template: the kept /workspace wins over RAM
+      // A box from before volumes keeps its single /workspace; a template of a box with volumes gives its box
+      // those volumes, cloned where it holds a copy, made empty where not.
+      if (template.volumes) vm.volumes = template.volumes
+      const keepWs = vm.volumes ? false : await exists(ws) // a rebuild from a template: the kept /workspace wins over RAM
       progress("cloning the template's disks")
       await run("zfs", ["clone", `${ds.tpl(template.ref, "root")}@ready`, ds.root(vm.handle)])
-      if (!keepWs) await run("zfs", ["clone", `${ds.tpl(template.ref, "ws")}@ready`, ws])
+      if (vm.volumes) {
+        for (const v of vm.volumes) {
+          const dataset = volDataset(vm.sandboxId, v.name)
+          // Already here (a rebuild with `persist: "keep"`): that one wins, as for /workspace.
+          if (await exists(dataset)) await growTo(dataset, `${v.sizeGb}G`)
+          else if (template.volumeDisks?.includes(v.name)) {
+            await run("zfs", ["clone", "-p", `${ds.tpl(template.ref, tplPart(v.name))}@ready`, dataset])
+            await waitDev(dataset)
+            await growTo(dataset, `${v.sizeGb}G`)
+          } else await ensureVolume(dataset, v.sizeGb, v.name)
+        }
+      } else if (template.volumeDisks && !template.volumeDisks.includes("workspace")) {
+        // Its workspace was left out of the snapshot: a new one.
+        await ensureWorkspace(ws)
+        await waitDev(ws)
+      } else {
+        if (!keepWs) await run("zfs", ["clone", `${ds.tpl(template.ref, "ws")}@ready`, ws])
+        await waitDev(ws)
+      }
       await waitDev(ds.root(vm.handle))
-      await waitDev(ws)
       vm.size = template.size
       inheritResources(vm, template)
       await growTo(ds.root(vm.handle), rootSizeOf(vm))

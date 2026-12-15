@@ -1,3 +1,4 @@
+import { disksToFreeze, tplPart } from "./volumes"
 import { kernelId } from "./host"
 import { existsSync, renameSync, rmSync, statSync, truncateSync } from "node:fs"
 import { join } from "node:path"
@@ -173,34 +174,38 @@ export async function freezeTemplate(handle: string, kind: NonNullable<Template[
  * not see) and both disks snapshotted in one command: the same instant for `/` and `/workspace`.
  * Cloned into the template's own datasets at once, so the box it came from can go.
  */
-export async function freezeDisks(handle: string): Promise<Template> {
+export async function freezeDisks(handle: string, wanted?: string[]): Promise<Template> {
   await ensureHost()
   return serial(handle, async () => {
     const vm = vmOf(handle)
     if (vm.state !== "running" || !(await unitActive(handle))) throw new SandboxError(`only a running sandbox can be snapshotted (this one is ${vm.state})`, "invalid")
     const ref = `dsk-${handle.replace(/^sbx-/, "")}-${Date.now().toString(36)}`
-    const disks = { root: `${ds.root(vm.handle)}@${ref}`, ws: `${ds.ws(vm.sandboxId)}@${ref}` }
+    // Every disk by default, the same instant for all (one `zfs snapshot` while the box is paused).
+    const taken = disksToFreeze(vm, wanted)
+    const parts = [{ part: "root", dataset: ds.root(vm.handle) }, ...taken.map((d) => ({ part: tplPart(d.name), dataset: d.dataset }))]
     const t0 = performance.now()
     await fc(vm.handle, "PATCH", "/vm", { state: "Paused" })
     let pauseMs: number
     try {
-      await run("blockdev", ["--flushbufs", dev(ds.root(vm.handle)), dev(ds.ws(vm.sandboxId))])
-      await run("zfs", ["snapshot", disks.root, disks.ws])
+      await run("blockdev", ["--flushbufs", ...parts.map((p) => dev(p.dataset))])
+      await run("zfs", ["snapshot", ...parts.map((p) => `${p.dataset}@${ref}`)])
     } finally {
       await fc(vm.handle, "PATCH", "/vm", { state: "Resumed" })
       pauseMs = ms(t0)
     }
     try {
-      for (const [part, snap] of [["root", disks.root], ["ws", disks.ws]] as const) {
-        await run("zfs", ["clone", snap, ds.tpl(ref, part)])
+      for (const { part, dataset } of parts) {
+        await run("zfs", ["clone", `${dataset}@${ref}`, ds.tpl(ref, part)])
         await run("zfs", ["snapshot", `${ds.tpl(ref, part)}@ready`])
       }
     } catch (err) {
-      for (const part of ["root", "ws"] as const) await destroyDataset(ds.tpl(ref, part)).catch(() => {})
-      for (const snap of [disks.root, disks.ws]) await run("zfs", ["destroy", snap]).catch(() => {})
+      for (const { part } of parts) await destroyDataset(ds.tpl(ref, part)).catch(() => {})
+      for (const { dataset } of parts) await run("zfs", ["destroy", `${dataset}@${ref}`]).catch(() => {})
       throw err
     }
-    const tpl: Template = { ref, handle, size: vm.size, ...(vm.resources ? { resources: vm.resources } : {}), kind: "disks", state: "ready", vmstate: "", mem: "", kernel: vm.kernel, pauseMs, createdAt: new Date().toISOString() }
+    // A box from before volumes, all its disks: the template is what it always was.
+    const shape = vm.volumes || taken.length < 1 ? { ...(vm.volumes ? { volumes: vm.volumes } : {}), volumeDisks: taken.map((d) => d.name) } : {}
+    const tpl: Template = { ref, handle, size: vm.size, ...(vm.resources ? { resources: vm.resources } : {}), ...shape, kind: "disks", state: "ready", vmstate: "", mem: "", kernel: vm.kernel, pauseMs, createdAt: new Date().toISOString() }
     reg().templates[ref] = tpl
     save()
     console.log(`[firecracker] disks ${ref} of ${handle}: paused ${pauseMs} ms`)

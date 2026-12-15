@@ -2888,17 +2888,110 @@ describe("Firecracker backend — volumes (BAC-393)", () => {
     await expect(fc.create(input("vy", { from: "tpl-v", volumes: [] }))).rejects.toMatchObject({ code: "invalid", message: expect.stringMatching(/template/) })
   })
 
-  it("a box with volumes is not snapshotted, forked or archived yet: a clear invalid, not a zfs error", async () => {
+  it("a box with volumes is not RAM-snapshotted or forked yet: a clear invalid, not a zfs error", async () => {
     seed()
     host.missing.add(`${P}/ws/v6`)
     await make("v6", { volumes: [] })
     host.missing.clear()
     host.missing.add(`${P}/ws/v6`)
-    for (const call of [() => fc.snapshot({ handle: "sbx-v6" }), () => fc.fork({ handle: "sbx-v6" }), () => fc.snapshotDisks({ handle: "sbx-v6" })]) {
+    for (const call of [() => fc.snapshot({ handle: "sbx-v6" }), () => fc.fork({ handle: "sbx-v6" })]) {
       await expect(call()).rejects.toMatchObject({ code: "invalid", message: expect.stringMatching(/volumes/) })
     }
     await expect(fc.grow({ handle: "sbx-v6", workspaceGb: 30 })).rejects.toMatchObject({ code: "invalid" })
     expect(await fc.grow({ handle: "sbx-v6", rootGb: 50 })).toMatchObject({ rootGb: 50, workspaceGb: 0 })
     await fc.destroy({ handle: "sbx-v6" })
+  })
+})
+
+describe("Firecracker backend — grow and snapshotDisks per disk (BAC-393)", () => {
+  const P = "default/spunto"
+  const GIB = 1024 ** 3
+  const volumes = [{ name: "workspace", sizeGb: 5, mount: "/workspace", persist: "box" }, { name: "data", sizeGb: 3, mount: "/data", persist: "keep" }, { name: "cache", sizeGb: 2, mount: "/cache", persist: "box" }]
+  const vm = (id: string, net: number, extra: Record<string, unknown> = {}) => ({ handle: `sbx-${id}`, sandboxId: id, name: id, size: "small", image: "i", net, env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" }, bootstrap: "true", state: "running", kernel: KERNEL_ID, createdAt: "t", ...extra })
+  const seed = (vms: Record<string, unknown>) => {
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms, templates: {}, images: {}, builds: {} }))
+    _test.restart()
+    host.missing.clear()
+    host.commands.length = 0
+    host.api.length = 0
+  }
+
+  it("grow: one volume by name, the root by name; every disk's size comes back; never a shrink; unknown name invalid", async () => {
+    seed({ "sbx-gv1": vm("gv1", 91, { volumes }), "sbx-gv2": vm("gv2", 92) })
+    host.active.add("spunto-fc-sbx-gv1")
+    host.volsizes.set(`${P}/vol/gv1/data`, 3 * GIB)
+    host.volsizes.set(`${P}/vol/gv1/cache`, 2 * GIB)
+    host.volsizes.set(`${P}/ws/gv1`, 5 * GIB)
+    const r = await fc.grow({ handle: "sbx-gv1", disk: "data", gb: 10 })
+    expect(r).toMatchObject({ changed: true, running: true, disks: { root: 10, workspace: 5, data: 10, cache: 2 }, workspaceGb: 5 })
+    expect(host.commands).toContain(`zfs set volsize=${10 * GIB} ${P}/vol/gv1/data`)
+    expect(host.commands.some((c) => c.startsWith("zfs set volsize") && c.includes("/cache"))).toBe(false)
+    // The guest is told of every drive (Firecracker re-reads their size): root, ws, vol0 (data), vol1.
+    expect(host.api.filter((c) => c.method === "PATCH" && c.path.startsWith("/drives/")).map((c) => c.body.drive_id)).toEqual(["root", "ws", "vol0", "vol1"])
+    await expect(fc.grow({ handle: "sbx-gv1", disk: "data", gb: 4 })).rejects.toMatchObject({ code: "invalid", message: expect.stringMatching(/only grow/) })
+    await expect(fc.grow({ handle: "sbx-gv1", disk: "nope", gb: 40 })).rejects.toMatchObject({ code: "invalid" })
+    await expect(fc.grow({ handle: "sbx-gv1", disk: "data" })).rejects.toMatchObject({ code: "invalid" })
+    await expect(fc.grow({ handle: "sbx-gv1", disk: "data", gb: 501 })).rejects.toMatchObject({ code: "invalid" })
+    expect(await fc.grow({ handle: "sbx-gv1", disk: "root", gb: 60 })).toMatchObject({ disks: { root: 60 }, rootGb: 60 })
+    // A box from before volumes: `workspace` is its /workspace, the old arguments are unchanged.
+    expect(await fc.grow({ handle: "sbx-gv2", disk: "workspace", gb: 30 })).toMatchObject({ workspaceGb: 30, disks: { workspace: 30 } })
+    expect(await fc.grow({ handle: "sbx-gv2", rootGb: 50, workspaceGb: 30 })).toMatchObject({ rootGb: 50, workspaceGb: 30 })
+  })
+
+  it("snapshotDisks without argument takes every disk at one instant; a box from it has the same volumes, cloned", async () => {
+    seed({ "sbx-sd1": vm("sd1", 93, { volumes }) })
+    host.active.add("spunto-fc-sbx-sd1")
+    const { ref } = await fc.snapshotDisks({ handle: "sbx-sd1" })
+    expect(host.api.map((c) => (c.path === "/vm" ? c.body.state : c.path))).toEqual(["Paused", "Resumed"])
+    expect(host.commands).toContain(`zfs snapshot ${P}/vms/sbx-sd1-root@${ref} ${P}/ws/sd1@${ref} ${P}/vol/sd1/data@${ref} ${P}/vol/sd1/cache@${ref}`)
+    for (const [d, part] of [["ws/sd1", "ws"], ["vol/sd1/data", "vol-data"], ["vol/sd1/cache", "vol-cache"]]) expect(host.commands).toContain(`zfs clone ${P}/${d}@${ref} ${P}/templates/${ref}-${part}`)
+    expect(registry().templates[ref]).toMatchObject({ kind: "disks", volumeDisks: ["workspace", "data", "cache"], volumes })
+    // A box from it: its volumes, each cloned from the template's copy.
+    host.missing.add(`${P}/ws/sd2`).add(`${P}/vol/sd2`).add(`${P}/vol/sd2/data`).add(`${P}/vol/sd2/cache`)
+    host.commands.length = 0
+    await fc.create({ sandboxId: "sd2", name: "sd2", image: "i", from: ref, bootstrap: "echo hi", env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" } })
+    await until(() => registry().vms["sbx-sd2"].state !== "creating")
+    expect(registry().vms["sbx-sd2"]).toMatchObject({ state: "running", volumes })
+    expect(host.commands).toContain(`zfs clone -p ${P}/templates/${ref}-vol-data@ready ${P}/vol/sd2/data`)
+    expect(host.commands).toContain(`zfs clone -p ${P}/templates/${ref}-ws@ready ${P}/ws/sd2`)
+    expect(host.commands.some((c) => c.startsWith("mkfs.ext4"))).toBe(false)
+    expect(host.api.filter((c) => c.method === "PUT" && c.path.startsWith("/drives/")).map((c) => c.body.drive_id)).toEqual(["root", "ws", "vol0", "vol1"])
+    host.missing.clear()
+    host.commands.length = 0
+    await fc.deleteTemplate({ ref })
+    for (const part of ["root", "ws", "vol-data", "vol-cache"]) expect(host.commands.some((c) => c.startsWith("zfs destroy") && c.includes(`templates/${ref}-${part}`))).toBe(true)
+  })
+
+  it("snapshotDisks with disks: only those volumes are kept, the others come out empty; unknown name invalid; root is always taken", async () => {
+    seed({ "sbx-sd3": vm("sd3", 94, { volumes }) })
+    host.active.add("spunto-fc-sbx-sd3")
+    await expect(fc.snapshotDisks({ handle: "sbx-sd3", disks: ["nope"] })).rejects.toMatchObject({ code: "invalid" })
+    expect(host.api.length).toBe(0)
+    const { ref } = await fc.snapshotDisks({ handle: "sbx-sd3", disks: ["root", "data"] })
+    expect(host.commands).toContain(`zfs snapshot ${P}/vms/sbx-sd3-root@${ref} ${P}/vol/sd3/data@${ref}`)
+    expect(registry().templates[ref]).toMatchObject({ volumeDisks: ["data"] })
+    host.missing.add(`${P}/ws/sd4`).add(`${P}/vol/sd4`).add(`${P}/vol/sd4/data`).add(`${P}/vol/sd4/cache`)
+    host.commands.length = 0
+    await fc.create({ sandboxId: "sd4", name: "sd4", image: "i", from: ref, bootstrap: "true", env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" } })
+    await until(() => registry().vms["sbx-sd4"].state !== "creating")
+    expect(host.commands).toContain(`zfs clone -p ${P}/templates/${ref}-vol-data@ready ${P}/vol/sd4/data`)
+    expect(host.commands).toContain(`zfs create -p -s -V 2G -o volblocksize=16k ${P}/vol/sd4/cache`)
+    expect(host.commands).toContain(`zfs create -p -s -V 5G -o volblocksize=16k ${P}/ws/sd4`)
+  })
+
+  it("a box from before volumes: snapshotDisks is what it was; disks: [] leaves its workspace out (a new one in the copy)", async () => {
+    seed({ "sbx-sd5": vm("sd5", 95) })
+    host.active.add("spunto-fc-sbx-sd5")
+    const { ref } = await fc.snapshotDisks({ handle: "sbx-sd5" })
+    expect(host.commands).toContain(`zfs snapshot ${P}/vms/sbx-sd5-root@${ref} ${P}/ws/sd5@${ref}`)
+    expect(registry().templates[ref]).not.toHaveProperty("volumeDisks")
+    const lean = await fc.snapshotDisks({ handle: "sbx-sd5", disks: [] })
+    expect(host.commands).toContain(`zfs snapshot ${P}/vms/sbx-sd5-root@${lean.ref}`)
+    host.missing.add(`${P}/ws/sd6`)
+    host.commands.length = 0
+    await fc.create({ sandboxId: "sd6", name: "sd6", image: "i", from: lean.ref, bootstrap: "true", env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" } })
+    await until(() => registry().vms["sbx-sd6"].state !== "creating")
+    expect(host.commands).toContain(`zfs create -p -s -V 20G -o volblocksize=16k ${P}/ws/sd6`)
+    expect(host.commands.some((c) => c.includes(`${lean.ref}-ws`))).toBe(false)
   })
 })

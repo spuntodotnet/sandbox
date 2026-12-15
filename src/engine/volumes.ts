@@ -112,3 +112,22 @@ export async function destroyVolumes(vm: Pick<Vm, "sandboxId" | "volumes">, keep
   if (!keepVolumes) await destroyDataset(volParent(vm.sandboxId))
 }
 
+
+/** A volume's part in a template's dataset names (`templates/<ref>-<part>`): the workspace's is the historical `ws`. */
+export const tplPart = (name: string) => (name === WORKSPACE ? "ws" : `vol-${name}`)
+
+/**
+ * The volumes `snapshotDisks` takes: all of the box's (its implicit workspace, for a box from before),
+ * or those named — `root` is always taken and may be named; another name is `invalid`.
+ */
+export function disksToFreeze(vm: Pick<Vm, "sandboxId" | "volumes">, wanted?: string[]): { name: string; dataset: string }[] {
+  const all = (vm.volumes ?? [{ name: WORKSPACE }]).map((v) => ({ name: v.name, dataset: volDataset(vm.sandboxId, v.name) }))
+  if (wanted === undefined) return all
+  if (!Array.isArray(wanted) || wanted.some((n) => typeof n !== "string")) throw new SandboxError("disks is a list of names (root, or a volume's)", "invalid")
+  for (const n of wanted) if (n !== "root" && !all.some((d) => d.name === n)) throw new SandboxError(`no disk named ${n} on this sandbox (root${all.map((d) => `, ${d.name}`).join("")})`, "invalid")
+  return all.filter((d) => wanted.includes(d.name))
+}
+
+/** The datasets `grow` may name: `root`, and the volumes (a box from before: its `workspace`). */
+export const growable = (vm: Pick<Vm, "handle" | "sandboxId" | "volumes">, name: string): string | undefined =>
+  name === "root" ? `${DATASET}/vms/${vm.handle}-root` : (vm.volumes ?? [{ name: WORKSPACE }]).some((v) => v.name === name) ? volDataset(vm.sandboxId, name) : undefined
