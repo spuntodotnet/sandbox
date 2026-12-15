@@ -46,6 +46,9 @@ The CLI and the SDK read `SBX_HOST` (`unix:///run/spunto-sandbox.sock`, or `http
 | `SPUNTO_FC_IMAGE_SIZE` | `10G` | the filesystem an image is unpacked into (each box's clone is grown) |
 | `SPUNTO_FC_WORKSPACE_SIZE` | `20G` | a new box's `/workspace` |
 | `SPUNTO_FC_MAX_ROOT_GB` / `SPUNTO_FC_MAX_WS_GB` | `200` / `500` | what `grow` accepts, at most |
+| `SPUNTO_FC_MAX_CPUS` / `SPUNTO_FC_MAX_MEMORY_MIB` | `16` / `32768` | the most `resources.cpus` and `resources.memoryMib` ask for (the floors are 0.25 core and 256 MiB); published in `sizes` as `limits`. `resources.diskGb` is held to 10 GB (the image's filesystem) and `SPUNTO_FC_MAX_ROOT_GB` |
+| `SPUNTO_FC_MAX_VOLUMES` | `8` | the most `volumes` a box may have (each at most `SPUNTO_FC_MAX_WS_GB` GiB) |
+| `SPUNTO_FC_SINGLE_DISK_DEFAULT` | off | `1`: a create with no `volumes` makes a box with one disk (the system disk) instead of the implicit `/workspace`; never for a box that exists, a rebuild taking back a `/workspace`, or a copy of a template |
 | `SPUNTO_FC_MIN_POOL_FREE_GB` | `5` | below this left in the pool, no new box and no new memory file |
 | `SPUNTO_FC_MIN_POOL_FREE_REUSE_GB` | `1` | the floor for a create that takes back a `/workspace` already on the machine (a rollback, a rebuild): its disk is allocated already, so it is not held to the reserve above |
 | `SPUNTO_FC_MIN_POOL_FREE_PCT` | `5` | the same as a share of the pool: the larger of the two applies to a new box or build (never to growing a disk) |

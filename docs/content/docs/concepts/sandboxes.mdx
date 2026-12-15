@@ -47,9 +47,81 @@ at its next start — it never resumes an old RAM.
 | `/` | `vda` | a ZFS clone of the image, grown to its size's disk (40 GB for `small`); copy-on-write: a box only takes what it writes |
 | `/workspace` | `vdb` | 20 GB, a volume of its own, where commands run by default |
 
-Both are sparse ZFS volumes, lz4-compressed. They grow, never shrink: `POST /v1/sandboxes/{id}/grow`
-(or `box.grow({ rootGb, workspaceGb })`), running or not; the guest sees the new size at once and
-its filesystem follows.
+That is a box made without `volumes`. Both are sparse ZFS volumes, lz4-compressed. They grow, never
+shrink: `POST /v1/sandboxes/{id}/grow` (or `box.grow({ rootGb, workspaceGb })`), running or not; the
+guest sees the new size at once and its filesystem follows.
+
+### Volumes
+
+A data disk is an option of the create, not a fact of every box:
+
+```ts
+await Sandbox.create({
+  image: "postgres:17",
+  volumes: [
+    { name: "data", size: 50, mount: "/var/lib/postgresql", persist: "keep" },
+    { name: "scratch", size: 10, mount: "/scratch" },          // persist: "box" (the default)
+  ],
+})
+```
+
+- **`volumes` absent**: as ever — one implicit volume named `workspace`, `ws/<sandboxId>`, 20 GB on
+  `/workspace`. Boxes made before volumes have exactly this.
+- **`volumes: []`**: one disk, the system disk. `/workspace` is then a plain directory of `/`.
+- **Otherwise** exactly the volumes listed. A volume is a sparse ZFS volume with its own ext4,
+  `size` GiB (whole, 500 at most; `SPUNTO_FC_MAX_WS_GB`), up to 8 per box (`SPUNTO_FC_MAX_VOLUMES`).
+  Its name is lowercase letters, digits and dashes. The one named `workspace` keeps its historical
+  dataset (`ws/<sandboxId>`) and is mounted on `/workspace`; the others live in `vol/<sandboxId>/<name>`.
+  A volume belongs to one box: there are no shared volumes.
+- They are attached after the system disk (the `workspace` volume first, then in the order given:
+  `vdb`, `vdc`…) and **mounted by the box's bootstrap**: the engine puts a few lines (busybox's
+  `mount`) before yours in the metadata service. The init is never involved. A box with no `workspace`
+  volume lets go of what the init mounted on `/workspace`.
+- Not with `from`: a template's or a fork's disks are their own, and a box made from one has the volumes
+  its source had.
+- A box with volumes can be paused, stopped, started and snapshotted by `snapshotDisks`; a memory
+  snapshot, a fork and an archive of it are not available yet (`invalid`).
+
+**`persist`.** `"box"` (the default) goes with the box. `"keep"` survives a `destroy` that keeps volumes
+(`destroy({ keepVolumes: true })`): the disk stays on the machine, and a create with the same
+`sandboxId` finds it again (see *Rebuilding a box* below). A plain `destroy` removes every volume.
+A box from before volumes has one implicit volume that `keepVolumes` keeps, as it always did.
+
+**Growing.** `box.grow({ disk: "data", gb: 80 })` grows one disk by its name (`root`, or a volume's;
+`rootGb` and `workspaceGb` still work); the answer lists every disk's size in `disks`. The engine grows
+the volume and tells the running guest; the filesystem is extended from inside (the init does it
+for `/` and `/workspace` at the next boot, the platform's agent for any volume, or `resize2fs /dev/vdc`).
+
+**Snapshots.** `snapshotDisks` (`box.snapshot({ memory: false })`) takes **every disk** at the same
+instant by default; `disks: ["data"]` keeps only those volumes (the system disk is always taken). A box
+created from it has the same volumes, cloned where the snapshot has a copy, empty where it has not.
+
+### Rebuilding a box
+
+The engine has no "rebuild" operation: it is two calls the platform chains. To start a box over on a
+new image or a new bootstrap while keeping its data:
+
+1. `destroy({ handle, keepVolumes: true })` — the guest shuts down cleanly (its page cache reaches
+   the disks), the box, its system disk and its memory files go; the `workspace` of a box from before
+   volumes, and the volumes that said `persist: "keep"`, stay. Those of `persist: "box"` are destroyed.
+2. `create({ sandboxId, … })` with **the same `sandboxId`** (and, optionally, `previousHandle` — the
+   handle of the box it replaces: it tells the engine this is not a retry of the same create, and the new box
+   waits for the destroy to finish). The disks that are
+   already on the machine are taken back as they are (grown if `size` is larger, never reformatted);
+   the missing ones are made. Such a create needs only 1 GB free in the pool
+   (`SPUNTO_FC_MIN_POOL_FREE_REUSE_GB`), since the big disks are already allocated; `checkRoom` asks it
+   beforehand.
+
+Give the second call the same `volumes` the first had: a keep volume left out of it stays on the machine,
+unused, until a plain `destroy` of the sandbox. A box whose machine switched to one disk by default
+(below) and that is rebuilt without `volumes` keeps its `/workspace` — the default only applies to a
+new box.
+
+### One disk by default
+
+`SPUNTO_FC_SINGLE_DISK_DEFAULT=1` on the machine turns the default round: a create with no `volumes` makes
+a box with one disk. It never changes a box that exists, nor one that takes back a `/workspace` the
+machine holds, nor a copy of a template. Off, by default.
 
 ## Sizes
 
@@ -61,6 +133,14 @@ its filesystem follows.
 | `default` | 2 | 4 GB | 40 GB |
 | `large` | 4 | 8 GB | 50 GB |
 | `xlarge` | 8 | 16 GB | 60 GB |
+
+Each field of a size can be replaced at create, within the machine's bounds: `resources: { cpus,
+memoryMib, diskGb }` (`diskGb` is the system disk, GiB). `GET /v1/sizes` (`engine.sizes()`) publishes the
+bounds as `limits { cpus, memoryMib, diskGb: { min, max } }` — 0.25 to 16 cores, 256 to 32768 MiB, 10 to
+200 GB by default (`SPUNTO_FC_MAX_CPUS`, `SPUNTO_FC_MAX_MEMORY_MIB`, `SPUNTO_FC_MAX_ROOT_GB`); outside them
+the create fails `invalid` (HTTP 400). A fractional `cpus` is the share of cores the box may use; its guest
+sees `ceil(cpus)` vCPUs. `resources` cannot change the CPU or memory of a box that loads a RAM (made
+from a memory snapshot or a fork): its guest has its own. A copy runs its source's machine.
 
 A size is a ceiling: an idle `small` holds far less than 2 GB on the host, and what the guest frees
 goes back to the host (a balloon's free page reporting). See [Resources](/docs/concepts/resources).

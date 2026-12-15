@@ -67,6 +67,10 @@ export type CreateOptions = {
   name?: string
   /** `nano` (1/4 vCPU, 512 MB), `micro` (1/2, 1 GB), `small` (1, 2 GB), `default` (2, 4), `large` (4, 8), `xlarge` (8, 16). */
   size?: string
+  /** Replaces the size's CPU, memory, system disk (GiB), field by field, within the machine's `limits` (`GET /v1/sizes`). */
+  resources?: { cpus?: number; memoryMib?: number; diskGb?: number }
+  /** Data disks, mounted by the box's bootstrap. Absent: the implicit `/workspace`; `[]`: the system disk alone. */
+  volumes?: { name: string; size: number; mount: string; persist?: "box" | "keep" }[]
   env?: Record<string, string>
   labels?: Record<string, string>
   /** A snapshot (id or name) or a build to start from. */
@@ -389,7 +393,7 @@ export class Sandbox {
     return new Sandbox(await this.c.call<SandboxInfo>("POST", path(this.id, "/fork"), opts), this.c)
   }
   /** Keep this box as it is now, to start others from (`Sandbox.create({ from })`). `memory: false`: disks only, they boot. */
-  async snapshot(opts: { name?: string; memory?: boolean } = {}): Promise<SnapshotInfo> {
+  async snapshot(opts: { name?: string; memory?: boolean; /** Disks only: which volumes to keep (all by default). */ disks?: string[] } = {}): Promise<SnapshotInfo> {
     return this.c.call<SnapshotInfo>("POST", path(this.id, "/snapshots"), opts)
   }
   /** Grow its disks (never shrink), running or not. */
