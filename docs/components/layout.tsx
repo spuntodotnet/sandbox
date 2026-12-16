@@ -4,9 +4,8 @@ import { FontPreloads } from '@spunto/design-system/fonts'
 import { appName, localeOf } from '../lib/shared'
 import { Interactions } from './interactions'
 import { Rum } from './rum'
-import { SearchDialog } from './search'
 
-// Before the first paint: the theme the visitor chose (the toggle: components/interactions.tsx), else the system's. The key
+// Before the first paint: the theme the visitor chose (the toggle: components/theme-toggle.tsx), else the system's. The key
 // and its values are next-themes' (what fumadocs used): a choice made on the old site carries over.
 const themeScript = `try{var t=localStorage.getItem('theme'),d=t==='dark'||(t!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches),e=document.documentElement;e.classList.toggle('dark',d);e.style.colorScheme=d?'dark':'light'}catch(_){}`
 
@@ -29,7 +28,6 @@ export function Layout(props: LayoutProps) {
       </head>
       <body className="flex flex-col min-h-screen font-sans">
         {props.children}
-        <SearchDialog />
         <Interactions />
         <Rum />
       </body>

@@ -3,9 +3,8 @@
 // serves sandbox.spunto.net). Views, Web Vitals, clicks, JS errors and replays (inputs masked); the video chapters
 // send `video: play` / `video: ended` actions.
 // - Configured by the server: `GET /o2/config` gives the `scr_…` token and the application the console sets in the
-//   service (SPUNTO_RUM_*, docs/nginx-rum.sh). Without them (locally, on a worker) it answers 204: nothing is sent.
-// - Sent to the site's own origin, `/o2/…`, relayed to Spunto Cloud's gate by nginx (docs/nginx.conf) or by
-//   scripts/serve.mjs on a worker: ad blockers cut analytics hosts, not a route of the site.
+//   service (SPUNTO_RUM_*, lib/server.ts). Without them (locally, on a worker) it answers 204: nothing is sent.
+// - Sent to the site's own origin, `/o2/…`, relayed to Spunto Cloud's gate by the site's own server (lib/server.ts): ad blockers cut analytics hosts, not a route of the site.
 // - Loaded after the page, in chunks of its own: the first paint does not wait for it.
 // The `scr_…` token only lets the service's own addresses write its RUM: public by construction.
 type Rum = typeof import('@openobserve/browser-rum').openobserveRum;

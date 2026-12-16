@@ -32,8 +32,8 @@ if echo "$changed" | grep -qx 'docs/package-lock.json'; then
   npm --prefix docs ci --no-audit --no-fund
   if up; then "$PC" process start docs >/dev/null; fi
 fi
-if echo "$changed" | grep -qE '^(process-compose\.yaml|scripts/serve\.mjs)$'; then
-  echo "  process-compose.yaml or serve.mjs changed: full restart"
+if echo "$changed" | grep -qE '^process-compose\.yaml$'; then
+  echo "  process-compose.yaml changed: full restart"
   bash scripts/start.sh stop >/dev/null
 fi
 # Now: what is not running starts, everything answers, the commit is noted. The build of :3000 (a minute or so)

@@ -2,14 +2,14 @@
 // prints for them. Moved here from the brand kit (`home/showcase/sandbox/sample.ts`, @spunto/brand-kit 0.17.0) with
 // the home, on 2026-12-09.
 //
-// From spuntodotnet/sandbox @ ac4a9b8 — the commands are the quickstart's (docs/content/docs/quickstart.mdx on
+// From spuntodotnet/sandbox @ ac4a9b8 — the commands are the quickstart's (the « Quickstart » page of the docs, Spunto CMS « Doc Sandbox », on
 // docs/site @ f0639c5: a box, a counter left running in it, pause, resume, fork); every output line is what
 // src/cli/main.ts writes for that command (`run`: « making a sandbox of … » on a terminal's stderr, then « <name>
 // running (<size>, <took>) » and the `sbx shell` hint; `pause`/`resume`: « <name> <state> in <took> », « — memory
 // kept » after a pause; `ls`: its table; `fork`: « <copy> running, a copy of <source> (<source> paused <ms>, copy
 // ready in <took>) »), its `ms()` formatting included (under a second in ms, else in s with one decimal). The
 // durations are the ones measured on a GCP n2-standard-8 with nested virtualization
-// (docs/content/docs/benchmarks.mdx; the quickstart's 819 / 336 ms), and the screen plays each output after that
+// (the « Benchmarks » page; the quickstart's 819 / 336 ms), and the screen plays each output after that
 // long. The counter's values are an example: it ticks ten times a second, so they are what a person typing at that
 // pace would read. The CLI only speaks English.
 

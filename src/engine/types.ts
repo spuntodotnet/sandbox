@@ -193,7 +193,7 @@ export type AsyncTrace = { asyncTraceId?: string }
  * within a few seconds (the slow part — writing RAM, unpacking an image — goes on in the background,
  * and `describe` / `templateStatus` / `buildStatus` follow it), and throws a `SandboxError`. Traced
  * (OpenTelemetry) when the host has an SDK: `engine.<op>` under the caller's span, the background in
- * a trace of its own (`AsyncTrace`) — docs/content/docs/tracing.mdx.
+ * a trace of its own (`AsyncTrace`) — the « Traces » page of the docs (Spunto CMS, « Doc Sandbox »).
  */
 export type Engine = {
   /** Make a box: answers at once, `describe` says `creating` (and the step) until it runs. */

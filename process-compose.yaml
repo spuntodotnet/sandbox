@@ -3,9 +3,9 @@
 #   pc process logs docs -f         follow one
 #   pc process restart docs         restart one
 # The docs site (docs/, Spunto Boiler), twice, for two audiences:
-# - :3000 (`site`): what sandbox.spunto.net serves — the static export (`vite build`, dist/static) and install.sh, by
-#   scripts/serve.mjs, which reads .serve/current on each request. That is what the human who tests opens.
-#   scripts/start.sh rebuilds it into .serve/<a|b> and swaps .serve/current when docs/ or install.sh changed.
+# - :3000 (`site`): what sandbox.spunto.net serves — `boiler start` on the build (`vite build`, docs/dist), like the image
+#   (Dockerfile), the docs read from the snapshot (docs/content/docs.json) unless CMS_API_KEY is set. That is what the
+#   human who tests opens. scripts/start.sh rebuilds it and restarts this process when docs/ or install.sh changed.
 # - :5173 (`docs`): Vite's dev server, hot reload — for whoever iterates.
 # No daemon here: a worker has no KVM. Boxes are tried on a throwaway GCP machine (scripts/up.sh, scripts/try.sh).
 version: "0.5"
@@ -16,7 +16,8 @@ log_configuration:
 
 processes:
   site:
-    command: node scripts/serve.mjs
+    command: npx boiler start
+    working_dir: docs
     environment:
       - PORT=3000
     log_location: ${HOME}/.process-compose/logs/site.log

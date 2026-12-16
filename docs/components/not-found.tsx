@@ -1,6 +1,6 @@
 import { SiteFrame } from './site-chrome'
 
-/** 404.html: what nginx answers for a path the export doesn't have. */
+/** What the site answers, with a 404, for a path it does not have. */
 export function NotFoundPage() {
   return (
     <SiteFrame>

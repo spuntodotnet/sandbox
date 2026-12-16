@@ -1,19 +1,17 @@
-// What search engines read of the site, on the build (dist/static: `npm run build` first). Each public page: its
+// What search engines read of the site, on the build served as production does (lib/built-site.ts: `npm run build` first). Each public page: its
 // content in the HTML, one <h1> and headings that don't skip a level, a title and a description of its own, its
 // language, a canonical and its hreflang (en, fr, x-default) on the production origin; the home in both languages,
 // with its JSON-LD saying what the page says; the sitemap, robots.txt, and a real 404.
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { built, site } from './built-site'
 import { HOME, type Locale } from './home'
 import { STEPS } from './session'
 import { siteUrl } from './shared'
 
-const dist = new URL('../dist/static/', import.meta.url)
-const read = (f: string) => readFileSync(new URL(f, dist), 'utf8')
-const built = existsSync(new URL('index.html', dist))
-const files = built ? readdirSync(dist, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.html')) : []
+const read = (f: string) => site.get(f) ?? ''
+const files = [...site.keys()].filter((f) => f.endsWith('.html'))
 const pages = files.filter((f) => f !== '404.html')
-/** A file's address: index.html is /, docs/cli.html /docs/cli. */
+/** A file's address: index.html is /, docs.html /docs, docs/cli.html /docs/cli. */
 const pathOf = (f: string) => (f === 'index.html' ? '/' : `/${f.slice(0, -'.html'.length)}`)
 const HOMES: Record<Locale, string> = { en: 'index.html', fr: 'fr.html' }
 
@@ -33,7 +31,7 @@ const absolute = (url: string | undefined) => expect(url, `${url}: not on ${site
 
 describe('SEO', () => {
   it('reads a build (npm run build)', () => {
-    expect(built, 'dist/static/index.html: run `npm run build` before the tests').toBe(true)
+    expect(built, 'dist/: run `npm run build` before the tests').toBe(true)
     expect(pages).toEqual(expect.arrayContaining(['index.html', 'fr.html', 'docs.html', 'docs/quickstart.html']))
   })
 
@@ -107,7 +105,8 @@ describe('SEO', () => {
   })
 
   it.each(files)('%s: images with alt, width and height; links as <a href>', (f) => {
-    const html = read(f)
+    // the markup, not the page's RSC payload (a script: its text holds `<a long random string>` of a code block)
+    const html = read(f).replace(/<script\b[\s\S]*?<\/script>/g, '')
     for (const [img] of html.matchAll(/<img\b[^>]*>/g)) for (const a of ['alt', 'width', 'height']) expect(attr(img, a), `${img}: ${a}`).toBeDefined()
     for (const [a] of html.matchAll(/<a\b[^>]*>/g)) expect(attr(a, 'href'), `${a}: no href`).toBeTruthy()
     // no address of a preview or a localhost in what the head says of the page
@@ -129,6 +128,5 @@ describe('SEO', () => {
     const html = read('404.html')
     expect(text(html)).toContain('This page could not be found.')
     expect(links(html, 'canonical')).toHaveLength(0)
-    expect(readFileSync(new URL('../nginx.conf', import.meta.url), 'utf8')).toMatch(/error_page 404 \/404\.html/)
   })
 })

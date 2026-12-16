@@ -4,6 +4,9 @@
    unless told. */
 @source './node_modules/@spunto/design-system/src/components/marketing';
 @source './node_modules/@spunto/design-system/src/three';
+/* and the docs it draws for Boiler's `docsRoutes()` (components/docs-page.tsx). */
+@source './node_modules/@spunto/design-system/src/components/docs';
+@source './node_modules/@spunto/design-system/src/components/boiler';
 
 @custom-variant dark (&:where(.dark, .dark *));
 
