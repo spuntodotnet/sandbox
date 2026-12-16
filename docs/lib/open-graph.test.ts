@@ -1,15 +1,12 @@
-// Every public page of the build (dist/static/**/*.html but the 404) says what a share of its link shows: an Open
+// Every public page of the built site (the sitemap's, served by lib/built-site.ts) says what a share of its link shows: an Open
 // Graph image, absolute on the production origin, that is a file of the build at the size it announces. Reads the
-// export: `npm run build` first (the CI builds before it tests).
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+// build: `npm run build` first (the CI builds before it tests).
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { built, dist, site } from './built-site'
 import { siteUrl } from './shared'
 
-const dist = new URL('../dist/static/', import.meta.url)
-const built = existsSync(new URL('index.html', dist))
-const pages = built
-  ? readdirSync(dist, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.html') && f !== '404.html')
-  : []
+const pages = [...site.keys()].filter((f) => f.endsWith('.html') && f !== '404.html')
 
 /** The `<meta>` of a page, by property or name (the first of each). */
 function metas(html: string) {
@@ -35,13 +32,13 @@ function imageSize(file: Buffer) {
 
 describe('Open Graph', () => {
   it('has a build to read (npm run build)', () => {
-    expect(built, 'dist/static/index.html: run `npm run build` before the tests').toBe(true)
+    expect(built, 'dist/: run `npm run build` before the tests').toBe(true)
     expect(pages).toContain('index.html')
     expect(pages).toContain('docs/quickstart.html')
   })
 
   it.each(pages)('%s: an absolute og:image of the build, and the rest of the card', (page) => {
-    const m = metas(readFileSync(new URL(page, dist), 'utf8'))
+    const m = metas(site.get(page)!)
     for (const key of ['og:title', 'og:description', 'og:url', 'og:type', 'og:site_name', 'og:locale', 'og:image:alt', 'twitter:image'])
       expect(m.get(key), key).toBeTruthy()
     expect(m.get('twitter:card')).toBe('summary_large_image')
@@ -50,6 +47,7 @@ describe('Open Graph', () => {
     const image = m.get('og:image') ?? ''
     expect(image, 'og:image: absolute, on the production origin').toMatch(new RegExp(`^${siteUrl.replaceAll('.', '\\.')}/.+\\.(png|jpe?g)$`))
     expect(m.get('twitter:image')).toBe(image)
+    // a file of the build's public/ (dist/client)
     const file = new URL(`.${image.slice(siteUrl.length)}`, dist)
     expect(existsSync(file), `${image}: not a file of the build`).toBe(true)
     expect(statSync(file).size, `${image}: over 300 KB`).toBeLessThan(300 * 1024)
@@ -59,13 +57,13 @@ describe('Open Graph', () => {
   })
 
   // A share of a French page shows a French card: not the English home's image, nor any page's in English.
-  const french = pages.filter((f) => /<html lang="fr"/.test(readFileSync(new URL(f, dist), 'utf8')))
+  const french = pages.filter((f) => /<html lang="fr"/.test(site.get(f)!))
   it('has French pages to check (/fr)', () => expect(french).toContain('fr.html'))
   it.each(french)('%s: a picture of its own language, not the English one', (page) => {
-    const image = (f: string) => metas(readFileSync(new URL(f, dist), 'utf8')).get('og:image')
+    const image = (f: string) => metas(site.get(f)!).get('og:image')
     const english = new Set(pages.filter((f) => !french.includes(f)).map(image))
     expect(english.has(image(page)), `${image(page)}: the English pages' image`).toBe(false)
     expect(image(page)).toBe(`${siteUrl}/og-fr.png`)
-    expect(metas(readFileSync(new URL(page, dist), 'utf8')).get('og:image:alt')).toMatch(/sur votre propre machine/)
+    expect(metas(site.get(page)!).get('og:image:alt')).toMatch(/sur votre propre machine/)
   })
 })

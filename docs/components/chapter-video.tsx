@@ -1,10 +1,10 @@
-'use client';
-import { rumAction } from '../lib/rum';
+'use client'
+import { rumAction } from '../lib/rum'
 
 /** A chapter of « From zero »: an MP4 of public/videos/from-zero, rendered from video/ (Remotion).
     Nothing loads before a click but its poster. Plays and ends are RUM actions (lib/rum.ts). */
 export function ChapterVideo({ id, title }: { id: string; title: string }) {
-  const src = `/videos/from-zero/${id}`;
+  const src = `/videos/from-zero/${id}`
   return (
     <figure className="not-prose my-6">
       <video
@@ -20,5 +20,5 @@ export function ChapterVideo({ id, title }: { id: string; title: string }) {
         <source src={`${src}.mp4`} type="video/mp4" />
       </video>
     </figure>
-  );
+  )
 }

@@ -10,7 +10,8 @@
     "skipLibCheck": true,
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
     "types": ["node", "vite/client"]
   },
-  "include": ["app.tsx", "components", "lib", "vite.config.ts", "lib/virtual.d.ts"]
+  "include": ["app.tsx", "components", "lib", "scripts/docs-snapshot.ts", "vite.config.ts"],
 }

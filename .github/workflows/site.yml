@@ -1,6 +1,6 @@
 name: Site
 
-# sandbox.spunto.net: the docs site (docs/) and install.sh in one nginx image. On main, the image is pushed to
+# sandbox.spunto.net: the docs site (docs/, a Spunto Boiler app on a Node server) and install.sh in one image. On main, the image is pushed to
 # Artifact Registry (GitHub OIDC, no key: secrets set by the nouveau-projet skill's gcp-ci.sh); the ops stack of
 # test-2 (coderhammer/work, service `sandbox-site`) pulls `app:latest` every 2 min and switches to it once healthy.
 # A PR only builds it (the `docs` job of ci.yml builds the site itself).

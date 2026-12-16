@@ -7,7 +7,7 @@
 // Taken whole on 2026-12-04 from the brand kit's « Moteur » edition (sandbox-2026-11-moteur, @spunto/brand-kit
 // 0.17.0), which the page drew with the kit's `HomeEditionView` until 2026-12-09; the family's words and links from
 // the kit's product registry, same version. The figures come from this repository (README.md « Measured »,
-// docs/content/docs/benchmarks.mdx): a figure that changes there changes here.
+// the « Benchmarks » page of the docs (Spunto CMS, « Doc Sandbox »)): a figure that changes there changes here.
 // `*stars*`: the words in the signal's colour.
 
 import type { Locale } from './shared';
@@ -21,7 +21,7 @@ export type Action = { label: Words; href: string; variant?: 'primary' | 'ghost'
 export type Item = { title: Words; text: Words };
 
 const MEASURED_ON = 'GCP n2-standard-8, nested virtualization, a small box (1 vCPU, 2 GB), 2026-11-25';
-const BENCHMARKS = 'spuntodotnet/sandbox @ ac4a9b8, README.md « Measured »; docs/content/docs/benchmarks.mdx (docs/site @ f0639c5)';
+const BENCHMARKS = 'spuntodotnet/sandbox @ ac4a9b8, README.md « Measured »; the « Benchmarks » page of the docs (Spunto CMS, « Doc Sandbox ») (docs/site @ f0639c5)';
 
 export const HOME = {
   // The page's <title> and description, as search engines and shares show them.
@@ -181,7 +181,7 @@ export const HOME = {
           en: "on disk for a fork's copy of a box holding 1.5 GB of RAM",
           fr: 'sur disque pour la copie d’une boîte qui tient 1,5 Go de RAM',
         },
-        source: "docs/content/docs/benchmarks.mdx (docs/site @ f0639c5) « Bare metal » — Spunto Cloud's bare-metal OVH server",
+        source: "the « Benchmarks » page of the docs (Spunto CMS, « Doc Sandbox ») (docs/site @ f0639c5) « Bare metal » — Spunto Cloud's bare-metal OVH server",
       },
     ] as Fact[],
   },
@@ -209,7 +209,7 @@ export const HOME = {
       },
     ] as { label: Words; them: Words; us: Words }[],
     source:
-      'spuntodotnet/sandbox, docs/content/docs/benchmarks.mdx « Against QEMU » and design.mdx § 2 (docs/site @ f0639c5): Incus and Firecracker on the same bare-metal OVH server, the 27 ms being the daemon side of a first trial',
+      'spuntodotnet/sandbox, the « Benchmarks » page of the docs (Spunto CMS, « Doc Sandbox ») « Against QEMU » and the « Design notes » page § 2 (docs/site @ f0639c5): Incus and Firecracker on the same bare-metal OVH server, the 27 ms being the daemon side of a first trial',
   },
 
   box: {

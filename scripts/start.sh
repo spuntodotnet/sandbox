@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Starts the docs site on a Spunto worker (postStartCommand of the Spunto project « Spunto Sandbox »), under a
 # process-compose daemon (process-compose.yaml):
-#   :3000  the BUILD, as sandbox.spunto.net serves it (static export + install.sh) — what the human who tests opens,
+#   :3000  the BUILD, as sandbox.spunto.net serves it (`boiler start` on docs/dist, the docs from the snapshot) — what the human who tests opens,
 #          the link to give them
 #   :5173  Vite's dev server (docs/), hot reload — for whoever iterates
 # Also signs gcloud in as the `sandbox-e2e` service account when the worker has its key (GCP_SERVICE_ACCOUNT_KEY_B64,
@@ -67,20 +67,19 @@ if ! up; then
   "$PC" up -D -f process-compose.yaml -L "$HOME/.process-compose/process-compose.log"
 fi
 
-# :3000. `vite build` exports to docs/dist/static, copied into the slot that is not served (.serve/<a|b>), then
-# .serve/current swapped: the open page keeps working during the build, a failed build leaves the last one. One build
-# at a time (lock), including the one scripts/catch-up.sh starts in the background.
+# :3000. `vite build` writes docs/dist, which `boiler start` serves (process `site`): built, then the process restarted on
+# it, so the build is down for the seconds a restart takes (a failed build leaves the running one alone). One build at a
+# time (lock), including the one scripts/catch-up.sh starts in the background.
 if [ "$BUILD" = 1 ] && stale; then
   exec 9>.serve/lock
   flock 9
   if stale; then                             # another build may have finished while we waited
-    slot=a; [ "$(readlink .serve/current 2>/dev/null)" = a ] && slot=b
-    echo "▸ building the docs site (into .serve/$slot; the current build serves meanwhile)"
+    echo "▸ building the docs site (docs/dist)"
     sources="$(fingerprint "${SOURCES[@]}")"  # before: a change during the build leaves it stale
     (cd docs && npx vite build --logLevel warn)
-    rm -rf ".serve/$slot" && mkdir -p ".serve/$slot" && cp -a docs/dist/static ".serve/$slot/out"
-    printf '%s\n' "$sources" > ".serve/$slot/sources"
-    ln -sfn "$slot" .serve/current.tmp && mv -T .serve/current.tmp .serve/current
+    mkdir -p .serve/current
+    printf '%s\n' "$sources" > .serve/current/sources
+    "$PC" process restart site >/dev/null 2>&1 || true
   fi
   flock -u 9
 fi

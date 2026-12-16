@@ -1,107 +1,44 @@
-import { ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink, Text } from 'lucide-react'
-import { type Page, neighbours } from '../lib/docs'
-import { appName, gitConfig, pageImageUrl, siteUrl } from '../lib/shared'
-import { DocsShell } from './docs-shell'
-import { AnthropicIcon, CursorIcon, GitHubIcon, OpenAIIcon } from './icons'
-import { mdxComponents } from './mdx'
-import { OpenGraph } from './open-graph'
-import { Toc } from './toc'
+import { type DocsComponents } from '@spunto/boiler/docs'
+import { docsComponents } from '@spunto/design-system/boiler'
+import type { ComponentProps } from 'react'
+import { hrefOf } from '../lib/docs'
+import { siteUrl } from '../lib/shared'
+import { ChapterVideo } from './chapter-video'
+import { OpenGraph, SITE_IMAGE } from './open-graph'
 
-const secondaryButton =
-  'inline-flex items-center justify-center rounded-md font-medium transition-colors duration-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring border bg-secondary text-secondary-foreground hover:bg-accent hover:text-accent-foreground px-2 py-1.5 text-xs gap-2'
+// The docs (`docsRoutes()` in app.tsx) drawn by the design system: its blocks (`docsComponents()`: snippets coloured on
+// the server with a copy button, the sidebar's tree, ⌘K search, the table of contents, previous and next), with two
+// things of the site's own over them: a page says what a share of its link shows (the site's picture), and the
+// video chapters.
+const blocks = docsComponents({ lang: 'en' })
 
-/** « Open »: the page elsewhere — its source, its markdown, an assistant asked about it. A <details>: no JavaScript. */
-function OpenMenu({ page, markdownUrl }: { page: Page; markdownUrl: string }) {
-  const q = `Read ${siteUrl}${page.url}, I want to ask questions about it.`
-  const items = [
-    { title: 'Open in GitHub', href: `https://github.com/${gitConfig.user}/${gitConfig.repo}/blob/${gitConfig.branch}/docs/content/docs/${page.path}.mdx`, icon: <GitHubIcon /> },
-    { title: 'View as Markdown', href: markdownUrl, icon: <Text /> },
-    { title: 'Open in ChatGPT', href: `https://chatgpt.com/?${new URLSearchParams({ prompt: q, hints: 'search' })}`, icon: <OpenAIIcon /> },
-    { title: 'Open in Claude', href: `https://claude.ai/new?${new URLSearchParams({ q })}`, icon: <AnthropicIcon /> },
-    { title: 'Open in Cursor', href: `https://cursor.com/link/prompt?${new URLSearchParams({ text: q })}`, icon: <CursorIcon /> },
-  ]
-  return (
-    <details data-dismissable className="relative group/open">
-      <summary className={`${secondaryButton} list-none [&::-webkit-details-marker]:hidden cursor-pointer group-open/open:bg-accent group-open/open:text-accent-foreground`}>
-        Open
-        <ChevronDown className="size-3.5 text-muted-foreground" />
-      </summary>
-      <div className="absolute start-0 top-full z-50 mt-2 flex w-60 flex-col rounded-xl border bg-popover p-2 text-sm text-popover-foreground shadow-lg">
-        {items.map((item) => (
-          <a
-            key={item.title}
-            href={item.href}
-            rel="noreferrer noopener"
-            target="_blank"
-            className="text-sm p-2 rounded-lg inline-flex items-center gap-2 hover:text-accent-foreground hover:bg-accent [&_svg]:size-4"
-          >
-            {item.icon}
-            {item.title}
-            <ExternalLink className="text-muted-foreground size-3.5! ms-auto" />
-          </a>
-        ))}
-      </div>
-    </details>
+/** A link of a page: an address of this site is followed here (the CMS takes whole addresses only), the others open in a tab. */
+function Link({ href, page, children }: ComponentProps<typeof blocks.Link>) {
+  const local = href.startsWith(`${siteUrl}/`) ? href.slice(siteUrl.length) : href
+  return page || local.startsWith('/') || local.startsWith('#') ? (
+    <a href={local} className="font-medium text-primary hover:underline">
+      {children}
+    </a>
+  ) : (
+    <blocks.Link href={href}>{children}</blocks.Link>
   )
 }
 
-function Footer({ page }: { page: Page }) {
-  const { previous, next } = neighbours(page)
-  const card = 'flex flex-col gap-2 rounded-lg border p-4 text-sm transition-colors hover:bg-accent/80 hover:text-accent-foreground @max-lg:col-span-full'
+/** « From zero »'s chapters are `embed` blocks of the CMS pointing at an MP4 of this site (public/videos/from-zero). */
+function Bookmark({ href, title }: { href: string; title: string }) {
+  const video = /^(?:https:\/\/sandbox\.spunto\.net)?\/videos\/from-zero\/([a-z0-9-]+)\.mp4$/.exec(href)
+  return video ? <ChapterVideo id={video[1]!} title={title} /> : <blocks.Bookmark href={href} title={title} />
+}
+
+/** The design system's page, with what search engines and shares read of it (components/open-graph.tsx). */
+function Page(props: ComponentProps<typeof blocks.Page>) {
+  const { page } = props.view
   return (
-    <div className="@container grid gap-4 grid-cols-2">
-      {previous ? (
-        <a href={previous.url} className={card}>
-          <div className="inline-flex items-center gap-1.5 font-medium">
-            <ChevronLeft className="-mx-1 size-4 shrink-0" />
-            <p>{previous.title}</p>
-          </div>
-          <p className="text-muted-foreground">{previous.description}</p>
-        </a>
-      ) : (
-        <div />
-      )}
-      {next && (
-        <a href={next.url} className={`${card} text-end`}>
-          <div className="inline-flex items-center gap-1.5 font-medium flex-row-reverse">
-            <ChevronRight className="-mx-1 size-4 shrink-0" />
-            <p>{next.title}</p>
-          </div>
-          <p className="text-muted-foreground">{next.description}</p>
-        </a>
-      )}
-    </div>
+    <>
+      {page && <OpenGraph path={hrefOf(page)} locale="en" image={SITE_IMAGE.en} />}
+      <blocks.Page {...props} />
+    </>
   )
 }
 
-export function DocsPage({ page }: { page: Page }) {
-  const markdownUrl = `/llms.mdx${page.url}.md`
-  return (
-    <DocsShell page={page} toc={<Toc toc={page.toc} />}>
-      {/* hoisted into <head> by React */}
-      <OpenGraph
-        path={page.url}
-        locale="en"
-        image={{ path: pageImageUrl(page.url), width: 1200, height: 630, alt: `${page.title} — ${appName}: ${page.description}`, type: 'image/png' }}
-      />
-      <article
-        id="nd-page"
-        className="flex flex-col min-w-0 w-full max-w-[900px] px-4 py-6 gap-4 md:px-6 md:pt-8 xl:px-8 xl:pt-14 md:in-data-sidebar-collapsed:pt-16 xl:in-data-sidebar-collapsed:pt-14"
-      >
-        <h1 className="text-[1.75em] font-semibold">{page.title}</h1>
-        <p className="text-lg text-muted-foreground mb-0">{page.description}</p>
-        <div className="flex flex-row gap-2 items-center border-b pb-6">
-          <button type="button" data-copy-markdown={markdownUrl} aria-live="polite" className={`${secondaryButton} [&_svg]:size-3.5 [&_svg]:text-muted-foreground`}>
-            <Copy />
-            <span data-label>Copy Markdown</span>
-          </button>
-          <OpenMenu page={page} markdownUrl={markdownUrl} />
-        </div>
-        <div className="prose flex-1">
-          <page.Content components={mdxComponents} />
-        </div>
-        <Footer page={page} />
-      </article>
-    </DocsShell>
-  )
-}
+export const components: Partial<DocsComponents> = { ...blocks, Page, Link, Bookmark }

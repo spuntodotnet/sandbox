@@ -17,13 +17,13 @@ README.md says what is where.
 - What the standalone product needs from a box goes through the **bootstrap and MMDS**
   (`src/daemon/guest.ts`, `setGuestData`), never through the init.
 - The engine is a process-wide singleton configured by the environment: one engine per machine.
-- **Traces** (`src/engine/trace.ts`, `docs/content/docs/tracing.mdx`): against `@opentelemetry/api` only,
+- **Traces** (`src/engine/trace.ts`, the « Traces » page of the docs): against `@opentelemetry/api` only,
   never an SDK. What an operation waits for is `engine.<op>`; what goes on after its answer is a root of
   its own (`sandbox.<what>`, linked, its id given back as `asyncTraceId`). Span names, attributes and
   `asyncTraceId` are a contract with Spunto's daemon: add, don't rename. No span for what is polled
   (`describe`, `list`…) nor on timers (`detached`).
 - Comments say why, in the voice of the existing code; `§ n` refers to the design notes (Spunto's
-  RFC 0039), summarized in `docs/content/docs/design.mdx`.
+  RFC 0039), summarized in the « Design notes » page of the docs.
 
 ## Working on it
 
@@ -44,7 +44,7 @@ process-compose: `pc attach`, `pc process logs site|docs -f`):
 
 | | |
 |---|---|
-| `:3000` | **the build**, as sandbox.spunto.net serves it (`docs/dist/static` + `install.sh`, `scripts/serve.mjs`): the link to give the human who tests. Rebuilt by `scripts/start.sh` when `docs/` or `install.sh` changed, and at the end of each turn (Stop hook) |
+| `:3000` | **the build**, as sandbox.spunto.net serves it (`boiler start` on `docs/dist`, `install.sh` served by it; the docs from the snapshot unless `CMS_API_KEY` is set): the link to give the human who tests. Rebuilt by `scripts/start.sh` when `docs/` or `install.sh` changed, and at the end of each turn (Stop hook) |
 | `:5173` | Vite's dev server, hot reload: to iterate |
 
 The home (`/`) changes **here**: its words, links and figures (each a `Fact` with its source, English and French)
@@ -58,16 +58,18 @@ only); `<html lang>`, canonical, `hreflang`, Open Graph and the JSON-LD (`docs/c
 `json-ld.tsx`) are absolute on `siteUrl` (`docs/lib/shared.ts`), never on the request's host. The Open Graph cards are
 `docs/public/og.png` (English) and `og-fr.png` (French, served on `/fr`), made from `docs/components/og-card.tsx` by
 `npm run og-image` (headless Chrome; commit the PNGs).
-`docs/lib/seo.test.ts` and `open-graph.test.ts` read the build: `npm run build` before `npm test` in `docs/`.
+`docs/lib/seo.test.ts` and `open-graph.test.ts` read the build served (`npm test` in `docs/` builds first).
 
-The site is a **Spunto Boiler** app exported as files (`boiler({ export })`, https://boiler.spunto.net/docs/static-export):
-`docs/app.tsx` its routes (every one a GET: the pages, `/api/search`, `llms.txt`, each page's `.md`, its Open Graph
-image, the sitemap), `docs/lib/docs.ts` the pages (`content/docs/**/*.mdx`, ordered by their `meta.json` as fumadocs
-read them), `docs/components/` fumadocs' look written again on the design system's tokens (`docs/global.css`).
-`vite build` writes `docs/dist/static`, which nginx serves as it is (`Dockerfile`, `docs/nginx.conf`): a page is
-`docs/cli.html`, a click fetches `docs/cli.rsc.txt` and swaps the page without reloading it. Nothing runs on a server: no
-server action, no route other than GET (the build says so if one appears). The few client components: the search,
-the table of contents, the RUM, the videos, and `components/interactions.tsx` for the buttons the server draws.
+The site is a **Spunto Boiler** app on a Node server (`boiler start`, the Cloud site's model: `spuntodotnet/cloud`, `site/`):
+`docs/app.tsx` its routes (the home, `/docs` by `docsRoutes()` of `@spunto/boiler/docs`, `llms.txt`, each page's `.md`,
+the sitemap), `docs/lib/server.ts` what nginx did (`/healthz`, `/install.sh`, the RUM's `/o2/…`), `docs/components/docs-page.tsx`
+the design system's docs look (`@spunto/design-system/boiler`) with the « From zero » videos as `embed` blocks. The
+**documentation is written in Spunto CMS** (the list « Doc Sandbox » of the Work space, MCP `spunto-cms`), not in the
+repository: `docs/lib/docs.ts` reads it with `CMS_API_KEY` (a reader's key, a secret of the service `site`; refreshed every
+5 minutes, so publishing a page is enough), else the snapshot `docs/content/docs.json` (the tests, the image without a
+key, a worker): `cd docs && CMS_API_KEY=… npm run docs:snapshot` rewrites it. `DOCS_SOURCE=snapshot` forces it. `vite build`
+writes `docs/dist`, `npm test` builds then serves it as production does (`docs/lib/built-site.ts`) to check it.
+Server action: none; the client components are the RUM, the videos and `components/interactions.tsx` (the theme).
 
 A worker has **no KVM**: the daemon and boxes run on a throwaway GCP machine — `scripts/up.sh` then
 `scripts/try.sh` (above). gcloud is signed in by `scripts/start.sh` as `sandbox-e2e`, a service account that may
@@ -81,11 +83,9 @@ The RUM of Spunto Cloud's observability (https://cloud.spunto.net, org « Hammer
 views, clicks, errors, replays (inputs masked), and `video: play` / `video: ended` actions on the « From zero » chapters,
 service `sandbox-docs`, `env` always `production`. Nothing in the code: the console sets `SPUNTO_RUM_SITE` (the gate,
 `otel.cloud.spunto.net`), `SPUNTO_RUM_CLIENT_TOKEN` (a public `scr_…` token) and `SPUNTO_RUM_APPLICATION_ID` in the
-service; at startup `docs/nginx-rum.sh` (the image's `/docker-entrypoint.d/40-rum.sh`) writes them in
-`/etc/nginx/rum.conf`. The page fetches `GET /o2/config` (the token and the application; 204 without the variables:
+service, which `docs/lib/server.ts` reads. The page fetches `GET /o2/config` (the token and the application; 204 without the variables:
 locally, on a worker, under `vite dev`, nothing is sent), then writes to `/o2/rum/v1/<org>/<stream>` on the site
-itself, relayed to `https://<SPUNTO_RUM_SITE>/rum/…` by `docs/nginx.conf` (and `scripts/serve.mjs` on a worker, if
-given the variables) with the browser's `Origin`: the gate takes the token only from the service's addresses
+itself, relayed to `https://<SPUNTO_RUM_SITE>/rum/…` by `docs/lib/server.ts` with the browser's `Origin`: the gate takes the token only from the service's addresses
 (sandbox.spunto.net, its `*.cloud.spunto.net` host), 403 otherwise. No geolocation (no visitor's address is sent).
 
 ## Releases
