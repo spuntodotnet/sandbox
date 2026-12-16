@@ -1,9 +1,11 @@
-import { type DocsComponents } from '@spunto/boiler/docs'
+import { type DocNode, docSections, type DocsComponents } from '@spunto/boiler/docs'
 import { docsComponents } from '@spunto/design-system/boiler'
+import { DocsLayout, DocsNav, DocsPageHeader, DocsPager, DocsProse, DocsToc } from '@spunto/design-system/docs'
 import type { ComponentProps } from 'react'
 import { hrefOf } from '../lib/docs'
 import { siteUrl } from '../lib/shared'
 import { ChapterVideo } from './chapter-video'
+import { DocsSearch } from './docs-search'
 import { OpenGraph, SITE_IMAGE } from './open-graph'
 
 // The docs (`docsRoutes()` in app.tsx) drawn by the design system: its blocks (`docsComponents()`: snippets coloured on
@@ -30,14 +32,49 @@ function Bookmark({ href, title }: { href: string; title: string }) {
   return video ? <ChapterVideo id={video[1]!} title={title} /> : <blocks.Bookmark href={href} title={title} />
 }
 
-/** The design system's page, with what search engines and shares read of it (components/open-graph.tsx). */
-function Page(props: ComponentProps<typeof blocks.Page>) {
-  const { page } = props.view
+const SEARCH = { search: 'Search', placeholder: 'Search a page, a word…', empty: 'Nothing found.', results: 'Pages' }
+
+/** The tree in the sections the CMS gives the pages (Get started, Concepts…): the design system's page folds it into one. */
+function Navigation({ view, current }: { view: ComponentProps<DocsComponents['Page']>['view']; current?: string }) {
+  const item = (n: DocNode): ComponentProps<typeof DocsNav>['sections'][number]['items'][number] => ({
+    label: n.title,
+    href: hrefOf(n),
+    active: n.id === current,
+    items: n.children.map(item),
+  })
+  const sections = docSections(view.docs.tree).map((s) => ({ title: s.title ?? undefined, items: s.nodes.map(item) }))
+  return <DocsNav label="Documentation" collapsible={false} counts={false} top={<DocsSearch base={view.base} labels={SEARCH} />} sections={sections} />
+}
+
+/** The page: the design system's frame, with the sections in the sidebar, and what search engines and shares read of it
+    (components/open-graph.tsx). */
+function Page({ view, body }: ComponentProps<DocsComponents['Page']>) {
+  const { page, docs } = view
+  const link = (n: DocNode | null) => n && { label: n.title, href: hrefOf(n), kicker: docs.tree.find(function holds(t: DocNode): boolean { return t.id === n.id || t.children.some(holds) })?.section ?? undefined }
+  const toc = view.headings.filter((h) => h.level <= 3).map((h) => ({ id: h.anchor, text: h.text, level: h.level }))
   return (
-    <>
+    <DocsLayout drawerLabel={page?.title ?? 'Documentation'} nav={<Navigation view={view} current={page?.id} />} toc={toc.length > 1 ? <DocsToc headings={toc} label="On this page" /> : undefined}>
       {page && <OpenGraph path={hrefOf(page)} locale="en" image={SITE_IMAGE.en} />}
-      <blocks.Page {...props} />
-    </>
+      <article>
+        {page ? (
+          <>
+            <DocsPageHeader
+              kicker={view.breadcrumbs.length ? undefined : (docs.tree.find((t) => t.id === page.id)?.section ?? page.section ?? undefined)}
+              title={page.title}
+              lead={page.description ?? undefined}
+              breadcrumbs={view.breadcrumbs.map((n) => ({ label: n.title, href: hrefOf(n) }))}
+            />
+            <DocsProse>{body}</DocsProse>
+            <DocsPager prev={link(view.prev)} next={link(view.next)} labels={{ previous: 'Previous', next: 'Next' }} />
+          </>
+        ) : (
+          <div className="rounded-xl border border-dashed border-border px-6 py-12 text-center">
+            <h1 className="font-display text-2xl tracking-tight text-foreground">Page not found</h1>
+            <p className="mt-2 text-sm text-muted-foreground">It may have been unpublished or renamed. The pages of the docs are on the left.</p>
+          </div>
+        )}
+      </article>
+    </DocsLayout>
   )
 }
 
