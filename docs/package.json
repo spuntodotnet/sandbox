@@ -20,7 +20,7 @@
     "@spunto/boiler": "^0.16.0",
     "@spunto/design-system": "^0.117.0",
     "hono": "^4.13.23",
-    "lucide-react": "^1.71.0",
+    "lucide-react": "^1.91.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "shiki": "^4.6.1",
@@ -32,10 +32,10 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@types/three": "^0.187.0",
-    "playwright": "^1.65.2",
+    "playwright": "^1.66.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9",
-    "vite": "^8.4.1",
+    "vite": "^8.4.2",
     "vitest": "^4.1.12"
   }
 }
