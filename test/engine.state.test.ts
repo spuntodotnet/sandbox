@@ -1126,6 +1126,70 @@ describe("Firecracker backend — memory (RFC 0039 § 15)", () => {
     expect(readFileSync(join(STATE, "exited.sh"), "utf8")).toContain("$SERVICE_RESULT")
   })
 
+  it("a manual kill -9 is an error without a reason; a stop, a pause or a destroy asked for never says oom_killed, even when systemd ends the VMM by SIGKILL", async () => {
+    const run = process.env.SPUNTO_FC_RUN!
+    const stillStopped = async (h: string) => {
+      const d = await fc.describe({ handle: h })
+      expect(d.reason).toBeUndefined()
+      expect(d.reasonAt).toBeUndefined()
+      expect(d.state).not.toBe("error")
+      expect(registry().vms[h]?.died).toBeUndefined()
+      return d
+    }
+    // What ExecStopPost writes while systemd ends a unit the daemon stops: SIGKILL after the stop's timeout.
+    const killedOnStop = (h: string, line: string) => {
+      host.onCommand = (c) => {
+        if (c.startsWith("systemctl stop") && c.includes(h)) writeFileSync(join(run, `${h}.exit`), line)
+      }
+    }
+    const boot = async (h: string, net: number) => {
+      writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: { [h]: vm(h, net, "nano") }, templates: {}, images: {}, builds: {} }))
+      _test.restart()
+      await fc.start({ handle: h })
+    }
+    try {
+      // 0. kill -9 by hand: still an error with its exit, no reason.
+      await boot("sbx-k0", 30)
+      host.active.delete("spunto-fc-sbx-k0")
+      writeFileSync(join(run, "sbx-k0.exit"), "signal killed KILL 0\n")
+      expect(await fc.describe({ handle: "sbx-k0" })).toMatchObject({ state: "error", exit: "signal" })
+      expect((await fc.describe({ handle: "sbx-k0" })).reason).toBeUndefined()
+
+      for (const line of ["timeout killed KILL 0\n", "signal killed KILL 0\n", "exit-code exited 137 0\n", "oom-kill killed KILL 1\n"]) {
+        // 1. stop
+        await boot("sbx-k1", 31)
+        killedOnStop("sbx-k1", line)
+        await fc.stop({ handle: "sbx-k1" })
+        await until(() => registry().vms["sbx-k1"].state === "stopped")
+        host.onCommand = null
+        expect(existsSync(join(run, "sbx-k1.exit"))).toBe(false)
+        expect(await stillStopped("sbx-k1")).toMatchObject({ state: "stopped" })
+        // then a start: no stale record turns the next end into an error
+        await fc.start({ handle: "sbx-k1" })
+        const d = await fc.describe({ handle: "sbx-k1" })
+        expect(d.state).toBe("running")
+        expect(d.reason).toBeUndefined()
+        // 2. pause (its VMM ended by SIGKILL while the RAM is written, or its fallback clean shutdown)
+        await boot("sbx-k2", 32)
+        killedOnStop("sbx-k2", line)
+        await fc.pause({ handle: "sbx-k2" })
+        await until(() => registry().vms["sbx-k2"].state === "stopped")
+        host.onCommand = null
+        expect(existsSync(join(run, "sbx-k2.exit"))).toBe(false)
+        await stillStopped("sbx-k2")
+        // 3. destroy of a running box
+        await boot("sbx-k3", 33)
+        killedOnStop("sbx-k3", line)
+        await fc.destroy({ handle: "sbx-k3" })
+        await until(() => !registry().vms["sbx-k3"])
+        host.onCommand = null
+        expect(await fc.describe({ handle: "sbx-k3" })).toMatchObject({ state: "missing" })
+      }
+    } finally {
+      host.onCommand = null
+    }
+  })
+
   it("a box the OOM killer took is an error that says so — and a start brings it back", async () => {
     const h = "sbx-m2"
     writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: { [h]: vm(h, 21) }, templates: {}, images: {} }))
@@ -1137,7 +1201,8 @@ describe("Firecracker backend — memory (RFC 0039 § 15)", () => {
     writeFileSync(join(process.env.SPUNTO_FC_RUN!, `${h}.exit`), "oom-kill killed KILL\n")
     host.active.delete(`spunto-fc-${h}`)
     const d = await fc.describe({ handle: h })
-    expect(d).toMatchObject({ state: "error", exit: "oom-kill" })
+    expect(d).toMatchObject({ state: "error", exit: "oom-kill", reason: "oom_killed" })
+    expect(d.reasonAt).toMatch(/^\d{4}-\d\d-\d\dT/)
     expect(d.detail).toMatch(/lack of memory.*vms\.slice/)
 
     // Settled in the registry: no more `running`, so no more counted by the admission — the record
@@ -1150,6 +1215,16 @@ describe("Firecracker backend — memory (RFC 0039 § 15)", () => {
     // Another end on its own: an error too, its result in it. A clean one: just stopped.
     writeFileSync(join(process.env.SPUNTO_FC_RUN!, `${h}.exit`), "signal killed SEGV\n")
     expect(deathOf(h)?.detail).toMatch(/ended on its own \(signal, killed SEGV\)/)
+    expect(deathOf(h)?.reason).toBeUndefined()
+    // A SIGKILL alone (kill -9 by hand) is no proof of an OOM: an error as before, without a reason.
+    writeFileSync(join(process.env.SPUNTO_FC_RUN!, `${h}.exit`), "signal killed KILL 0\n")
+    expect(deathOf(h)).toMatchObject({ result: "signal" })
+    expect(deathOf(h)?.reason).toBeUndefined()
+    writeFileSync(join(process.env.SPUNTO_FC_RUN!, `${h}.exit`), "exit-code exited 137\n")
+    expect(deathOf(h)?.reason).toBeUndefined()
+    // systemd missed it, the unit cgroup's counter did not (fourth field)
+    writeFileSync(join(process.env.SPUNTO_FC_RUN!, `${h}.exit`), "signal killed KILL 1\n")
+    expect(deathOf(h)?.reason).toBe("oom_killed")
     writeFileSync(join(process.env.SPUNTO_FC_RUN!, `${h}.exit`), "success exited 0\n")
     expect(deathOf(h)).toBeUndefined()
 

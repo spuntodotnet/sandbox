@@ -254,7 +254,7 @@ export const engine: Engine = {
     await settleIfDead(vm)
     // Killed (the OOM killer, a crash): an error that says why — the platform shows it and offers
     // a start, instead of a box `starting` forever. Without a record (a reboot): just stopped.
-    if (vm.state === "stopped" && vm.died) return { state: "error", detail: vm.died.detail, exit: vm.died.result, ...extra }
+    if (vm.state === "stopped" && vm.died) return { state: "error", detail: vm.died.detail, exit: vm.died.result, ...(vm.died.reason ? { reason: vm.died.reason, ...(vm.died.at ? { reasonAt: vm.died.at } : {}) } : {}), ...extra }
     if (vm.state === "stopped") {
       const detail = canLoad(vm.snapshot) ? "memory saved — a start resumes it" : vm.stoppedWhy ? `powered off: ${vm.stoppedWhy} — a start boots it` : "powered off — a start boots it"
       return { state: "stopped", detail, ...extra }

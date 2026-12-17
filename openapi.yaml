@@ -45,6 +45,8 @@ components:
         state: { type: string, enum: [creating, running, stopped, missing, error] }
         detail: { type: string, example: "memory saved — a start resumes it" }
         transition: { type: string, enum: [pausing, stopping], description: "a pause or a stop still under way (state already says stopped)" }
+        reason: { type: string, enum: [oom_killed], description: "why its VMM ended on its own, when known: the kernel's OOM killer took it, proven by systemd's oom-kill result or the unit cgroup's oom_kill counter (state error, exit says how). Absent otherwise — a SIGKILL alone (kill -9, a stop's timeout) is no proof, and a stop, pause or destroy asked for never has one; ignore values you do not know" }
+        reasonAt: { type: string, format: date-time, description: "when it ended, with reason" }
         ram: { type: string, enum: [saved, none], description: "saved: a start resumes it, processes and all" }
         env: { type: object, additionalProperties: { type: string }, description: "names only: values never leave the daemon" }
         labels: { type: object, additionalProperties: { type: string } }

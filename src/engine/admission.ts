@@ -5,6 +5,7 @@ import { run } from "./host-commands"
 import { reg } from "./registry"
 import { step } from "./trace"
 import { settleDeadVms } from "./vmm"
+import { memAvailableOf, oomKillsOf } from "./oom"
 
 /**
  * What a box needs free to start, in MiB: an eighth of its RAM, 1 GiB at least
@@ -50,10 +51,15 @@ export async function memoryNow() {
   } catch {}
   let hostAvailable: number | undefined
   try {
-    hostAvailable = Number(/^MemAvailable:\s+(\d+) kB$/m.exec(readFileSync(MEMINFO, "utf8"))?.[1]) * 1024 || undefined
+    hostAvailable = memAvailableOf(readFileSync(MEMINFO, "utf8")) || undefined
+  } catch {}
+  // The kernel's count of kills in the slice since it exists (boot): undefined when unreadable.
+  let oomKills: number | undefined
+  try {
+    if (cg) oomKills = oomKillsOf(readFileSync(`${CGROUP_ROOT}${cg}/memory.events`, "utf8"))
   } catch {}
   // An empty slice is not loaded: no current usage, its ceiling still set.
-  return { sliceMax: num(prop("MemoryMax")), sliceCurrent: num(prop("MemoryCurrent")) ?? 0, droppable, hostAvailable }
+  return { oomKills, sliceMax: num(prop("MemoryMax")), sliceCurrent: num(prop("MemoryCurrent")) ?? 0, droppable, hostAvailable }
 }
 
 /**

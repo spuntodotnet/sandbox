@@ -1,6 +1,6 @@
 import { kernelId } from "./host"
 import { randomBytes } from "node:crypto"
-import { existsSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs"
 
 import http from "node:http"
 import { SandboxError } from "./types"
@@ -13,6 +13,7 @@ import { Snapshot, Vm, reg, save } from "./registry"
 import { dev, ds } from "./zfs"
 import { devicesOf, drivesOf, preambleOf } from "./volumes"
 import { idleReclaimOf } from "./reclaim"
+import { stopReasonOf, type StopReason } from "./oom"
 import { step, stepOf } from "./trace"
 
 // ── Firecracker API (HTTP over the box's unix socket) ───────────────────────
@@ -84,7 +85,9 @@ exec ip netns exec "$1" unshare --mount --propagation private sh -ec '
  * would be gone with it.
  */
 export const EXITED = `#!/bin/sh
-printf '%s %s %s\\n' "$SERVICE_RESULT" "$EXIT_CODE" "$EXIT_STATUS" > "$1"
+cg=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)
+oom=$(sed -n 's/^oom_kill //p' "/sys/fs/cgroup$cg/memory.events" 2>/dev/null)
+printf '%s %s %s %s\\n' "$SERVICE_RESULT" "$EXIT_CODE" "$EXIT_STATUS" "\${oom:-0}" > "$1"
 `
 export const exitFileOf = (handle: string) => `${RUN}/${handle}.exit`
 
@@ -395,22 +398,29 @@ export const stopVmm = stepOf("vmm.stop", (handle: string) => ({ "sandbox.handle
  * Why a box's VMM is gone when nobody stopped it, from its unit's `ExecStopPost` (`EXITED`) — or
  * undefined: no record (a host reboot, an older daemon's unit), or a clean exit.
  */
-export function deathOf(handle: string): { result: string; detail: string } | undefined {
+export function deathOf(handle: string): { result: string; detail: string; reason?: StopReason; at?: string } | undefined {
   let line: string
+  let at: string | undefined
   try {
     line = readFileSync(exitFileOf(handle), "utf8").trim()
+    // Written when the unit ended: the moment, for a box found dead long after.
+    at = statSync(exitFileOf(handle)).mtime.toISOString()
   } catch {
     return undefined
   }
-  const [result = "", code = "", status = ""] = line.split(/\s+/)
+  // The fourth field (the unit cgroup's `oom_kill`) is absent from a record of an older daemon's script.
+  const [result = "", code = "", status = "", oom = ""] = line.split(/\s+/)
   if (!result || result === "success") return undefined
-  if (result === "oom-kill") {
+  const reason = stopReasonOf({ result, code, status, oomKills: Number(oom) || 0 })
+  if (reason === "oom_killed") {
     return {
       result,
+      reason,
+      at,
       detail: `killed for lack of memory (OOM): the memory this machine gives its sandboxes (${SLICE}) was full — start it again once there is room, or on another machine`,
     }
   }
-  return { result, detail: `the microVM ended on its own (${result}${code ? `, ${code}${status ? ` ${status}` : ""}` : ""}) — journalctl -u ${unitOf(handle)}` }
+  return { result, at, detail: `the microVM ended on its own (${result}${code ? `, ${code}${status ? ` ${status}` : ""}` : ""}) — journalctl -u ${unitOf(handle)}` }
 }
 
 /**

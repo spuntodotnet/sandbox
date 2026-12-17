@@ -2,6 +2,7 @@
 # Install this tree (npm run build) on the machine of scripts/up.sh, and open a shell there:
 #   scripts/try.sh            build, copy, install, then `ssh`
 #   scripts/try.sh -- <cmd>   the same, then run <cmd> on it (as root)
+# Check that a stop/destroy never says oom_killed: scp scripts/e2e/no-oom-reason.sh there, then scripts/try.sh -- bash /tmp/sbx/no-oom-reason.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PROJECT=${FC_E2E_PROJECT:-mythic-emissary-382620}
