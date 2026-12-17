@@ -58,7 +58,7 @@ export { netOf, uplinkAddresses, tapOwnerOf, netShaping, netClassOf, redirectsTo
 export { GUEST_INIT, UNPACK_INIT } from "./guest"
 export { IMAGE_REF, ConsoleTail, repositoryOf, registryOf, checkRegistryAuth, dockerConfigOf, refusalOf, scrub } from "./images"
 export { BALLOON, kernelArgs, deathOf, setGuestData, pageReportingOrder, DEFAULT_PAGE_REPORTING_ORDER } from "./vmm"
-export { idleReclaimOf, idleReclaimEvery, idleReclaimFloorMib } from "./reclaim"
+export { idleReclaimOf, idleReclaimEvery, idleReclaimFloorMib, idleReclaimCooldown } from "./reclaim"
 export { admitMibFor, memoryRoom, droppableCache, overcommitRatio, announcedFits } from "./admission"
 export { scratchProblem, inMem, vmmPath } from "./memory"
 export { canLoad, sameKernel, ramKindOf, migrateLegacyMemory } from "./snapshots"

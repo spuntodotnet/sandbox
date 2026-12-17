@@ -9312,21 +9312,60 @@
        ],
        [
         {
-         "text": "seconds between two looks of a loop in each new box (started by the bootstrap's preamble) that drops the guest's clean page cache ("
+         "text": "seconds between two looks of a loop in each new box (started by the bootstrap's preamble; one per box, its pid in "
+        },
+        {
+         "text": "/run/spunto/reclaim.pid",
+         "code": true
+        },
+        {
+         "text": ", so a bootstrap that restarts does not add one) that drops the guest's clean page cache ("
         },
         {
          "text": "drop_caches=1",
          "code": true
         },
         {
-         "text": ") when the box is idle: 1-minute load under 0.10 and more than "
+         "text": ", no "
+        },
+        {
+         "text": "sync",
+         "code": true
+        },
+        {
+         "text": ") when the box is idle: 1-minute load under 0.10, more than "
         },
         {
          "text": "SPUNTO_FC_IDLE_RECLAIM_MIN_MB",
          "code": true
         },
         {
-         "text": " of file pages. At least 60. Costs a cold read after an idle spell, never touches a process. Only boxes that boot after the setting have it."
+         "text": " of file pages and under 32 MiB of Dirty+Writeback. At least 60. It logs a line at start and one per drop in "
+        },
+        {
+         "text": "/var/log/spunto-bootstrap.log",
+         "code": true
+        },
+        {
+         "text": ". Costs a cold read after an idle spell, never touches a process. Only boxes that boot after the setting have it."
+        }
+       ]
+      ],
+      [
+       [
+        {
+         "text": "SPUNTO_FC_IDLE_RECLAIM_COOLDOWN",
+         "code": true
+        }
+       ],
+       [
+        {
+         "text": "1800"
+        }
+       ],
+       [
+        {
+         "text": "seconds the loop waits after a drop before it looks again (a CI job between two steps looks idle). 0 = no wait."
         }
        ]
       ],
@@ -9370,6 +9409,47 @@
         }
        ]
       ]
+     ]
+    },
+    {
+     "type": "paragraph",
+     "indent": 0,
+     "text": [
+      {
+       "text": "A box restored from a snapshot keeps what it had",
+       "bold": true
+      },
+      {
+       "text": ": the page reporting order of the kernel line it was booted with, and its reclaim loop as it was (same interval, floor and cooldown, same pid file, since "
+      },
+      {
+       "text": "/run",
+       "code": true
+      },
+      {
+       "text": " comes back with the RAM). A new setting reaches it only after a cold boot (stop, then start without a snapshot, or a rebuild). To try the loop on one box: set "
+      },
+      {
+       "text": "SPUNTO_FC_IDLE_RECLAIM",
+       "code": true
+      },
+      {
+       "text": " in the unit of one machine's daemon (test-2), create a box and read "
+      },
+      {
+       "text": "/var/log/spunto-bootstrap.log",
+       "code": true
+      },
+      {
+       "text": "; "
+      },
+      {
+       "text": "scripts/e2e/memory-and-disks.sh",
+       "code": true
+      },
+      {
+       "text": " checks it."
+      }
      ]
     },
     {
