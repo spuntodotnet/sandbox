@@ -110,6 +110,11 @@ export async function boxUsage(): Promise<Record<string, BoxUsage>> {
   return out
 }
 
+/** `MemoryMax` (bytes) as a whole number of MiB; undefined when there is no finite ceiling. */
+export function sliceMaxMb(max: number | undefined): number | undefined {
+  return max !== undefined && Number.isFinite(max) && max > 0 ? Math.round(max / 1024 ** 2) : undefined
+}
+
 /** What a machine reports about itself: the backend and its boxes. */
 export async function firecrackerHostInfo() {
   const vms = Object.values(reg().vms)
@@ -134,6 +139,8 @@ export async function firecrackerHostInfo() {
     vmsSliceMemoryMb: sliceMemory ? Math.round(sliceMemory / 1024 ** 2) : undefined,
     /** What the boxes really hold: the slice without the page cache the kernel drops before an OOM. */
     vmsSliceRamMb: sliceMemory ? Math.round(Math.max(0, sliceMemory - (m.droppable ?? 0)) / 1024 ** 2) : undefined,
+    /** The ceiling of `vms.slice` (`MemoryMax`), MiB; absent when it is `infinity`, unset or unreadable. */
+    vmsSliceMaxMb: sliceMaxMb(m.sliceMax),
     /** Each box's ceiling, each way, and what they share when the machine's part is full (§ 22). */
     network: shaping ? { perBoxMbit: shaping.ceil, totalMbit: shaping.total, smtp: process.env.SPUNTO_FC_SMTP === "open" ? "open" : "closed" } : undefined,
     maxDiskGb: maxDiskGb(),

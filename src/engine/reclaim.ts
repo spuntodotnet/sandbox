@@ -49,13 +49,24 @@ export function idleReclaimCooldown(raw = process.env.SPUNTO_FC_IDLE_RECLAIM_COO
 export const IDLE_RECLAIM_MAX_DIRTY_MIB = 32
 
 /**
+ * The shell that prints the one line of a reclaim pass (variables of the loop: `f`/`g` = file pages in kB
+ * before/after, `t0`/`t1` = /proc/uptime before/after). The figure is `Active(file)+Inactive(file)` of
+ * /proc/meminfo, not `Cached` (tmpfs and shared memory count there and a drop cannot free them).
+ * Line: `[spunto-reclaim] box=<hostname> freed=<MiB> file_before=<MiB> file_after=<MiB> took=<ms>ms`.
+ * It goes to /dev/console: the box's serial console, i.e. the journal of the unit `spunto-fc-<handle>` on
+ * the host (`journalctl -u spunto-fc-<handle>`), and to the box's /var/log/spunto-bootstrap.log.
+ */
+export const RECLAIM_LINE =
+  'u0=${t0%.*}${t0#*.}; u1=${t1%.*}${t1#*.}; echo "[spunto-reclaim] box=$(hostname) freed=$(((f - g) / 1024))MiB file_before=$((f / 1024))MiB file_after=$((g / 1024))MiB took=$(((u1 - u0) * 10))ms"'
+
+/**
  * The preamble that starts the loop, `""` when it is off. Idle = the 1-minute load average under 0.10
  * (`0.0x`) at the time of the look, `Active(file)+Inactive(file)` over the floor (not `Cached`, which
  * counts tmpfs and shared memory that `drop_caches` cannot free), and `Dirty`+`Writeback` under
  * 32 MiB (`IDLE_RECLAIM_MAX_DIRTY_MIB`). No `sync`: `drop_caches=1` frees clean pages only. After a drop it sleeps the
  * cooldown. One loop per box: its pid is in /run/spunto/reclaim.pid, and a bootstrap that starts again
  * (the init restarts it when it exits) finds the loop alive and starts none. It logs to the bootstrap's
- * log (a line at start, one per drop). A missing /proc skips the look, the loop goes on. Busybox's
+ * log (a line at start, one per drop, `RECLAIM_LINE`, also on the console). A missing /proc skips the look, the loop goes on. Busybox's
  * applets only; a detached subshell, started again by the bootstrap after a new identity stops it.
  */
 export function idleReclaimOf(env: { every?: number; floorMib?: number; cooldown?: number } = {}): string {
@@ -81,8 +92,14 @@ export function idleReclaimOf(env: { every?: number; floorMib?: number; cooldown
     "  f=0; d=0; while read k v _; do case $k in 'Active(file):'|'Inactive(file):') f=$((f + v)) ;; 'Dirty:'|'Writeback:') d=$((d + v)) ;; esac; done < /proc/meminfo",
     `  [ "$f" -ge ${floorKb} ] || continue`,
     `  [ "$d" -le ${dirtyKb} ] || continue`,
+    "  read t0 _ < /proc/uptime",
     "  echo 1 > /proc/sys/vm/drop_caches || continue",
-    `  echo "[spunto-reclaim] dropped: file cache $((f / 1024)) MiB, dirty $((d / 1024)) MiB, load $l1; next look in ${cooldown}s"`,
+    "  read t1 _ < /proc/uptime",
+    "  g=0; while read k v _; do case $k in 'Active(file):'|'Inactive(file):') g=$((g + v)) ;; esac; done < /proc/meminfo",
+    // /proc/uptime is "secs.cc" (centiseconds): drop the dot, ×10 = ms (10 ms resolution).
+    `  m="$(${RECLAIM_LINE})"`,
+    '  echo "$m"; echo "$m" > /dev/console 2>/dev/null',
+    `  echo "[spunto-reclaim] dirty $((d / 1024)) MiB, load $l1; next look in ${cooldown}s"`,
     `  [ ${cooldown} -gt 0 ] && $B sleep ${cooldown}`,
     "done",
     ") < /dev/null >> /var/log/spunto-bootstrap.log 2>&1 &",
