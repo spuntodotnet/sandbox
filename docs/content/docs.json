@@ -9262,6 +9262,134 @@
       [
        [
         {
+         "text": "SPUNTO_FC_PAGE_REPORTING_ORDER",
+         "code": true
+        }
+       ],
+       [
+        {
+         "text": "5"
+        }
+       ],
+       [
+        {
+         "text": "the smallest free block (buddy order, 0 to 10) the guest reports to the balloon, set on the kernel's command line as "
+        },
+        {
+         "text": "page_reporting.page_reporting_order",
+         "code": true
+        },
+        {
+         "text": ". The kernel's own default is 9 (2 MiB blocks), which leaves a busy box's fragmented free memory resident on the host; 5 (128 KiB) gives it back (a box measured at 7.26 GB of host RSS went to 3.5 GB). Anything but an integer from 0 to 10 is 5. Read when a box "
+        },
+        {
+         "text": "boots",
+         "code": true
+        },
+        {
+         "text": ": a box already running, or restored from a memory snapshot taken before, keeps its order until its next cold boot. Ignored when "
+        },
+        {
+         "text": "SPUNTO_FC_FREE_PAGE_REPORTING=0",
+         "code": true
+        },
+        {
+         "text": "."
+        }
+       ]
+      ],
+      [
+       [
+        {
+         "text": "SPUNTO_FC_IDLE_RECLAIM",
+         "code": true
+        }
+       ],
+       [
+        {
+         "text": "0 (off)"
+        }
+       ],
+       [
+        {
+         "text": "seconds between two looks of a loop in each new box (started by the bootstrap's preamble; one per box, its pid in "
+        },
+        {
+         "text": "/run/spunto/reclaim.pid",
+         "code": true
+        },
+        {
+         "text": ", so a bootstrap that restarts does not add one) that drops the guest's clean page cache ("
+        },
+        {
+         "text": "drop_caches=1",
+         "code": true
+        },
+        {
+         "text": ", no "
+        },
+        {
+         "text": "sync",
+         "code": true
+        },
+        {
+         "text": ") when the box is idle: 1-minute load under 0.10, more than "
+        },
+        {
+         "text": "SPUNTO_FC_IDLE_RECLAIM_MIN_MB",
+         "code": true
+        },
+        {
+         "text": " of file pages and under 32 MiB of Dirty+Writeback. At least 60. It logs a line at start and one per drop in "
+        },
+        {
+         "text": "/var/log/spunto-bootstrap.log",
+         "code": true
+        },
+        {
+         "text": ". Costs a cold read after an idle spell, never touches a process. Only boxes that boot after the setting have it."
+        }
+       ]
+      ],
+      [
+       [
+        {
+         "text": "SPUNTO_FC_IDLE_RECLAIM_COOLDOWN",
+         "code": true
+        }
+       ],
+       [
+        {
+         "text": "1800"
+        }
+       ],
+       [
+        {
+         "text": "seconds the loop waits after a drop before it looks again (a CI job between two steps looks idle). 0 = no wait."
+        }
+       ]
+      ],
+      [
+       [
+        {
+         "text": "SPUNTO_FC_IDLE_RECLAIM_MIN_MB",
+         "code": true
+        }
+       ],
+       [
+        {
+         "text": "512"
+        }
+       ],
+       [
+        {
+         "text": "the file cache under which an idle box is left alone."
+        }
+       ]
+      ],
+      [
+       [
+        {
          "text": "SPUNTO_FC_INIT_ON_FREE",
          "code": true
         }
@@ -9281,6 +9409,47 @@
         }
        ]
       ]
+     ]
+    },
+    {
+     "type": "paragraph",
+     "indent": 0,
+     "text": [
+      {
+       "text": "A box restored from a snapshot keeps what it had",
+       "bold": true
+      },
+      {
+       "text": ": the page reporting order of the kernel line it was booted with, and its reclaim loop as it was (same interval, floor and cooldown, same pid file, since "
+      },
+      {
+       "text": "/run",
+       "code": true
+      },
+      {
+       "text": " comes back with the RAM). A new setting reaches it only after a cold boot (stop, then start without a snapshot, or a rebuild). To try the loop on one box: set "
+      },
+      {
+       "text": "SPUNTO_FC_IDLE_RECLAIM",
+       "code": true
+      },
+      {
+       "text": " in the unit of one machine's daemon (test-2), create a box and read "
+      },
+      {
+       "text": "/var/log/spunto-bootstrap.log",
+       "code": true
+      },
+      {
+       "text": "; "
+      },
+      {
+       "text": "scripts/e2e/memory-and-disks.sh",
+       "code": true
+      },
+      {
+       "text": " checks it."
+      }
      ]
     },
     {
@@ -13552,6 +13721,93 @@
       },
       {
        "text": " removes everything."
+      }
+     ]
+    },
+    {
+     "id": "13a173b3-f128-4753-9899-50b7ce08e37d",
+     "type": "heading",
+     "indent": 0,
+     "level": 2,
+     "text": [
+      {
+       "text": "To measure on Strasbourg (read-only)"
+      }
+     ]
+    },
+    {
+     "id": "91115f1b-6d0c-47b5-95c6-2bfc501eb478",
+     "type": "paragraph",
+     "indent": 0,
+     "text": [
+      {
+       "text": "Before and after the engine carrying "
+      },
+      {
+       "text": "SPUNTO_FC_PAGE_REPORTING_ORDER",
+       "code": true
+      },
+      {
+       "text": " and "
+      },
+      {
+       "text": "SPUNTO_FC_IDLE_RECLAIM",
+       "code": true
+      },
+      {
+       "text": " is deployed, on a few boxes that booted "
+      },
+      {
+       "text": "before",
+       "code": true
+      },
+      {
+       "text": " (the control) and "
+      },
+      {
+       "text": "after",
+       "code": true
+      },
+      {
+       "text": " it (nothing here writes, stops or touches a box). Host RSS of each box's VMM, from "
+      },
+      {
+       "text": "smaps_rollup",
+       "code": true
+      },
+      {
+       "text": "; the slice's total; and, inside a box, the order and the cache it really holds:"
+      }
+     ]
+    },
+    {
+     "id": "b437ece8-45eb-4934-ab91-65bc4951d6d5",
+     "type": "code",
+     "indent": 0,
+     "code": "# on the host: RSS of every VMM (MB), and what vms.slice holds\nfor u in $(systemctl list-units 'spunto-fc-*' --state=running --no-legend | awk '{print $1}'); do\n  pid=$(systemctl show -p MainPID --value \"$u\"); [ \"$pid\" -gt 0 ] && awk -v u=\"$u\" '/^Rss:/{printf \"%s %d MB\\n\", u, $2/1024}' /proc/$pid/smaps_rollup\ndone | sort -k2 -n -r | head -30\ncat /sys/fs/cgroup/vms.slice/memory.current /sys/fs/cgroup/vms.slice/memory.max\n\n# in a box (spunto-cloud sandboxes exec <name> -- …)\ncat /sys/module/page_reporting/parameters/page_reporting_order     # 5 for a box booted after, 9 or -1 before\ngrep -o 'page_reporting[^ ]*' /proc/cmdline\ngrep -E '^(Active|Inactive)\\(file\\)|^MemFree|^Cached' /proc/meminfo\nuptime                                                               # the load the idle test looks at",
+     "language": "bash"
+    },
+    {
+     "id": "7e5ab48f-a1ab-4c93-97e2-b5f5a55b48db",
+     "type": "paragraph",
+     "indent": 0,
+     "text": [
+      {
+       "text": "CPU: the VMM's "
+      },
+      {
+       "text": "cpu.stat",
+       "code": true
+      },
+      {
+       "text": " ("
+      },
+      {
+       "text": "usage_usec",
+       "code": true
+      },
+      {
+       "text": ") of a box at rest over ten minutes, before and after, and the time of a build in a box of each kind. Not measured by the author of this change (no KVM in the sandbox it was written in); on Strasbourg, ten cycles of 2 GB gave the same time at orders 9, 5 and 3 (above)."
       }
      ]
     },

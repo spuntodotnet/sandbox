@@ -58,3 +58,23 @@ sbx exec "$name" -- sh -c 'dd if=/dev/urandom of=/workspace/big bs=1M count=2048
 sbx exec "$name" -- sh -c 'rm /workspace/big; sync; fstrim -v /workspace'; sleep 5; c=$(used)
 echo "| zvol referenced | empty | after 2 GB written | after rm + fstrim |"; echo "|---|---|---|---|"; echo "| $ws | ${a} MB | ${b} MB | ${c} MB |"
 sbx rm "$name" >/dev/null 2>&1
+
+# Idle reclaim of the page cache (SPUNTO_FC_IDLE_RECLAIM). Only meaningful when the daemon of THIS machine runs with
+# it (test-2, one box: SPUNTO_FC_IDLE_RECLAIM=60 SPUNTO_FC_IDLE_RECLAIM_COOLDOWN=120 in its unit); skipped otherwise.
+echo; echo "## Idle reclaim of the page cache"
+name=e2e-reclaim; sbx rm "$name" >/dev/null 2>&1
+sbx run ubuntu:24.04 --name "$name" -- true >/dev/null 2>&1 || { echo "run failed"; exit 0; }
+if ! sbx exec "$name" -- sh -c 'sleep 3; [ -s /run/spunto/reclaim.pid ]' >/dev/null 2>&1; then
+  echo "skipped: no /run/spunto/reclaim.pid (the daemon runs without SPUNTO_FC_IDLE_RECLAIM)"
+else
+  loops() { sbx exec "$name" -- sh -c 'cat /run/spunto/reclaim.pid; ps -eo pid,args | grep -c "[s]leep 60"' 2>/dev/null | tr '\n' ' '; }
+  echo "after boot (pid, sleeping loops): $(loops)"
+  # The bootstrap restarts by itself when it exits: the loop must not be doubled.
+  sbx exec "$name" -- sh -c 'kill -TERM "$(cat /run/spunto/bootstrap.pid)"' >/dev/null 2>&1; sleep 20
+  echo "after the bootstrap restarted (same pid, still one loop): $(loops)"
+  sbx exec "$name" -- sh -c 'dd if=/dev/zero of=/root/cache bs=1M count=900 2>/dev/null; sync; cat /root/cache >/dev/null; grep -E "^(Active|Inactive)\(file\)" /proc/meminfo' 
+  sleep 200
+  echo "log:"; sbx exec "$name" -- grep spunto-reclaim /var/log/spunto-bootstrap.log
+  echo "file cache after the drop:"; sbx exec "$name" -- grep -E "^(Active|Inactive)\(file\)" /proc/meminfo; sbx exec "$name" -- rm -f /root/cache
+fi
+sbx rm "$name" >/dev/null 2>&1
