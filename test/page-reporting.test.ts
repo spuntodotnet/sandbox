@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { _test } from "../src/engine"
-import { DEFAULT_PAGE_REPORTING_ORDER, idleReclaimCooldown, idleReclaimEvery, idleReclaimFloorMib, idleReclaimOf, kernelArgs, pageReportingOrder } from "../src/engine"
+import { DEFAULT_PAGE_REPORTING_ORDER, idleReclaimCooldown, idleReclaimEvery, idleReclaimFloorMib, idleReclaimOf, RECLAIM_LINE, kernelArgs, pageReportingOrder } from "../src/engine"
 
 const KEYS = ["SPUNTO_FC_PAGE_REPORTING_ORDER", "SPUNTO_FC_FREE_PAGE_REPORTING", "SPUNTO_FC_KERNEL_EXTRA_ARGS"]
 const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]))
@@ -87,6 +87,7 @@ describe("idle reclaim of the guest's page cache", () => {
       writeFileSync(join(dir, "loadavg"), `${loadavg} 0.10 0.05 1/100 1234\n`)
       writeFileSync(join(dir, "meminfo"), `MemTotal: 4000000 kB\nActive(file): ${fileKb} kB\nInactive(file): ${fileKb} kB\nDirty: ${dirtyKb} kB\nWriteback: 0 kB\nCached: 1 kB\nShmem: 9 kB\n`)
       writeFileSync(join(dir, "drop"), "")
+      writeFileSync(join(dir, "uptime"), "1234.56 4000.00\n")
     }
     writeFileSync(join(dir, "sleeps"), "")
     // Not a real sync: it must never be asked for.
@@ -101,6 +102,8 @@ describe("idle reclaim of the guest's page cache", () => {
       .replace("P=/run/spunto/reclaim.pid", `P=${dir}/reclaim.pid`)
       .replaceAll("/proc/loadavg", `${dir}/loadavg`)
       .replaceAll("/proc/meminfo", `${dir}/meminfo`)
+      .replaceAll("/proc/uptime", `${dir}/uptime`)
+      .replaceAll("/dev/console", `${dir}/console`)
       .replace("/proc/sys/vm/drop_caches", `${dir}/drop`)
       .replace(") < /dev/null >> /var/log/spunto-bootstrap.log 2>&1 &", `) < /dev/null >> ${dir}/log 2>&1`)
     writeFileSync(join(dir, "s.sh"), src)
@@ -136,12 +139,19 @@ describe("idle reclaim of the guest's page cache", () => {
     b.go()
     const log = b.read("log").split("\n")
     expect(log[0]).toMatch(/^\[spunto-reclaim\] started: every 60s, floor 512 MiB, cooldown 1800s, pid \d+$/)
-    expect(log[1]).toMatch(/dropped: file cache 781 MiB, dirty 0 MiB, load 0\.02/)
-    expect(log).toHaveLength(2)
+    expect(log[1]).toMatch(/^\[spunto-reclaim\] box=\S+ freed=0MiB file_before=781MiB file_after=781MiB took=0ms$/)
+    expect(log[2]).toMatch(/dirty 0 MiB, load 0\.02/)
+    expect(log).toHaveLength(3)
+    // The pass line also goes to the box's console (the host's journal for the unit).
+    expect(b.read("console")).toBe(log[1])
     // Nothing to say when it does nothing.
     const quiet = sandbox({ loadavg: "0.9" })
     quiet.go()
     expect(quiet.read("log").split("\n")).toHaveLength(1)
+  })
+  it("formats one line per pass: box, MiB freed (Active+Inactive file before/after), duration in ms", () => {
+    const line = execFileSync("sh", ["-c", `t0=1234.56 t1=1235.01 f=2097152 g=524288; ${RECLAIM_LINE}`], { encoding: "utf8" }).trim()
+    expect(line).toMatch(/^\[spunto-reclaim\] box=\S+ freed=1536MiB file_before=2048MiB file_after=512MiB took=450ms$/)
   })
   it("waits the cooldown after a drop (a CI job between two steps looks idle), not after a look that did nothing", () => {
     const b = sandbox({ sleeps: 2 })

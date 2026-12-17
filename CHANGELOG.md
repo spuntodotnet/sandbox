@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.4
+
+- **Host info** (`GET /v1/host`, `firecrackerHostInfo`): `vmsSliceMaxMb`, the ceiling of `vms.slice` (`MemoryMax`)
+  in MiB, whole number (124554051584 bytes → 118784). **Absent** (neither 0 nor null) when the ceiling is
+  `infinity`, unset or unreadable. Optional and additive, next to `vmsSliceMemoryMb`, `vmsSliceRamMb`,
+  `memAvailableGb` and `oomKills`.
+- **Idle reclaim says what it does.** Each effective pass of the guest's reclaim loop (`SPUNTO_FC_IDLE_RECLAIM`;
+  not each look) writes one line, to the box's serial console and to its `/var/log/spunto-bootstrap.log`:
+  `[spunto-reclaim] box=<hostname> freed=<n>MiB file_before=<n>MiB file_after=<n>MiB took=<n>ms`. The figure is
+  `Active(file)+Inactive(file)` of `/proc/meminfo` (not `Cached`, which counts tmpfs/shm that a drop cannot free),
+  read before and after the drop; `took` is the `drop_caches` write, from `/proc/uptime` (10 ms resolution). On
+  the host the console is the journal of the unit: `journalctl -u spunto-fc-<handle>` (the daemon's logs).
+  Applies to boxes that boot (or cold-start) after the upgrade: the loop is in the bootstrap's preamble.
+- **Reclaim: recommended value.** The default stays **off** in the code. Recommended: `SPUNTO_FC_IDLE_RECLAIM=600`
+  (a look every 10 min; floor and cooldown unchanged). Measured on the Strasbourg machine with it on: the anon
+  memory of `vms.slice` went from 114.6 to 96.8 GB, with no new OOM kill.
+- To read the memory fields together: `vmsRssGb` (and `vmsSliceMemoryMb`) is the slice's occupation as
+  `MemoryCurrent` reports it, page cache included; `vmsSliceRamMb` is the occupation without the slice's own
+  droppable cache (what the boxes really hold), so `vmsSliceRamMb` ≤ `vmsSliceMemoryMb`.
+
 ## 0.6.3
 
 - **An OOM kill is said.** `describe` (and the daemon's sandbox view) of a box whose VMM the kernel killed gives

@@ -58,6 +58,15 @@ On a GCP `n2-standard-8` with nested virtualization (so slower than bare metal),
 On Spunto Cloud's bare-metal machines, a resume is 55 to 77 ms on the daemon's side. The design
 notes, and every number with how it was measured: [docs](https://sandbox.spunto.net/docs/design).
 
+## Reclaiming idle boxes' page cache
+
+`SPUNTO_FC_IDLE_RECLAIM=<seconds>` (off by default; at least 60) makes each box that boots afterwards drop its
+clean page cache when it is idle (see `src/engine/reclaim.ts` for the conditions and
+`SPUNTO_FC_IDLE_RECLAIM_MIN_MB` / `_COOLDOWN`). **Recommended: `600`.** Measured on a production machine, the
+anon memory of `vms.slice` went from 114.6 to 96.8 GB with no new OOM kill. Each effective pass logs one line
+(`[spunto-reclaim] box=… freed=…MiB file_before=…MiB file_after=…MiB took=…ms`) on the box's console, i.e. in
+the host's `journalctl -u spunto-fc-<handle>`.
+
 ## Requirements
 
 - Linux **x86_64** with **KVM** (`/dev/kvm`: bare metal, or a cloud VM with nested virtualization)
