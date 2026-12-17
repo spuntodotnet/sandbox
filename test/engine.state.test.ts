@@ -1137,7 +1137,8 @@ describe("Firecracker backend — memory (RFC 0039 § 15)", () => {
     writeFileSync(join(process.env.SPUNTO_FC_RUN!, `${h}.exit`), "oom-kill killed KILL\n")
     host.active.delete(`spunto-fc-${h}`)
     const d = await fc.describe({ handle: h })
-    expect(d).toMatchObject({ state: "error", exit: "oom-kill" })
+    expect(d).toMatchObject({ state: "error", exit: "oom-kill", reason: "oom_killed" })
+    expect(d.reasonAt).toMatch(/^\d{4}-\d\d-\d\dT/)
     expect(d.detail).toMatch(/lack of memory.*vms\.slice/)
 
     // Settled in the registry: no more `running`, so no more counted by the admission — the record
@@ -1150,6 +1151,10 @@ describe("Firecracker backend — memory (RFC 0039 § 15)", () => {
     // Another end on its own: an error too, its result in it. A clean one: just stopped.
     writeFileSync(join(process.env.SPUNTO_FC_RUN!, `${h}.exit`), "signal killed SEGV\n")
     expect(deathOf(h)?.detail).toMatch(/ended on its own \(signal, killed SEGV\)/)
+    expect(deathOf(h)?.reason).toBeUndefined()
+    // systemd missed it, the unit cgroup's counter did not (fourth field)
+    writeFileSync(join(process.env.SPUNTO_FC_RUN!, `${h}.exit`), "signal killed KILL 1\n")
+    expect(deathOf(h)?.reason).toBe("oom_killed")
     writeFileSync(join(process.env.SPUNTO_FC_RUN!, `${h}.exit`), "success exited 0\n")
     expect(deathOf(h)).toBeUndefined()
 

@@ -123,6 +123,12 @@ export async function firecrackerHostInfo() {
     /** What the memory files of stopped boxes, bases and templates take in the pool (compressed, clones shared). */
     memoryFilesGb: mem ? Math.round((mem / GIB) * 10) / 10 : undefined,
     kernel: KERNEL === PINNED_KERNEL ? GUEST_KERNEL.version : `${GUEST_KERNEL.version} not installed, ${KERNEL}`,
+    /** What the machine can still give (`MemAvailable`), GB. */
+    memAvailableGb: m.hostAvailable ? Math.round((m.hostAvailable / GIB) * 10) / 10 : undefined,
+    /** What `vms.slice` holds (its cgroup's memory, as the admission measures it), GB. */
+    vmsRssGb: sliceMemory ? Math.round((sliceMemory / GIB) * 10) / 10 : undefined,
+    /** Processes the OOM killer took in `vms.slice` since the machine started (`memory.events`). */
+    oomKills: m.oomKills,
     sandboxes: vms.length,
     running: vms.filter((v) => v.state === "running").length,
     vmsSliceMemoryMb: sliceMemory ? Math.round(sliceMemory / 1024 ** 2) : undefined,

@@ -46,6 +46,9 @@ export type SandboxInfo = {
   state: "creating" | "running" | "stopped" | "missing" | "error"
   detail?: string
   transition?: "pausing" | "stopping"
+  /** Why its VMM ended on its own, when known (`oom_killed`: the kernel's OOM killer); with `reasonAt`. Ignore values you do not know. */
+  reason?: "oom_killed"
+  reasonAt?: string
   ram?: "saved" | "none"
   /** Names only: values never leave the daemon. */
   env: Record<string, string>

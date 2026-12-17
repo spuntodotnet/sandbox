@@ -176,6 +176,10 @@ export type Description = {
   volumes?: Required<VolumeInput>[]
   /** How its VMM ended when it died on its own (`oom-kill`, `signal`…). */
   exit?: string
+  /** Why the VMM was killed, when the engine knows: `oom_killed` (the kernel's OOM killer took it). Absent otherwise: ignore what you do not know. */
+  reason?: "oom_killed"
+  /** When it ended (ISO 8601), with `reason`. */
+  reasonAt?: string
 }
 
 /** How a RAM snapshot was written: only the dirtied pages over a base (`Diff`, `Template`, `Boot`), or all of it. */

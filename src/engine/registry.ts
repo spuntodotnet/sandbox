@@ -4,6 +4,7 @@ import { SandboxError } from "./types"
 import { STATE } from "./config"
 import { stepSync } from "./trace"
 import type { RamKind, Resources } from "./types"
+import type { StopReason } from "./oom"
 
 // ── Registry ────────────────────────────────────────────────────────────────
 
@@ -73,7 +74,7 @@ export type Vm = {
    * record (`deathOf`), read before a start wipes it — `describe` keeps saying `error` and why.
    * Cleared by a start, a stop (the platform saw it and wants it just stopped) and an archive.
    */
-  died?: { result: string; detail: string }
+  died?: { result: string; detail: string; reason?: StopReason; at?: string }
   /** Booted from its disk and not written since: a Diff holds all of its memory (`ramKindOf`). */
   sinceBoot?: boolean
   /** Loaded from a template's memory file (a model, a prebuild): what a Diff of it goes over. */
