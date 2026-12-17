@@ -12,6 +12,7 @@ import { ensureNet, netOf } from "./network"
 import { Snapshot, Vm, reg, save } from "./registry"
 import { dev, ds } from "./zfs"
 import { devicesOf, drivesOf, preambleOf } from "./volumes"
+import { idleReclaimOf } from "./reclaim"
 import { step, stepOf } from "./trace"
 
 // ── Firecracker API (HTTP over the box's unix socket) ───────────────────────
@@ -192,7 +193,7 @@ export function mmdsData(vm: Vm, opts: { resume?: boolean; reidentify?: boolean 
       now: String(Math.floor(Date.now() / 1000)),
       hostname: vm.name.toLowerCase().replace(/[^a-z0-9-]/g, "-").slice(0, 63) || "sandbox",
       env: Buffer.from(`${env}\n`).toString("base64"),
-      bootstrap: Buffer.from(preambleOf(vm) + vm.bootstrap).toString("base64"),
+      bootstrap: Buffer.from(preambleOf(vm) + idleReclaimOf() + vm.bootstrap).toString("base64"),
       ...(opts.reidentify ? { resume: "reidentify" } : opts.resume ? { resume: "reconnect" } : {}),
     },
   }
@@ -217,6 +218,7 @@ export function kernelArgs(opts: { init?: string; readOnly?: boolean; args?: str
     // reporting instead (`BALLOON`). `SPUNTO_FC_INIT_ON_FREE=1` brings it back, for a machine whose
     // boxes are few and small; `SPUNTO_FC_KERNEL_EXTRA_ARGS` adds other arguments.
     ...(process.env.SPUNTO_FC_INIT_ON_FREE === "1" ? ["init_on_free=1"] : []),
+    ...(pageReporting() ? [`page_reporting.page_reporting_order=${pageReportingOrder()}`] : []),
     ...(process.env.SPUNTO_FC_KERNEL_EXTRA_ARGS ?? "").split(/\s+/).filter((a) => /^[a-z0-9_.]+(=[A-Za-z0-9_.,:-]+)?$/.test(a)),
     `init=${opts.init ?? "/.spunto/tini"}`,
     "--",
@@ -236,6 +238,23 @@ export function kernelArgs(opts: { init?: string; readOnly?: boolean; args?: str
  */
 export const BALLOON = { amount_mib: 0, deflate_on_oom: true, stats_polling_interval_s: 0, free_page_reporting: true }
 export const pageReporting = () => process.env.SPUNTO_FC_FREE_PAGE_REPORTING !== "0"
+
+/**
+ * The smallest free block the guest reports to the balloon, as a buddy order (2^order pages): the
+ * kernel's default is the pageblock order, 9 (2 MiB), and a busy box's free memory is rarely made of
+ * such blocks — the host keeps the rest resident (RSS 7.26 GB against 3.5 GB once the order was 5,
+ * hammerbot, 2026-12-16). The parameter of a built-in module goes on the command line as
+ * `<module>.<name>` (`page_reporting.page_reporting_order`); the kernel takes 0 to 10 (MAX_PAGE_ORDER).
+ * `SPUNTO_FC_PAGE_REPORTING_ORDER` sets it (9 gives the kernel's default back); anything else than
+ * an integer from 0 to 10 is the default, 5. Read at the boot of each box: one already running — or
+ * restored from a memory snapshot, whose kernel was booted with the old line — keeps its order until
+ * its next cold boot.
+ */
+export const DEFAULT_PAGE_REPORTING_ORDER = 5
+export function pageReportingOrder(raw = process.env.SPUNTO_FC_PAGE_REPORTING_ORDER): number {
+  const v = (raw ?? "").trim()
+  return /^(?:[0-9]|10)$/.test(v) ? Number(v) : DEFAULT_PAGE_REPORTING_ORDER
+}
 export let balloonWarned = false
 export async function addBalloon(handle: string) {
   if (!pageReporting()) return
