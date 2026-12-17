@@ -16,13 +16,16 @@ describe("memory.events and meminfo", () => {
 })
 
 describe("stopReasonOf", () => {
-  it("says oom_killed for systemd's verdict, the cgroup counter, or a SIGKILL", () => {
+  it("says oom_killed only on a proof: systemd's verdict or the cgroup counter", () => {
     expect(stopReasonOf({ result: "oom-kill" })).toBe("oom_killed")
     expect(stopReasonOf({ result: "signal", code: "killed", status: "SEGV", oomKills: 1 })).toBe("oom_killed")
-    expect(stopReasonOf({ result: "signal", code: "killed", status: "KILL" })).toBe("oom_killed")
-    expect(stopReasonOf({ result: "exit-code", code: "exited", status: "137" })).toBe("oom_killed")
+    expect(stopReasonOf({ result: "signal", code: "killed", status: "KILL", oomKills: 2 })).toBe("oom_killed")
   })
-  it("says nothing otherwise", () => {
+  it("says nothing for a SIGKILL / exit 137 alone (kill -9, a stop's timeout), nor otherwise", () => {
+    expect(stopReasonOf({ result: "signal", code: "killed", status: "KILL" })).toBeUndefined()
+    expect(stopReasonOf({ result: "signal", code: "killed", status: "KILL", oomKills: 0 })).toBeUndefined()
+    expect(stopReasonOf({ result: "timeout", code: "killed", status: "KILL", oomKills: 0 })).toBeUndefined()
+    expect(stopReasonOf({ result: "exit-code", code: "exited", status: "137" })).toBeUndefined()
     expect(stopReasonOf({ result: "signal", code: "killed", status: "SEGV", oomKills: 0 })).toBeUndefined()
     expect(stopReasonOf({ result: "exit-code", code: "exited", status: "1" })).toBeUndefined()
   })

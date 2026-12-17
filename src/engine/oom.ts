@@ -26,15 +26,14 @@ export function memAvailableOf(text: string): number | undefined {
 export type StopReason = "oom_killed"
 
 /**
- * What a VMM's end says about the OOM killer. Three witnesses, any one is enough: systemd's own
- * verdict (`Result=oom-kill`), the unit cgroup's `oom_kill` counter read when it ended
- * (`memory.events`: systemd misses a kill the slice's ceiling made, not the unit's), and a SIGKILL
- * (`signal`/`KILL`, exit 137) — the OOM killer's only signal, but a `kill -9` by hand reads the same.
+ * What a VMM's end says about the OOM killer. Two witnesses, each a proof, any one is enough: systemd's
+ * own verdict (`Result=oom-kill`), and the unit cgroup's `oom_kill` counter read when the unit ended
+ * (`memory.events`: systemd misses a kill the slice's ceiling made, not the unit's). The cgroup is the
+ * unit's own, created with it and collected with it (`--collect`), so the counter starts at 0 and a
+ * non-zero value is an increase during this unit's life. A SIGKILL / exit 137 alone is NOT a proof: a
+ * `kill -9` by hand, or systemd's own SIGKILL after a stop's timeout, reads the same — it stays an
+ * error without a reason (`code`/`status` are kept in the signature for callers, and ignored).
  */
 export function stopReasonOf(p: { result: string; code?: string; status?: string; oomKills?: number }): StopReason | undefined {
-  if (p.result === "oom-kill" || (p.oomKills ?? 0) > 0) return "oom_killed"
-  // systemd says `killed`/`KILL` for a signal; a wrapper's exit 137 (128 + 9) comes as a plain status.
-  if (p.code === "killed" && /^(KILL|SIGKILL|9)$/.test(p.status ?? "")) return "oom_killed"
-  if (p.code === "exited" && p.status === "137") return "oom_killed"
-  return undefined
+  return p.result === "oom-kill" || (p.oomKills ?? 0) > 0 ? "oom_killed" : undefined
 }

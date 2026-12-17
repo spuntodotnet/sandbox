@@ -6,8 +6,11 @@
   `reason: "oom_killed"` and `reasonAt` (ISO time the unit ended), next to the unchanged `state: "error"`, `exit`
   and `detail`; kept in the registry like `died`, cleared by a start or a stop. Read from the unit's end record
   (`exited.sh` now also writes the unit cgroup's `oom_kill` from `memory.events`, a fourth field; old records
-  still parse): `Result=oom-kill`, a non-zero `oom_kill`, or SIGKILL / exit 137 (a `kill -9` by hand reads the
-  same, and says `oom_killed` too). Clients that ignore the fields keep working.
+  still parse): only on a proof, `Result=oom-kill` or a non-zero `oom_kill` in the unit's own cgroup (new with
+  each unit, so non-zero means it rose during its life). A SIGKILL / exit 137 alone is no proof (`kill -9` by
+  hand, systemd's SIGKILL after a stop's timeout): it stays `state: "error"` with `exit`/`detail`, without
+  `reason`. A stop, pause or destroy asked for never leaves a record (`reason` and `died` absent). Clients that
+  ignore the fields keep working.
 - **Host info** (`GET /v1/host`, `firecrackerHostInfo`): `memAvailableGb` (`MemAvailable`), `vmsRssGb` (memory of
   `vms.slice`, the admission's own measure) and `oomKills` (`oom_kill` of `vms.slice/memory.events`: kills since
   the slice exists, i.e. the machine's boot). All optional scalars, absent when unreadable.
