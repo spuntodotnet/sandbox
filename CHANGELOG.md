@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.2
 
 - **Free page reporting at order 5.** Every box now boots with `page_reporting.page_reporting_order=5` on its
   kernel command line (the kernel's default is 9, 2 MiB blocks, which leaves a busy box's fragmented free
