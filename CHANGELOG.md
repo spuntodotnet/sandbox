@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **`SPUNTO_FC_DRIVE_CACHE=unsafe|writeback`** (default `unsafe`): the `cache_type` of the writable drives at cold
+  boot. `unsafe` sends nothing (as before: Firecracker's `Unsafe`, no `VIRTIO_BLK_F_FLUSH`, the guest's fsync is
+  ignored); `writeback` sends `"cache_type":"Writeback"` on `PUT /drives/<id>`: the guest's flush/fsync are honoured
+  and each one is an fsync of the zvol on the host (synchronous-write latency on ZFS: to be measured, nothing
+  measured yet). Unknown value: `unsafe` plus a warning. Not sent by `PATCH /drives` (Firecracker's PartialDrive
+  has no such field) nor to the image unpacker's drives. A box restored from a snapshot keeps the cache type frozen
+  in it. `scripts/bench/drive-cache.sh` compares both settings on a KVM host (not run yet).
+
 ## 0.6.4
 
 - **Host info** (`GET /v1/host`, `firecrackerHostInfo`): `vmsSliceMaxMb`, the ceiling of `vms.slice` (`MemoryMax`)

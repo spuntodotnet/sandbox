@@ -67,6 +67,28 @@ anon memory of `vms.slice` went from 114.6 to 96.8 GB with no new OOM kill. Each
 (`[spunto-reclaim] box=… freed=…MiB file_before=…MiB file_after=…MiB took=…ms`) on the box's console, i.e. in
 the host's `journalctl -u spunto-fc-<handle>`.
 
+## Disk cache of the boxes' drives
+
+`SPUNTO_FC_DRIVE_CACHE=unsafe|writeback` (default `unsafe`) sets Firecracker's `cache_type` on the writable drives of
+the boxes that **cold boot** afterwards (the root and the data/volume drives; the unpacker's throwaway disk is left
+alone). Unknown value: `unsafe`, with a warning in the daemon's log.
+
+- `unsafe` (Firecracker's default): nothing is sent. The virtio-blk device does **not** advertise
+  `VIRTIO_BLK_F_FLUSH`, so the guest's `flush`/`fsync`/barriers are ignored: after a hard stop (host crash, OOM kill
+  of the VMM, power loss) the ext4 journal and a SQLite WAL have no ordering guarantee.
+- `writeback`: `"cache_type":"Writeback"` is sent on `PUT /drives/<id>`. The device advertises
+  `VIRTIO_BLK_F_FLUSH`; the guest negotiates it and its `flush`/`fsync` are honoured: Firecracker runs an `fsync`
+  on the backing file, i.e. **on the zvol**. Each synchronous write of a box (a SQLite commit with
+  `synchronous=full`, an ext4 journal commit) then costs a synchronous write on ZFS on the host: latency on
+  fsync-heavy workloads, and load on the pool's ZIL/SLOG. What it costs here is **to be measured**:
+  `scripts/bench/drive-cache.sh`.
+
+The field is sent only when `writeback` is asked, as with `discard`: a Firecracker that does not know it is never
+offered it. Firecracker's `PATCH /drives/<id>` (used to re-read a grown disk) has no `cache_type`, so nothing is
+re-sent there. A box restored from a RAM snapshot keeps the cache type its device had when it was frozen (it is part
+of the device state saved in the snapshot; not re-checked on a real machine yet): the setting reaches an existing box at
+its next cold boot.
+
 ## Requirements
 
 - Linux **x86_64** with **KVM** (`/dev/kvm`: bare metal, or a cloud VM with nested virtualization)
