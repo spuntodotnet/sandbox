@@ -298,11 +298,30 @@ export function discardListed(vm?: Pick<Vm, "handle" | "sandboxId">) {
   const lines = (existsSync(file) ? readFileSync(file, "utf8").split("\n") : []).concat((process.env.SPUNTO_FC_DISCARD_BOXES ?? "").split(","))
   return lines.map((l) => l.trim()).some((l) => l && (l === vm.handle || l === vm.sandboxId))
 }
+/**
+ * `cache_type` of a writable drive (`SPUNTO_FC_DRIVE_CACHE`): Firecracker's default, `Unsafe`, does not
+ * advertise VIRTIO_BLK_F_FLUSH, so the guest's flush/fsync (ext4 journal, SQLite WAL) go nowhere; `Writeback`
+ * advertises it and each guest flush becomes an fsync of the zvol on the host. Default `unsafe`: nothing is
+ * sent (today's behaviour, and a binary that does not know the field is never offered it). An unknown value
+ * is the default, said once. Only on PUT /drives: Firecracker's PATCH (PartialDrive) does not take it, and a
+ * restored snapshot brings back the cache type its device was frozen with.
+ */
+const warnedCache = new Set<string>()
+export function driveCacheType(raw = process.env.SPUNTO_FC_DRIVE_CACHE): "Writeback" | undefined {
+  const v = (raw ?? "").trim().toLowerCase()
+  if (v === "writeback") return "Writeback"
+  if (v !== "" && v !== "unsafe" && !warnedCache.has(v)) {
+    warnedCache.add(v)
+    console.warn(`[firecracker] SPUNTO_FC_DRIVE_CACHE=${raw}: unknown (unsafe or writeback), using unsafe`)
+  }
+  return undefined
+}
 export const writableDrive = async (id: string, path: string, vm?: Pick<Vm, "handle" | "sandboxId">) => ({
   drive_id: id,
   path_on_host: path,
   is_root_device: id === "root",
   is_read_only: false,
+  ...(driveCacheType() ? { cache_type: driveCacheType() } : {}),
   ...((await supportsDiscard()) || (discardListed(vm) && (await binaryDiscards())) ? { discard: true } : {}),
 })
 

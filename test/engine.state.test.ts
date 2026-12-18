@@ -2718,6 +2718,31 @@ describe("Firecracker backend — pool panic", () => {
   })
 })
 
+describe("Firecracker backend — drive cache_type (SPUNTO_FC_DRIVE_CACHE)", () => {
+  it("sends no cache_type by default, Writeback when asked, the default for an unknown value (with a warning)", async () => {
+    const { writableDrive } = await import("../src/engine/vmm")
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      delete process.env.SPUNTO_FC_DRIVE_CACHE
+      expect(JSON.stringify(await writableDrive("ws", "/p"))).not.toContain("cache_type")
+      process.env.SPUNTO_FC_DRIVE_CACHE = "unsafe"
+      expect(await writableDrive("ws", "/p")).not.toHaveProperty("cache_type")
+      expect(warn).not.toHaveBeenCalled()
+      process.env.SPUNTO_FC_DRIVE_CACHE = " WriteBack "
+      const body = JSON.stringify(await writableDrive("root", "/p"))
+      expect(body).toContain('"cache_type":"Writeback"')
+      expect(body).toContain('"is_read_only":false')
+      process.env.SPUNTO_FC_DRIVE_CACHE = "fast"
+      expect(await writableDrive("ws", "/p")).not.toHaveProperty("cache_type")
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(String(warn.mock.calls[0][0])).toContain("SPUNTO_FC_DRIVE_CACHE=fast")
+    } finally {
+      delete process.env.SPUNTO_FC_DRIVE_CACHE
+      warn.mockRestore()
+    }
+  })
+})
+
 describe("Firecracker backend — discard for chosen boxes", () => {
   it("gives discard to a listed box although it is off for the others, and still needs Firecracker 1.17", async () => {
     const { writableDrive, resetDiscard } = await import("../src/engine/vmm")
