@@ -4,7 +4,7 @@ import { rmSync, statSync } from "node:fs"
 import { join } from "node:path"
 
 import { compressAndUpload, humanBytes } from "./artifact"
-import { SandboxError, type Engine, type ExportStatus } from "./types"
+import { SandboxError, type CompactVm, type Engine, type ExportStatus } from "./types"
 import { assertMemoryRoom } from "./admission"
 import { archiveVm, handleOf, restoreVm } from "./archive"
 import { buildDir, buildLogs, buildRefOf, buildRuns, builderOf, deleted, exited, exportsByRef, readBuildLog, startBuild } from "./builds"
@@ -537,12 +537,46 @@ export const engine: Engine = {
     return { at: new Date().toISOString(), boxes: await boxUsage() }
   },
 
-  async list() {
+  async list(input?: { compact?: boolean }) {
     const r = reg()
+    if (input?.compact === true) return compactList()
     const strip = ({ env: _e, ...vm }: Vm) => ({ ...vm, env: Object.keys(_e) })
     const builds = Object.values(r.builds).map(({ pre: _p, post: _q, ...b }) => b)
     return { kernel: { ...GUEST_KERNEL, id: kernelId }, vms: Object.values(r.vms).map(strip), templates: Object.values(r.templates), images: Object.values(r.images), builds }
   },
+}
+
+/**
+ * `list({ compact: true })`: one short line per box — what a platform needs to cross the machine's boxes with its own
+ * (handle, sandboxId, name, state, size, memory, creation date), none of the templates, images, builds or env. The
+ * `state` is the REAL one: a box the registry says `running` whose unit is stopped (`systemctl stop`, a crash) is
+ * `stopped` here, like `describe` says — but nothing is written, a read changes nothing. Units are asked a few at a time.
+ */
+async function compactList() {
+  const vms = Object.values(reg().vms)
+  const state = new Map<string, CompactVm["state"]>()
+  const real = async (vm: Vm): Promise<CompactVm["state"]> => {
+    if (vm.state === "running") return (await unitActive(vm.handle)) ? "running" : "stopped"
+    if (vm.state === "stopping" || vm.state === "archived") return "stopped"
+    return vm.state
+  }
+  for (let i = 0; i < vms.length; i += 16) await Promise.all(vms.slice(i, i + 16).map(async (vm) => state.set(vm.handle, await real(vm))))
+  return {
+    at: new Date().toISOString(),
+    vms: vms.map((vm): CompactVm => ({
+      handle: vm.handle,
+      sandboxId: vm.sandboxId,
+      name: vm.name,
+      state: state.get(vm.handle)!,
+      registryState: vm.state,
+      size: vm.size,
+      memoryMib: specOf(vm).memMib,
+      cpus: specOf(vm).cpus,
+      image: vm.image,
+      createdAt: vm.createdAt,
+      ...(vm.labels ? { labels: vm.labels } : {}),
+    })),
+  }
 }
 
 /** What a boot ended as, for its trace: the box running, in error, or destroyed meanwhile. */

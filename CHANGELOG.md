@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **`engine.list({ compact: true })`** (the operator's `list`, `ctl list`): `{ at, vms }` only, one short line per
+  box — `handle`, `sandboxId`, `name`, `state`, `registryState`, `size`, `memoryMib`, `cpus`, `image`, `createdAt`,
+  `labels` — with no templates, images, builds or env. `state` is the real one: a box the registry holds `running`
+  whose systemd unit is stopped (`systemctl stop`, a crash) is `stopped`, like `describe`; `registryState` is what the
+  registry says. A read: nothing is written. Without the option the answer is unchanged. For a platform that wants to
+  cross the machine's boxes with its own: the daemon passes `{ compact: true }` through its `list` operation.
 - **`SPUNTO_FC_DRIVE_CACHE=unsafe|writeback`** (default `unsafe`): the `cache_type` of the writable drives at cold
   boot. `unsafe` sends nothing (as before: Firecracker's `Unsafe`, no `VIRTIO_BLK_F_FLUSH`, the guest's fsync is
   ignored); `writeback` sends `"cache_type":"Writeback"` on `PUT /drives/<id>`: the guest's flush/fsync are honoured
