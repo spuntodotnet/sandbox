@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.5
+
 - **`engine.list({ compact: true })`** (the operator's `list`, `ctl list`): `{ at, vms }` only, one short line per
   box — `handle`, `sandboxId`, `name`, `state`, `registryState`, `size`, `memoryMib`, `cpus`, `image`, `createdAt`,
   `labels` — with no templates, images, builds or env. `state` is the real one: a box the registry holds `running`
