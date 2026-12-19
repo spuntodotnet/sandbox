@@ -241,6 +241,24 @@ export type Engine = {
   restore(input: { handle: string; targets: Targets }): Promise<{ ms: number }>
   /** What each running box uses, as the host measures it. */
   usage(): Promise<{ at: string; boxes: Record<string, unknown> }>
-  /** Everything the registry holds: boxes (env names only, never values), templates, images, builds. */
-  list(): Promise<unknown>
+  /**
+   * Everything the registry holds: boxes (env names only, never values), templates, images, builds.
+   * `{ compact: true }`: `{ at, vms: CompactVm[] }` only — one short line per box, its state the real one.
+   */
+  list(input?: { compact?: boolean }): Promise<unknown>
+}
+
+/** One box in `list({ compact: true })`. `state` is the real one (the unit's), `registryState` what the registry holds. */
+export type CompactVm = {
+  handle: string
+  sandboxId: string
+  name: string
+  state: "creating" | "running" | "stopped" | "destroying" | "error"
+  registryState: string
+  size: string
+  memoryMib: number
+  cpus: number
+  image: string
+  createdAt: string
+  labels?: Record<string, string>
 }

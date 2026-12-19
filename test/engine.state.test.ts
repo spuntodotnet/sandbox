@@ -513,6 +513,40 @@ describe("Firecracker backend — a box's labels", () => {
   })
 })
 
+describe("Firecracker backend — the compact list", () => {
+  it("one short line per box, the real state, the memory held, nothing written", async () => {
+    const vm = (n: string, extra: object) => ({ handle: `sbx-${n}`, sandboxId: n, name: `box-${n}`, size: "small", image: "img:cl", net: 40 + n.length, env: { SPUNTO_SANDBOX_TOKEN: "sbx_secret" }, bootstrap: "true", createdAt: "2026-12-01T10:00:00.000Z", ...extra })
+    writeFileSync(
+      join(STATE, "registry.json"),
+      JSON.stringify({
+        vms: {
+          "sbx-cl1": vm("cl1", { size: "large", state: "running" }),
+          // The registry says running, the unit is stopped under its feet (`systemctl stop`).
+          "sbx-cl2": vm("cl2", { resources: { memoryMib: 1536 }, state: "running" }),
+          "sbx-cl3": vm("cl3", { state: "stopped" }),
+        },
+        templates: { t1: { ref: "t1" } },
+        images: {},
+      }),
+    )
+    host.active.add("spunto-fc-sbx-cl1")
+    host.active.add("spunto-fc-sbx-cl2")
+    _test.restart()
+    host.active.delete("spunto-fc-sbx-cl2")
+    const saved = readFileSync(join(STATE, "registry.json"), "utf8")
+    const l = (await fc.list({ compact: true })) as { at: string; vms: Record<string, unknown>[]; templates?: unknown }
+    expect(l.templates).toBeUndefined()
+    const by = Object.fromEntries(l.vms.map((v) => [v.sandboxId as string, v]))
+    expect(by.cl1).toMatchObject({ handle: "sbx-cl1", name: "box-cl1", state: "running", registryState: "running", size: "large", memoryMib: 8192, image: "img:cl", createdAt: "2026-12-01T10:00:00.000Z" })
+    expect(by.cl2).toMatchObject({ state: "stopped", registryState: "running", memoryMib: 1536 })
+    expect(by.cl3).toMatchObject({ state: "stopped", registryState: "stopped", memoryMib: 2048 })
+    expect(JSON.stringify(l)).not.toContain("sbx_secret")
+    expect(readFileSync(join(STATE, "registry.json"), "utf8")).toBe(saved)
+    // Without the option, the operator's full list as before.
+    expect(((await fc.list()) as { templates: unknown[] }).templates).toHaveLength(1)
+  })
+})
+
 describe("Firecracker backend — what the registry says against what is on the disk", () => {
   it("an image recorded ready whose dataset is gone is unpacked again instead of a failed clone", async () => {
     const id = _test.imageIdOf("img:1")
