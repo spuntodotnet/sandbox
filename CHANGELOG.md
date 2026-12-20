@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.6
+
 - **A box with no data disk (`volumes: []`) can be RAM-snapshotted, forked and archived.** `snapshot`, `fork` and
   `archive` took only boxes from before volumes, and refused every box with `volumes` — `[]` included. They now
   refuse only a box with data volumes; one with the system disk alone takes the system disk alone: its freeze
