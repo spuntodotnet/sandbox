@@ -20,7 +20,7 @@ import { canLoad, cleanShutdown, finishStop, freezeDisks, freezeTemplate, sameKe
 import { asyncTrace, background, detached, op, type Outcome } from "./trace"
 import { boxUsage } from "./usage"
 import { coldBoot, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive } from "./vmm"
-import { checkVolumes, singleDisk, singleDiskDefault, growable, tplPart, volDataset, volParent } from "./volumes"
+import { checkVolumes, singleDisk, singleDiskDefault, workspaceOnly, growable, tplPart, volDataset, volParent } from "./volumes"
 import { assertPoolRoom, destroyDataset, ds, exists, growTo, volsizeOf } from "./zfs"
 
 /**
@@ -58,11 +58,12 @@ async function volumesFor(input: { sandboxId: string; volumes?: unknown; from?: 
 const hasDisksHere = async (sandboxId: string, volumes?: { name: string }[]) =>
   volumes ? (volumes.length > 0 && ((await exists(volParent(sandboxId))) || (volumes.some((v) => v.name === "workspace") && (await exists(ds.ws(sandboxId)))))) : exists(ds.ws(sandboxId))
 /**
- * Boxes with data volumes do not snapshot, fork or archive yet: a clear refusal, not a zfs error on a
- * disk that is not there. A box with the system disk alone (`volumes: []`) does: it has nothing else to copy.
+ * Boxes with other data volumes than /workspace do not snapshot, fork or archive yet: a clear refusal, not
+ * a zfs error on a disk that is not there. A box with the system disk alone (`volumes: []`), and one whose only
+ * volume is `workspace` (the layout of a box from before volumes), do: nothing else to copy.
  */
-function assertLegacyDisks(vm: { volumes?: unknown[]; handle: string }, what: string) {
-  if (vm.volumes?.length) throw new SandboxError(`${what} is not available for a sandbox made with volumes yet`, "invalid")
+function assertLegacyDisks(vm: { volumes?: { name: string }[]; handle: string }, what: string) {
+  if (vm.volumes?.length && !workspaceOnly(vm)) throw new SandboxError(`${what} is not available for a sandbox made with volumes yet`, "invalid")
 }
 
 export const engine: Engine = {

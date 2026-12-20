@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A box whose only volume is `workspace` (with a size) can be RAM-snapshotted, forked and archived**, as a box from
+  before volumes can. It has the same layout — `ws/<sandboxId>` as the first drive — so `snapshot`, `fork` and `archive`
+  take it as they take that one, and the templates they make carry its `volumes` (a box from them has the same
+  `workspace` volume, cloned, never made empty). Until now they refused any box with `volumes`, so a platform that
+  sends `workspace` as a named volume (`{ name: "workspace", size, mount: "/workspace", persist: "keep" }`) instead of
+  the implicit one would have lost them. A box with other data volumes still refuses the three, as before.
+
 ## 0.6.6
 
 - **A box with no data disk (`volumes: []`) can be RAM-snapshotted, forked and archived.** `snapshot`, `fork` and

@@ -1,4 +1,4 @@
-import { disksToFreeze, singleDisk, tplPart } from "./volumes"
+import { disksToFreeze, singleDisk, tplPart, workspaceOnly } from "./volumes"
 import { kernelId } from "./host"
 import { existsSync, renameSync, rmSync, statSync, truncateSync } from "node:fs"
 import { join } from "node:path"
@@ -98,7 +98,7 @@ export async function freezeTemplate(handle: string, kind: NonNullable<Template[
   const prefix = kind === "fork" ? "frk" : kind === "user" ? "usr" : "tpl"
   const ref = `${prefix}-${handle.replace(/^sbx-/, "")}-${Date.now().toString(36)}`
   const dir = memDir(ref)
-  const tpl: Template = { ref, handle, size: vm.size, ...(vm.resources ? { resources: vm.resources } : {}), ...(singleDisk(vm) ? { volumes: [] } : {}), kind, state: "pending", vmstate: join(dir, "vmstate"), mem: join(dir, "mem"), kernel: vm.kernel, createdAt: new Date().toISOString() }
+  const tpl: Template = { ref, handle, size: vm.size, ...(vm.resources ? { resources: vm.resources } : {}), ...(singleDisk(vm) ? { volumes: [] } : workspaceOnly(vm) ? { volumes: vm.volumes, volumeDisks: ["workspace"] } : {}), kind, state: "pending", vmstate: join(dir, "vmstate"), mem: join(dir, "mem"), kernel: vm.kernel, createdAt: new Date().toISOString() }
   // Known from now: a create from it waits for it (`readyTemplateOf`), whatever this call answers.
   reg().templates[ref] = tpl
   save()
