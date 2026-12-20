@@ -3132,6 +3132,39 @@ describe("Firecracker backend — volumes (BAC-393)", () => {
     expect(registry().vms["sbx-vb"].state).toBe("stopped")
   })
 
+  it("a sized volume named workspace is the layout of a box from before volumes: RAM snapshot, fork, archive and the copies keep it", async () => {
+    seed()
+    host.missing.add(`${P}/ws/vw`)
+    const wsVolume = { name: "workspace", size: 7, mount: "/workspace", persist: "keep" }
+    await make("vw", { volumes: [wsVolume] })
+    host.active.add("spunto-fc-sbx-vw")
+    for (const [what, call] of [["snapshot", () => fc.snapshot({ handle: "sbx-vw" })], ["fork", () => fc.fork({ handle: "sbx-vw", model: true })]] as const) {
+      host.commands.length = 0
+      const { ref } = await call()
+      await until(() => registry().templates[ref]?.state === "ready")
+      // The same two datasets as a box from before volumes: root and ws/<id>.
+      expect(host.commands.some((c) => c.startsWith("zfs snapshot") && c.includes(`${P}/ws/vw@`)), what).toBe(true)
+      expect(registry().templates[ref], what).toMatchObject({ volumes: [{ name: "workspace", sizeGb: 7, persist: "keep" }] })
+      host.commands.length = 0
+      const id = `vw-${what}`
+      host.missing.add(`${P}/ws/${id}`)
+      await fc.create({ sandboxId: id, name: id, image: "i", from: ref, bootstrap: "true", env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" } })
+      await until(() => registry().vms[`sbx-${id}`].state !== "creating")
+      expect(registry().vms[`sbx-${id}`], what).toMatchObject({ state: "running", volumes: [{ name: "workspace", sizeGb: 7, persist: "keep" }] })
+      // Cloned from the source's workspace, never made empty.
+      expect(host.commands.some((c) => c.startsWith("zfs clone") && c.endsWith(`${P}/ws/${id}`)), what).toBe(true)
+      expect(host.commands.some((c) => c.startsWith("mkfs.ext4")), what).toBe(false)
+      await fc.destroy({ handle: `sbx-${id}` })
+    }
+    await fc.stop({ handle: "sbx-vw" })
+    await until(() => registry().vms["sbx-vw"].state === "stopped")
+    host.onCommand = (line) => { if (line.includes("zstd -q -T0")) for (const part of ["root", "ws"]) writeFileSync(join(STATE, "archive", "sbx-vw", `${part}.zfs.zst`), "x") }
+    host.commands.length = 0
+    await fc.archive({ handle: "sbx-vw", targets: { root: { url: "http://b/r" }, ws: { url: "http://b/w" } } })
+    expect(host.commands.some((c) => c.includes("/ws/vw@archive"))).toBe(true)
+    host.onCommand = null
+  })
+
   it("a template of a box with two disks stays a two-disk box: volumes: [] with it is refused, not converted", async () => {
     seed()
     host.missing.add(`${P}/ws/v9`)
