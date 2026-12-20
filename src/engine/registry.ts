@@ -83,7 +83,7 @@ export type Vm = {
   from?: string
   /** The kernel it booted, carried by its RAM: what its next snapshot records. */
   kernel?: string
-  archive?: { at: string; root: string; ws: string; bytes: number }
+  archive?: { at: string; root: string; ws?: string; bytes: number }
   timings?: Record<string, number>
   createdAt: string
 }
@@ -116,7 +116,7 @@ export type Template = {
   mem: string
   kernel?: string
   /** A fork's disks: the source's snapshots, cloned as they are. */
-  disks?: { root: string; ws: string }
+  disks?: { root: string; ws?: string }
   /** How long the source was paused, and what its RAM was written as. */
   pauseMs?: number
   ramKind?: RamKind

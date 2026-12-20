@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A box with no data disk (`volumes: []`) can be RAM-snapshotted, forked and archived.** `snapshot`, `fork` and
+  `archive` took only boxes from before volumes, and refused every box with `volumes` — `[]` included. They now
+  refuse only a box with data volumes; one with the system disk alone takes the system disk alone: its freeze
+  snapshots `<vm>-root`, its fork and snapshot templates carry `volumes: []` (so a box from them has no workspace
+  either), and its archive holds `root` — `targets.ws` is no longer required, and `archive.ws` is absent. A
+  template of a box with two disks stays a two-disk template: `volumes: []` with `from` is still refused
+  (`invalid`), never a conversion. Boxes with data volumes still refuse the three, as before.
+
 ## 0.6.5
 
 - **`engine.list({ compact: true })`** (the operator's `list`, `ctl list`): `{ at, vms }` only, one short line per

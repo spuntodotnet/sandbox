@@ -1,4 +1,4 @@
-import { disksToFreeze, tplPart } from "./volumes"
+import { disksToFreeze, singleDisk, tplPart } from "./volumes"
 import { kernelId } from "./host"
 import { existsSync, renameSync, rmSync, statSync, truncateSync } from "node:fs"
 import { join } from "node:path"
@@ -56,7 +56,7 @@ export const freeze = stepOf("vmm.freeze", (vm: Vm, ref: string) => ({ "sandbox.
       ramMs = ms(t0)
       // Disks and RAM of the same instant: the box is paused while both are taken — the disks after
       // the RAM, whose snapshot fsyncs the block devices (guest writes still in the host's cache).
-      await run("zfs", ["snapshot", `${ds.root(vm.handle)}@${ref}`, `${ds.ws(vm.sandboxId)}@${ref}`])
+      await run("zfs", ["snapshot", ...disksOf(vm).map((d) => `${d}@${ref}`)])
     } catch (err) {
       rmSync(written, { force: true })
       throw err
@@ -80,8 +80,11 @@ export const freeze = stepOf("vmm.freeze", (vm: Vm, ref: string) => ({ "sandbox.
     // On disk before the copy is called ready: after a crash, never this RAM with an older vmstate.
     await commitMem()
   }
-  return { pauseMs, ramMs, kind, finish, disks: { root: `${ds.root(vm.handle)}@${ref}`, ws: `${ds.ws(vm.sandboxId)}@${ref}` } }
+  return { pauseMs, ramMs, kind, finish, disks: { root: `${ds.root(vm.handle)}@${ref}`, ...(singleDisk(vm) ? {} : { ws: `${ds.ws(vm.sandboxId)}@${ref}` }) } }
 })
+
+/** The datasets a copy of this box takes: its system disk, and its /workspace unless it has no data disk. */
+const disksOf = (vm: Vm) => [ds.root(vm.handle), ...(singleDisk(vm) ? [] : [ds.ws(vm.sandboxId)])]
 
 /**
  * A copy of a running box, as a template `create({ from })` takes: answered once the source runs
@@ -95,7 +98,7 @@ export async function freezeTemplate(handle: string, kind: NonNullable<Template[
   const prefix = kind === "fork" ? "frk" : kind === "user" ? "usr" : "tpl"
   const ref = `${prefix}-${handle.replace(/^sbx-/, "")}-${Date.now().toString(36)}`
   const dir = memDir(ref)
-  const tpl: Template = { ref, handle, size: vm.size, ...(vm.resources ? { resources: vm.resources } : {}), kind, state: "pending", vmstate: join(dir, "vmstate"), mem: join(dir, "mem"), kernel: vm.kernel, createdAt: new Date().toISOString() }
+  const tpl: Template = { ref, handle, size: vm.size, ...(vm.resources ? { resources: vm.resources } : {}), ...(singleDisk(vm) ? { volumes: [] } : {}), kind, state: "pending", vmstate: join(dir, "vmstate"), mem: join(dir, "mem"), kernel: vm.kernel, createdAt: new Date().toISOString() }
   // Known from now: a create from it waits for it (`readyTemplateOf`), whatever this call answers.
   reg().templates[ref] = tpl
   save()
@@ -111,7 +114,7 @@ export async function freezeTemplate(handle: string, kind: NonNullable<Template[
     paused()
     // What it had made: the snapshots of the source's disks and memory (a clone holds them: then
     // they stay), the copy's memory, this instant's device state.
-    for (const snap of [`${ds.root(handle)}@${ref}`, `${ds.ws(vm.sandboxId)}@${ref}`]) await run("zfs", ["destroy", snap]).catch(() => {})
+    for (const snap of disksOf(vm).map((d) => `${d}@${ref}`)) await run("zfs", ["destroy", snap]).catch(() => {})
     await destroyMem(ref).catch(() => {})
     await run("zfs", ["destroy", `${ds.mem(handle)}@${ref}`]).catch(() => {})
     rmSync(join(memDir(handle), `vmstate.${ref}`), { force: true })
@@ -139,7 +142,7 @@ export async function freezeTemplate(handle: string, kind: NonNullable<Template[
             // lock): what was made goes, below, instead of staying with nothing to name it.
             if (reg().templates[ref] !== tpl) throw new SandboxError("deleted while it was being made")
             if (kind !== "fork") {
-              for (const [part, snap] of [["root", frozen.disks.root], ["ws", frozen.disks.ws]] as const) {
+              for (const [part, snap] of [["root", frozen.disks.root], ...(frozen.disks.ws ? [["ws", frozen.disks.ws] as const] : [])] as const) {
                 await run("zfs", ["clone", snap, ds.tpl(ref, part)])
                 await run("zfs", ["snapshot", `${ds.tpl(ref, part)}@ready`])
               }

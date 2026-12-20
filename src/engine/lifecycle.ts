@@ -49,7 +49,7 @@ export const sourceOf = stepOf("engine.source", (from: string | undefined) => (f
     const fork = await readyTemplateOf(from)
     if (!fork) throw new SandboxError(`no fork ${from} on this machine`, "invalid")
     if (fork.state !== "ready") throw new SandboxError(`the fork ${from} could not be made: ${fork.error ?? fork.state}`)
-    if (!(await exists(fork.disks!.root)) || !(await exists(fork.disks!.ws))) throw new SandboxError(`the fork ${from} lost its disks`)
+    if (!(await exists(fork.disks!.root)) || (fork.disks!.ws && !(await exists(fork.disks!.ws)))) throw new SandboxError(`the fork ${from} lost its disks`)
     return { template: fork }
   }
   const template = reg().templates[from]
@@ -93,11 +93,13 @@ export async function createInBackground(vm: Vm, input: CreateInput) {
     if (template?.kind === "fork") {
       // The source's disks as they were at the freeze, and its RAM — this copy's own from now on.
       progress("cloning the source's disks")
-      await destroyDataset(ws)
+      // A fork of a box with no data disk has none: the copy is one too.
+      if (template.volumes) vm.volumes = template.volumes
+      if (template.disks!.ws) await destroyDataset(ws)
       await run("zfs", ["clone", template.disks!.root, ds.root(vm.handle)])
-      await run("zfs", ["clone", template.disks!.ws, ws])
+      if (template.disks!.ws) await run("zfs", ["clone", template.disks!.ws, ws])
       await waitDev(ds.root(vm.handle))
-      await waitDev(ws)
+      if (template.disks!.ws) await waitDev(ws)
       vm.size = template.size
       inheritResources(vm, template)
       await growTo(ds.root(vm.handle), rootSizeOf(vm))

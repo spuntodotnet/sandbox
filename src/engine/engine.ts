@@ -20,7 +20,7 @@ import { canLoad, cleanShutdown, finishStop, freezeDisks, freezeTemplate, sameKe
 import { asyncTrace, background, detached, op, type Outcome } from "./trace"
 import { boxUsage } from "./usage"
 import { coldBoot, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive } from "./vmm"
-import { checkVolumes, singleDiskDefault, growable, tplPart, volDataset, volParent } from "./volumes"
+import { checkVolumes, singleDisk, singleDiskDefault, growable, tplPart, volDataset, volParent } from "./volumes"
 import { assertPoolRoom, destroyDataset, ds, exists, growTo, volsizeOf } from "./zfs"
 
 /**
@@ -57,9 +57,12 @@ async function volumesFor(input: { sandboxId: string; volumes?: unknown; from?: 
 /** A create that takes back a data disk already on this machine (a rollback, a rebuild) is no new allocation. */
 const hasDisksHere = async (sandboxId: string, volumes?: { name: string }[]) =>
   volumes ? (volumes.length > 0 && ((await exists(volParent(sandboxId))) || (volumes.some((v) => v.name === "workspace") && (await exists(ds.ws(sandboxId)))))) : exists(ds.ws(sandboxId))
-/** Boxes with `volumes` do not snapshot, fork or archive yet: a clear refusal, not a zfs error on a disk that is not there. */
-function assertLegacyDisks(vm: { volumes?: unknown; handle: string }, what: string) {
-  if (vm.volumes) throw new SandboxError(`${what} is not available for a sandbox made with volumes yet`, "invalid")
+/**
+ * Boxes with data volumes do not snapshot, fork or archive yet: a clear refusal, not a zfs error on a
+ * disk that is not there. A box with the system disk alone (`volumes: []`) does: it has nothing else to copy.
+ */
+function assertLegacyDisks(vm: { volumes?: unknown[]; handle: string }, what: string) {
+  if (vm.volumes?.length) throw new SandboxError(`${what} is not available for a sandbox made with volumes yet`, "invalid")
 }
 
 export const engine: Engine = {
@@ -489,7 +492,7 @@ export const engine: Engine = {
       // Its disks are clones of `@<ref>` snapshots on the box it was taken from: those go too, unless
       // something still depends on them (boxes cloned from the template, after a promote).
       const origins: string[] = []
-      const parts = ["root", "ws", ...(tpl.volumes ?? []).filter((v) => v.name !== "workspace").map((v) => tplPart(v.name))]
+      const parts = ["root", ...(singleDisk(tpl) ? [] : ["ws"]), ...(tpl.volumes ?? []).filter((v) => v.name !== "workspace").map((v) => tplPart(v.name))]
       for (const part of parts) {
         const origin = (await run("zfs", ["get", "-H", "-o", "value", "origin", ds.tpl(ref, part)]).catch(() => "")).trim()
         if (origin.includes(`@${ref}`)) origins.push(origin)

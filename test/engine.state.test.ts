@@ -3058,18 +3058,92 @@ describe("Firecracker backend — volumes (BAC-393)", () => {
     await expect(fc.create(input("vy", { from: "tpl-v", volumes: [] }))).rejects.toMatchObject({ code: "invalid", message: expect.stringMatching(/template/) })
   })
 
-  it("a box with volumes is not RAM-snapshotted or forked yet: a clear invalid, not a zfs error", async () => {
+  it("a box with data volumes is not RAM-snapshotted, forked or archived yet: a clear invalid, not a zfs error", async () => {
     seed()
-    host.missing.add(`${P}/ws/v6`)
-    await make("v6", { volumes: [] })
-    host.missing.clear()
-    host.missing.add(`${P}/ws/v6`)
-    for (const call of [() => fc.snapshot({ handle: "sbx-v6" }), () => fc.fork({ handle: "sbx-v6" })]) {
+    for (const d of ["ws/v6", "vol/v6", "vol/v6/data"]) host.missing.add(`${P}/${d}`)
+    await make("v6", { volumes: [{ name: "data", size: 5, mount: "/data" }] })
+    for (const call of [() => fc.snapshot({ handle: "sbx-v6" }), () => fc.fork({ handle: "sbx-v6" }), () => fc.archive({ handle: "sbx-v6", targets: { root: { url: "http://x/r" } } })]) {
       await expect(call()).rejects.toMatchObject({ code: "invalid", message: expect.stringMatching(/volumes/) })
     }
     await expect(fc.grow({ handle: "sbx-v6", workspaceGb: 30 })).rejects.toMatchObject({ code: "invalid" })
-    expect(await fc.grow({ handle: "sbx-v6", rootGb: 50 })).toMatchObject({ rootGb: 50, workspaceGb: 0 })
     await fc.destroy({ handle: "sbx-v6" })
+  })
+
+  it("volumes: [] — grow takes the root, the workspace is refused", async () => {
+    seed()
+    await make("v7", { volumes: [] })
+    await expect(fc.grow({ handle: "sbx-v7", workspaceGb: 30 })).rejects.toMatchObject({ code: "invalid" })
+    expect(await fc.grow({ handle: "sbx-v7", rootGb: 50 })).toMatchObject({ rootGb: 50, workspaceGb: 0 })
+    await fc.destroy({ handle: "sbx-v7" })
+  })
+
+  it("volumes: [] — RAM snapshot and fork take the system disk alone, and a box from them has no workspace either", async () => {
+    seed()
+    await make("v8", { volumes: [] })
+    host.active.add("spunto-fc-sbx-v8")
+    for (const [what, call] of [["snapshot", () => fc.snapshot({ handle: "sbx-v8" })], ["fork", () => fc.fork({ handle: "sbx-v8" })]] as const) {
+      host.commands.length = 0
+      const { ref } = await call()
+      await until(() => registry().templates[ref]?.state === "ready")
+      // Never a dataset under ws/ in a freeze, a clone or a template.
+      expect(host.commands.filter((c) => c.startsWith("zfs snapshot")).every((c) => !c.includes("/ws/")), what).toBe(true)
+      expect(host.commands.filter((c) => c.startsWith("zfs snapshot")).some((c) => c.includes("sbx-v8-root@")), what).toBe(true)
+      expect(registry().templates[ref]).toMatchObject({ volumes: [] })
+      host.commands.length = 0
+      const id = `${what}c`
+      await fc.create({ sandboxId: id, name: id, image: "i", from: ref, bootstrap: "true", env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" } })
+      await until(() => registry().vms[`sbx-${id}`].state !== "creating")
+      expect(registry().vms[`sbx-${id}`], what).toMatchObject({ state: "running", volumes: [] })
+      expect(host.commands.some((c) => c.includes("/ws/") && /^zfs (clone|create|snapshot)/.test(c)), what).toBe(false)
+      expect(host.commands.some((c) => c.startsWith("zfs clone") && c.endsWith(`vms/sbx-${id}-root`)), what).toBe(true)
+      await fc.destroy({ handle: `sbx-${id}` })
+    }
+  })
+
+  it("volumes: [] — archive and restore move the system disk alone; a target for a workspace is not needed", async () => {
+    seed()
+    await make("va", { volumes: [] })
+    await fc.stop({ handle: "sbx-va" })
+    await until(() => registry().vms["sbx-va"].state === "stopped")
+    host.commands.length = 0
+    // The fake host runs no pipeline: the stream it would have written.
+    host.onCommand = (line) => { if (line.includes("zstd -q -T0")) writeFileSync(join(STATE, "archive", "sbx-va", "root.zfs.zst"), "x") }
+    await fc.archive({ handle: "sbx-va", targets: { root: { url: "http://bucket/root.zst?sig=1" } } })
+    expect(registry().vms["sbx-va"]).toMatchObject({ state: "archived", archive: { root: "http://bucket/root.zst" } })
+    expect(registry().vms["sbx-va"].archive).not.toHaveProperty("ws")
+    expect(host.commands.some((c) => c.includes("/ws/va"))).toBe(false)
+    expect(host.commands.some((c) => c.startsWith("zfs destroy") && c.endsWith("sbx-va-root"))).toBe(true)
+    host.commands.length = 0
+    await fc.restore({ handle: "sbx-va", targets: { root: { url: "http://bucket/root.zst?sig=2" } } })
+    expect(registry().vms["sbx-va"].state).toBe("stopped")
+    expect(host.commands.some((c) => c.includes("/ws/va"))).toBe(false)
+    host.onCommand = null
+  })
+
+  it("a box with a workspace: an archive without its target is refused before anything is sent", async () => {
+    seed()
+    host.missing.add(`${P}/ws/vb`)
+    await make("vb")
+    await fc.stop({ handle: "sbx-vb" })
+    await until(() => registry().vms["sbx-vb"].state === "stopped")
+    host.commands.length = 0
+    await expect(fc.archive({ handle: "sbx-vb", targets: { root: { url: "http://bucket/root.zst" } } })).rejects.toMatchObject({ code: "invalid", message: expect.stringMatching(/ws disk/) })
+    expect(host.commands.some((c) => c.startsWith("zfs snapshot") || c.includes("curl"))).toBe(false)
+    expect(registry().vms["sbx-vb"].state).toBe("stopped")
+  })
+
+  it("a template of a box with two disks stays a two-disk box: volumes: [] with it is refused, not converted", async () => {
+    seed()
+    host.missing.add(`${P}/ws/v9`)
+    await make("v9")
+    host.active.add("spunto-fc-sbx-v9")
+    const { ref } = await fc.snapshotDisks({ handle: "sbx-v9" })
+    await expect(fc.create(input("v9b", { from: ref, volumes: [] }))).rejects.toMatchObject({ code: "invalid", message: expect.stringMatching(/template/) })
+    host.missing.add(`${P}/ws/v9c`)
+    await fc.create({ sandboxId: "v9c", name: "v9c", image: "i", from: ref, bootstrap: "true", env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" } })
+    await until(() => registry().vms["sbx-v9c"].state !== "creating")
+    expect(registry().vms["sbx-v9c"]).not.toHaveProperty("volumes")
+    expect(host.commands).toContain(`zfs clone ${P}/templates/${ref}-ws@ready ${P}/ws/v9c`)
   })
 })
 
