@@ -3120,6 +3120,18 @@ describe("Firecracker backend — volumes (BAC-393)", () => {
     host.onCommand = null
   })
 
+  it("a box with a workspace: an archive without its target is refused before anything is sent", async () => {
+    seed()
+    host.missing.add(`${P}/ws/vb`)
+    await make("vb")
+    await fc.stop({ handle: "sbx-vb" })
+    await until(() => registry().vms["sbx-vb"].state === "stopped")
+    host.commands.length = 0
+    await expect(fc.archive({ handle: "sbx-vb", targets: { root: { url: "http://bucket/root.zst" } } })).rejects.toMatchObject({ code: "invalid", message: expect.stringMatching(/ws disk/) })
+    expect(host.commands.some((c) => c.startsWith("zfs snapshot") || c.includes("curl"))).toBe(false)
+    expect(registry().vms["sbx-vb"].state).toBe("stopped")
+  })
+
   it("a template of a box with two disks stays a two-disk box: volumes: [] with it is refused, not converted", async () => {
     seed()
     host.missing.add(`${P}/ws/v9`)

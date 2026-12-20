@@ -27,6 +27,8 @@ export const curlHeaders = (t: Target) => Object.entries(t.headers ?? {}).map(([
 
 export const archiveVm = stepOf("archive.send", (vm: Vm) => ({ "sandbox.handle": vm.handle }))(async function archiveVm(vm: Vm, targets: Targets) {
   if (vm.state !== "stopped") throw new SandboxError(`archive needs a stopped sandbox (this one is ${vm.state})`, "invalid")
+  // Every target before the first byte goes: a missing one must not leave the system disk uploaded alone.
+  for (const [part] of partsOf(vm)) targetOf(targets, part)
   // The archive is the disk alone: it has to hold what the saved RAM had not written yet.
   await cleanShutdown(vm)
   save()
@@ -64,6 +66,7 @@ export const archiveVm = stepOf("archive.send", (vm: Vm) => ({ "sandbox.handle":
 
 export const restoreVm = stepOf("archive.receive", (vm: Vm) => ({ "sandbox.handle": vm.handle }))(async function restoreVm(vm: Vm, targets: Targets) {
   if (vm.state !== "archived") throw new SandboxError(`restore needs an archived sandbox (this one is ${vm.state})`, "invalid")
+  for (const [part] of partsOf(vm)) targetOf(targets, part)
   const t0 = performance.now()
   for (const [part, dataset] of partsOf(vm)) {
     await destroyDataset(dataset)
