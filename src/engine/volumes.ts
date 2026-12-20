@@ -135,6 +135,9 @@ export async function destroyVolumes(vm: Pick<Vm, "sandboxId" | "volumes">, keep
 }
 
 
+/** A box with no data disk (`volumes: []`): the system disk alone, nothing at `ws/<sandboxId>`. */
+export const singleDisk = (vm: { volumes?: readonly unknown[] }) => vm.volumes?.length === 0
+
 /** A volume's part in a template's dataset names (`templates/<ref>-<part>`): the workspace's is the historical `ws`. */
 export const tplPart = (name: string) => (name === WORKSPACE ? "ws" : `vol-${name}`)
 

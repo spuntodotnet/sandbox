@@ -147,7 +147,8 @@ export type BoxState = "creating" | "running" | "stopped" | "missing" | "error"
 
 /** Where an archive goes and comes from: one presigned URL per object, never a key. */
 export type Target = { url: string; headers?: Record<string, string> }
-export type Targets = { root: Target; ws: Target }
+/** `ws` is absent for a box with no data disk (`volumes: []`): the system disk alone is archived. */
+export type Targets = { root: Target; ws?: Target }
 
 export type BuildSteps = {
   before?: { id: string; label: string; kind?: "image" | "runtime"; detail?: string }[]
