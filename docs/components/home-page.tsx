@@ -7,6 +7,7 @@ import {
   FeatureGrid,
   FeatureSplit,
   Hero,
+  ProductFamily,
   SectionHeading,
   Stats,
   Steps,
@@ -135,30 +136,12 @@ export function HomePage({ locale = 'en' }: { locale?: Locale }) {
 
       <Band id="family" surface="field">
         <SectionHeading title={family.title[locale]} lede={family.lede[locale]} />
-        <ul className="mt-12 grid gap-3 sm:grid-cols-2 lg:grid-cols-4 md:mt-16">
-          {family.products.map((p) => (
-            <li key={p.id} className="flex">
-              {/* Each in its own colours: its paint (`data-product`), on its field. */}
-              <a
-                href={p.href[locale]}
-                data-product={p.id}
-                data-surface="field"
-                className="group flex min-h-52 flex-1 flex-col rounded-[calc(var(--radius)*2)] border border-surface-line bg-surface p-5 text-surface-foreground transition-transform hover:-translate-y-0.5"
-              >
-                <span className="flex items-center justify-between gap-3">
-                  <span className="font-mono text-[10.5px] uppercase tracking-[0.12em] text-surface-muted">{p.kind[locale]}</span>
-                  <span aria-hidden className="flex h-4 shrink-0 overflow-hidden rounded-[2px] border border-white/20">
-                    <span className="w-4 bg-(--field)" />
-                    <span className="w-4 bg-(--signal)" />
-                  </span>
-                </span>
-                <span className="mt-7 font-display text-2xl leading-tight">{p.name}</span>
-                <span className="mt-2 flex-1 text-[15px] leading-snug text-surface-muted">{p.promise[locale]}</span>
-                <span className="mt-4 text-[13px] font-semibold text-(--signal)">{family.look[locale]}</span>
-              </a>
-            </li>
-          ))}
-        </ul>
+        <ProductFamily
+          className="mt-12 md:mt-16"
+          lang={locale}
+          labels={{ look: family.look[locale] }}
+          items={family.products.map((p) => ({ product: p.id, kicker: p.kind[locale], title: p.name, text: p.promise[locale], href: p.href[locale] }))}
+        />
       </Band>
 
       <CtaBand id="start" title={start.title[locale]} lede={start.lede[locale]} actions={<Actions actions={start.actions} locale={locale} />} />
