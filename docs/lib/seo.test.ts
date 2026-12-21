@@ -79,9 +79,10 @@ describe('SEO', () => {
     expect(page).toContain(locale === 'fr' ? 'votre machine' : 'your machine')
     const hreflang: Record<string, string | undefined> = Object.fromEntries(links(html, 'alternate').map((t) => [attr(t, 'hreflang'), attr(t, 'href')]))
     expect(hreflang).toEqual({ en: `${siteUrl}/`, fr: `${siteUrl}/fr`, 'x-default': `${siteUrl}/` })
-    // the language switch: plain links
-    expect(html).toMatch(/<a [^>]*href="\/fr"[^>]*hrefLang="fr"/)
-    expect(html).toMatch(/<a [^>]*href="\/"[^>]*hrefLang="en"/)
+    // the language switch (the design system's): a link to the other language, the current one marked
+    const other = locale === 'fr' ? { href: '/', lang: 'en' } : { href: '/fr', lang: 'fr' }
+    expect(html).toMatch(new RegExp(`<a [^>]*href="${other.href}"[^>]*hrefLang="${other.lang}"`))
+    expect(html).toMatch(new RegExp(`aria-current="true"[^>]*lang="${locale}"`))
   })
 
   it.each(Object.entries(HOMES) as [Locale, string][])('the home in %s: JSON-LD for Spunto, the software and its FAQ, as the page says them', (locale, f) => {
