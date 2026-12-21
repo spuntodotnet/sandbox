@@ -1,9 +1,8 @@
-import { type CtaLinkProps, SiteFooter, SiteHeader } from '@spunto/design-system/marketing'
+import { type CtaLinkProps, SiteFooter, SiteHeader, SiteLocaleSwitch, SiteLogo, SiteThemeToggle } from '@spunto/design-system/marketing'
 import type { ReactNode } from 'react'
 import { CHROME, type Locale } from '../lib/home'
 import { githubUrl, homePath, locales } from '../lib/shared'
-import { ThemeToggle } from './theme-toggle'
-import { GitHubIcon, Title } from './icons'
+import { GitHubIcon } from './icons'
 
 // The frame of the pages that aren't the docs (the home, the 404): the design system's bar and footer
 // (`SiteHeader`, `SiteFooter`), rendered on the server, in the product's colours (`data-product="sandbox"`). The docs
@@ -26,31 +25,11 @@ function link({ href, className, children }: CtaLinkProps) {
 const iconButton =
   'inline-flex items-center justify-center rounded-md transition-colors duration-100 hover:bg-surface-raised hover:text-surface-foreground'
 
-/** The page in the other language: a link per language (`hreflang`), the current one marked. */
-function Languages({ locale, languages }: { locale: Locale; languages: Record<Locale, string> }) {
-  return (
-    <nav aria-label={CHROME.language[locale]} className="inline-flex items-center rounded-full border border-surface-line p-0.5 font-mono text-[11px] uppercase">
-      {locales.map((l) => (
-        <a
-          key={l}
-          href={languages[l]}
-          hrefLang={l}
-          lang={l}
-          aria-current={l === locale ? 'page' : undefined}
-          className="rounded-full px-2 py-1 text-surface-muted transition-colors hover:text-surface-foreground aria-[current=page]:bg-surface-raised aria-[current=page]:text-surface-foreground"
-        >
-          {l}
-        </a>
-      ))}
-    </nav>
-  )
-}
-
 function Utilities({ locale, languages }: { locale: Locale; languages: Record<Locale, string> }) {
   return (
     <>
-      <Languages locale={locale} languages={languages} />
-      <ThemeToggle className="rounded-full border-surface-line *:rounded-full!" />
+      <SiteLocaleSwitch current={locale} locales={locales.map((l) => ({ lang: l, href: languages[l] }))} />
+      <SiteThemeToggle lang={locale} />
       <a href={githubUrl} rel="noreferrer noopener" target="_blank" aria-label="GitHub" className={`${iconButton} p-1.5 [&_svg]:size-5`}>
         <GitHubIcon />
       </a>
@@ -65,11 +44,8 @@ export function SiteFrame({ children, locale = 'en', languages = HOMES }: { chil
   return (
     <div data-product="sandbox" className="flex flex-1 flex-col">
       <SiteHeader
-        logo={
-          <a href={homePath(locale)} className="text-surface-foreground">
-            <Title />
-          </a>
-        }
+        surface="field"
+        logo={<SiteLogo product="Sandbox" href={homePath(locale)} renderLink={link} />}
         links={[
           { label: CHROME.docs[locale], href: '/docs' },
           { label: 'Spunto Cloud', href: 'https://spunto.net' },
@@ -82,11 +58,8 @@ export function SiteFrame({ children, locale = 'en', languages = HOMES }: { chil
         {children}
       </main>
       <SiteFooter
-        logo={
-          <a href={homePath(locale)} className="text-surface-foreground">
-            <Title />
-          </a>
-        }
+        surface="field"
+        logo={<SiteLogo product="Sandbox" size="sm" href={homePath(locale)} renderLink={link} />}
         tagline={CHROME.tagline[locale]}
         columns={CHROME.columns.map((c) => ({ title: c.title[locale], links: c.links.map((l) => ({ label: l.label[locale], href: l.href })) }))}
         bottom={<span>{CHROME.license[locale]}</span>}
