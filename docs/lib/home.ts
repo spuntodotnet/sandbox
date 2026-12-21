@@ -145,24 +145,29 @@ export const HOME = {
         id: 'sandbox-resume',
         value: { en: '0.34 s', fr: '0,34 s' },
         label: {
-          en: 'a resume, every process where it was, until its agent answers',
-          fr: 'une reprise, chaque processus où il en était, jusqu’à ce que son agent réponde',
+          en: 'a resume (0.27 to 0.34 s), every process where it was, until its agent answers',
+          fr: 'une reprise (0,27 à 0,34 s), chaque processus où il en était, jusqu’à ce que son agent réponde',
         },
         source: `${BENCHMARKS} (0.27 – 0.34 s) — ${MEASURED_ON}`,
       },
       {
         id: 'sandbox-fork',
         value: { en: '63 ms', fr: '63 ms' },
-        label: { en: 'how long a fork pauses the box it copies', fr: 'le temps qu’un fork met en pause la boîte qu’il copie' },
+        label: { en: 'how long a fork pauses the box it copies (39 to 77 ms)', fr: 'le temps qu’un fork met en pause la boîte qu’il copie (39 à 77 ms)' },
         source: `${BENCHMARKS} (39 – 77 ms) — ${MEASURED_ON}`,
       },
       {
         id: 'sandbox-fork-copy',
         value: { en: '1.2 s', fr: '1,2 s' },
-        label: { en: 'until the copy runs, same memory, same processes', fr: 'jusqu’à ce que la copie tourne, même mémoire, mêmes processus' },
+        label: { en: 'until the copy runs (0.9 to 1.2 s), same memory, same processes', fr: 'jusqu’à ce que la copie tourne (0,9 à 1,2 s), même mémoire, mêmes processus' },
         source: `${BENCHMARKS} (0.9 – 1.2 s) — ${MEASURED_ON}`,
       },
     ] as Fact[],
+    /** What the page prints once under the figures (their `source`s, each with its own detail, stay in the data). */
+    note: {
+      en: 'Source: the « Measured » section of the README and the « Benchmarks » page of the docs. Measured on GCP n2-standard-8 (nested virtualization), a small box (1 vCPU, 2 GB), 2026-11-25.',
+      fr: 'Source : la section « Measured » du README et la page « Benchmarks » de la doc. Mesuré sur GCP n2-standard-8 (virtualisation imbriquée), une boîte small (1 vCPU, 2 Go), le 25/11/2026.',
+    },
   },
 
   metal: {
@@ -184,6 +189,10 @@ export const HOME = {
         source: "the « Benchmarks » page of the docs (Spunto CMS, « Doc Sandbox ») (docs/site @ f0639c5) « Bare metal » — Spunto Cloud's bare-metal OVH server",
       },
     ] as Fact[],
+    note: {
+      en: 'Source: the « Bare metal » section of the « Benchmarks » page of the docs: Spunto Cloud’s bare-metal OVH server.',
+      fr: 'Source : la section « Bare metal » de la page « Benchmarks » de la doc : le serveur nu OVH de Spunto Cloud.',
+    },
   },
 
   why: {
@@ -208,6 +217,10 @@ export const HOME = {
         us: { en: '27 ms, snapshot/load and resume', fr: '27 ms, snapshot/load et reprise' },
       },
     ] as { label: Words; them: Words; us: Words }[],
+    note: {
+      en: 'Source: the « Benchmarks » page of the docs (« Against QEMU ») and the « Design notes » page, § 2. Incus and Firecracker on the same bare-metal OVH server; the 27 ms is the daemon side of a first trial.',
+      fr: 'Source : la page « Benchmarks » de la doc (« Against QEMU ») et la page « Design notes », § 2. Incus et Firecracker sur le même serveur nu OVH ; les 27 ms sont le côté démon d’un premier essai.',
+    },
     source:
       'spuntodotnet/sandbox, the « Benchmarks » page of the docs (Spunto CMS, « Doc Sandbox ») « Against QEMU » and the « Design notes » page § 2 (docs/site @ f0639c5): Incus and Firecracker on the same bare-metal OVH server, the 27 ms being the daemon side of a first trial',
   },

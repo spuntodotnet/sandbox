@@ -35,7 +35,9 @@ function Actions({ actions, locale }: { actions: Action[]; locale: Locale }) {
   ))
 }
 
-const stats = (facts: Fact[], locale: Locale) => facts.map((f) => ({ value: f.value[locale], label: f.label[locale], source: f.source }))
+const stats = (facts: Fact[], locale: Locale) => facts.map((f) => ({ value: f.value[locale], label: f.label[locale] }))
+// One note under a set of figures, in the page's language: their `source`s say the same thing five times, in English.
+const Note = ({ children }: { children: string }) => <p className="mt-6 max-w-4xl text-sm text-surface-muted">{children}</p>
 
 export function HomePage({ locale = 'en' }: { locale?: Locale }) {
   const { hero, session, how, measured, metal, why, box, needs, sdk, faq, family, start } = HOME
@@ -82,11 +84,13 @@ export function HomePage({ locale = 'en' }: { locale?: Locale }) {
       <Band id="measured" surface="paper">
         <SectionHeading title={measured.title[locale]} />
         <Stats className="mt-12 md:mt-16 lg:[&>dl]:grid-cols-5 [&_dd]:whitespace-nowrap lg:[&_dd]:text-[clamp(2.2rem,3.4vw,3.2rem)]" items={stats(measured.facts, locale)} />
+        <Note>{measured.note[locale]}</Note>
       </Band>
 
       <Band id="metal" surface="field">
         <SectionHeading title={metal.title[locale]} />
         <Stats className="mt-12 md:mt-16" variant="cards" items={stats(metal.facts, locale)} />
+        <Note>{metal.note[locale]}</Note>
       </Band>
 
       <Band id="why" surface="paper">
@@ -96,7 +100,7 @@ export function HomePage({ locale = 'en' }: { locale?: Locale }) {
           them={why.them[locale]}
           us={why.us[locale]}
           rows={why.rows.map((r) => ({ label: r.label[locale], them: r.them[locale], us: r.us[locale] }))}
-          source={why.source}
+          source={why.note[locale]}
         />
       </Band>
 
