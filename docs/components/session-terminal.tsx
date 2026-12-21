@@ -35,6 +35,7 @@ function Line({ line, delay }: { line: TermLine; delay: number }) {
 
 export function SessionTerminal({ caption }: { caption: string }) {
   const ref = useRef<HTMLDivElement>(null)
+  const screen = useRef<HTMLDivElement>(null)
   // `loop` keys a new session's lines: new elements, so their typing plays again.
   const [{ step, loop, playing }, set] = useState({ step: LAST, loop: 0, playing: false })
 
@@ -47,6 +48,13 @@ export function SessionTerminal({ caption }: { caption: string }) {
     io.observe(el)
     return () => io.disconnect()
   }, [])
+
+  // The session starts at the top of the screen and scrolls as a terminal does once it is full (a `justify-end`
+  // screen left 70 % of it empty at the first line).
+  useEffect(() => {
+    const el = screen.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [step, loop])
 
   useEffect(() => {
     if (!playing) return
@@ -64,7 +72,7 @@ export function SessionTerminal({ caption }: { caption: string }) {
           <span className="h-2.5 w-2.5 rounded-full bg-[#28c840]/85" />
           <span className="pointer-events-none absolute inset-x-0 text-center font-mono text-[11px] text-stone-200/55">{TITLE}</span>
         </div>
-        <div className="flex h-[24rem] flex-col justify-end overflow-hidden px-4 pt-4 pb-5 font-mono text-[11.5px] leading-[1.62] break-all whitespace-pre-wrap md:h-[27rem] md:px-5 md:text-[13px]">
+        <div ref={screen} className="flex h-[24rem] flex-col overflow-hidden px-4 pt-4 pb-5 font-mono text-[11.5px] leading-[1.62] break-all whitespace-pre-wrap md:h-[27rem] md:px-5 md:text-[13px]">
           {STEPS.slice(0, step + 1).map((s, i) => {
             const current = playing && i === step
             const typed = current ? typing(s.cmd) : 0
