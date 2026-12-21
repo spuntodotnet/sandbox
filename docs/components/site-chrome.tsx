@@ -44,7 +44,9 @@ export function SiteFrame({ children, locale = 'en', languages = HOMES }: { chil
   return (
     <div data-product="sandbox" className="flex flex-1 flex-col">
       <SiteHeader
+        overlay
         surface="field"
+        scrolledSurface="field"
         logo={<SiteLogo product="Sandbox" href={homePath(locale)} renderLink={link} />}
         links={[
           { label: CHROME.docs[locale], href: '/docs' },
