@@ -68,6 +68,7 @@ export { compressAndUpload, downloadInto, humanBytes, upload } from "./artifact"
 import { held } from "./admission"
 import { buildRuns } from "./builds"
 import { resetHost } from "./host"
+import { sweepDestroying } from "./lifecycle"
 import { imageIdOf } from "./images"
 import { forgive, sweepMem } from "./memory"
 import { resetRegistry, serial } from "./registry"
@@ -79,6 +80,7 @@ export const _test = {
   mmdsData,
   held,
   sweepMem,
+  sweepDestroying,
   migrateLegacyMemory,
   serial,
   forgive,

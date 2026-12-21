@@ -3165,6 +3165,34 @@ describe("Firecracker backend — volumes (BAC-393)", () => {
     host.onCommand = null
   })
 
+  it("a destroy that failed (zvol busy) is taken up again by the sweep, not at the next start of the daemon", async () => {
+    seed()
+    await make("vz", { volumes: [] })
+    const vm = registry().vms["sbx-vz"]
+    // As a destroy that gave up on a busy zvol leaves it.
+    vm.state = "destroying"
+    vm.error = "destroy failed: zfs destroy -r default/spunto/vms/sbx-vz-root: cannot destroy: dataset is busy"
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify({ ...registry(), vms: { "sbx-vz": vm } }))
+    _test.restart()
+    host.commands.length = 0
+    await _test.sweepDestroying()
+    expect(host.commands.some((c) => c.startsWith("zfs destroy") && c.endsWith("sbx-vz-root"))).toBe(true)
+    expect(registry().vms["sbx-vz"]).toBeUndefined()
+  })
+
+  it("the sweep leaves alone a box whose destroy is going on (no error yet)", async () => {
+    seed()
+    await make("vy2", { volumes: [] })
+    const vm = registry().vms["sbx-vy2"]
+    vm.state = "destroying"
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify({ ...registry(), vms: { "sbx-vy2": vm } }))
+    _test.restart()
+    host.commands.length = 0
+    await _test.sweepDestroying()
+    expect(host.commands.some((c) => c.startsWith("zfs destroy"))).toBe(false)
+    expect(registry().vms["sbx-vy2"]).toBeDefined()
+  })
+
   it("a template of a box with two disks stays a two-disk box: volumes: [] with it is refused, not converted", async () => {
     seed()
     host.missing.add(`${P}/ws/v9`)
