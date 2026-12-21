@@ -75,7 +75,7 @@ export async function waitDev(dataset: string) {
  * Destroy a zvol. One a template or a clone still depends on (its snapshot has clones) hands its
  * snapshots to a clone first (`zfs promote`), so a builder box goes while its template stays.
  */
-export async function destroyDataset(dataset: string) {
+export async function destroyDataset(dataset: string, opts: { patient?: boolean } = {}) {
   if (!(await exists(dataset))) return
   for (let i = 0; i < 5; i++) {
     // The clone of the newest snapshot that has any: a promote takes every snapshot up to its
@@ -99,13 +99,17 @@ export async function destroyDataset(dataset: string) {
     }
     await run("zfs", ["promote", clone])
   }
-  // Right after its VMM exits, a zvol can still be held for a moment: "dataset is busy".
+  // Right after its VMM exits, a zvol can still be held for a moment: "dataset is busy". 5 s were not
+  // always enough for a box's disks (a CI box, 2026-12-21: busy at 00:49, free by 01:08): `patient` goes on
+  // for a minute in all — a quarter of a second at first, then two. A box still busy after that stays
+  // `destroying`, and `sweepDestroying` takes it up again. What is not a box's (a template's memory, which
+  // waits in the graveyard) still gives up after 5 s.
   for (let i = 0; ; i++) {
     try {
       return void (await run("zfs", ["destroy", "-r", dataset], { timeoutMs: 120_000 }))
     } catch (err) {
-      if (i >= 20 || !/busy/i.test(err instanceof Error ? err.message : "")) throw err
-      await new Promise((r) => setTimeout(r, 250))
+      if (i >= (opts.patient ? 50 : 20) || !/busy/i.test(err instanceof Error ? err.message : "")) throw err
+      await new Promise((r) => setTimeout(r, i < 20 ? 250 : 2000))
     }
   }
 }

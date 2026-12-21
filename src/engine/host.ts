@@ -7,7 +7,7 @@ import { builderOf, startBuild } from "./builds"
 import { BIN, DATASET, DRIVE_ROOT, DRIVE_WS, GUEST_KERNEL, JAIL_BASE, KVM, OPT, PINNED_KERNEL, RUN, STATE, SYSFS_NET, UDEV_RULES, sizeOf, specOf } from "./config"
 import { ms, ok, run,  } from "./host-commands"
 import { cpuLimits, ensureJailer, jailIdOf, unjail } from "./jail"
-import { removeVm } from "./lifecycle"
+import { removeVm, sweepDestroying } from "./lifecycle"
 import { pruneDisks } from "./prune"
 import { ensureMemRoot, ensureScratch, sweepMem } from "./memory"
 import { ensureHostNetwork, guardNet, netOf } from "./network"
@@ -199,6 +199,8 @@ async function resume() {
   }
   // A box that dies while nobody asks about it is settled within 10 min, not at the next describe.
   setInterval(() => void settleDeadVms().then(sweepForks).then(sweepMem).then(() => pruneDisks()).catch(() => {}), 10 * 60_000).unref()
+  // A destroy that failed is tried again within the minute, not at the next start of the daemon.
+  setInterval(() => void sweepDestroying().catch(() => {}), 60_000).unref()
   // The pool panic looks every 30 s, apart from the GC (which keeps running while boxes are paused).
   setInterval(() => void poolPanic().catch((e) => console.warn(`[firecracker] poolPanic: ${e instanceof Error ? e.message : String(e)}`)), 30_000).unref()
   if (process.env.SPUNTO_FC_MEM_MIGRATE !== "0") void migrateLegacyMemory()

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A destroy that gave up on a busy zvol is taken up again within the minute.** A box whose `zfs destroy` said
+  "dataset is busy" for 5 s stayed `destroying` with its disks until the next start of the daemon (2026-12-21: a CI
+  box, 40 GB of root and 20 of workspace, busy at 00:49, free by 01:08). The busy retry of a box's disks now lasts a minute (a quarter
+  of a second, then two), and a sweep every minute (`sweepDestroying`) runs the destroy again of a box that stays
+  `destroying` with its error. One whose destroy is going on (no error) is left alone. Nothing else changes: the
+  same `removeVm`, the same disks.
+
 ## 0.6.7
 
 - **A box whose only volume is `workspace` (with a size) can be RAM-snapshotted, forked and archived**, as a box from

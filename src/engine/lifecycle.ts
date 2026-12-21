@@ -220,6 +220,19 @@ export async function forkOrigins(datasets: string[]) {
 }
 
 /**
+ * A box whose destroy failed stays `destroying` with its error (it says why), and its disks with it. Until the next
+ * start of the daemon nothing took it up again: 40 GB of root and 20 of workspace stayed for hours behind a zvol that
+ * was only busy for a moment (2026-12-21). One whose destroy is going on has no error (`removeVm` clears it).
+ */
+export async function sweepDestroying() {
+  for (const vm of Object.values(reg().vms)) {
+    if (vm.state !== "destroying" || !vm.error) continue
+    console.log(`[firecracker] ${vm.handle}: destroy failed before (${vm.error.slice(0, 120)}): trying again`)
+    await removeVm(vm, vm.keepVolumes === true).catch((err) => console.error(`[firecracker] destroy ${vm.handle}:`, err instanceof Error ? err.message : err))
+  }
+}
+
+/**
  * Tear a box down. It stays in the registry as `destroying` until its disks are gone — a failure
  * shows as an error rather than a box that is simply "missing" while its zvols stay behind (seen:
  * a zvol still busy right after its VMM exited). A rebuild's create takes the same handle meanwhile:
@@ -240,7 +253,7 @@ export function removeVm(vm: Vm, keepVolumes: boolean): Promise<void> {
       await removeNet(vm)
       // A copy's disks and memory are clones of its source's `@frk-…` snapshots: those go with the last copy.
       const origins = await forkOrigins([ds.root(handle), ds.mem(handle), ...volumesToDestroy(vm, keepVolumes)])
-      await destroyDataset(ds.root(handle))
+      await destroyDataset(ds.root(handle), { patient: true })
       // A rebuild keeps what is `persist: "keep"` (and a box from before volumes its /workspace).
       await destroyVolumes(vm, keepVolumes)
       // A template made from it has a clone of its memory: promoted, it keeps those blocks.

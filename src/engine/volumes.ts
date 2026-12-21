@@ -130,8 +130,8 @@ export function volumesToDestroy(vm: Pick<Vm, "sandboxId" | "volumes">, keepVolu
   return vm.volumes.filter((v) => !keepVolumes || v.persist !== "keep").map((v) => volDataset(vm.sandboxId, v.name))
 }
 export async function destroyVolumes(vm: Pick<Vm, "sandboxId" | "volumes">, keepVolumes: boolean) {
-  for (const d of volumesToDestroy(vm, keepVolumes)) await destroyDataset(d)
-  if (!keepVolumes) await destroyDataset(volParent(vm.sandboxId))
+  for (const d of volumesToDestroy(vm, keepVolumes)) await destroyDataset(d, { patient: true })
+  if (!keepVolumes) await destroyDataset(volParent(vm.sandboxId), { patient: true })
 }
 
 
