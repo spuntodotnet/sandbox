@@ -1,5 +1,5 @@
 import { builderOf } from "./builds"
-import { PANIC_DRY_RUN, PANIC_FIRST_POOL_FREE_PCT, PANIC_FIRST_RESUME_PCT, PANIC_IDLE_SEC, PANIC_MIN_PAUSE_SEC, PANIC_POOL_FREE_PCT, PANIC_RESUME_PCT, PANIC_WATCH_SEC, POOL_ALERT_PCT } from "./config"
+import { PANIC_ANSWER_MS, PANIC_DRY_RUN, PANIC_FIRST_POOL_FREE_PCT, PANIC_FIRST_RESUME_PCT, PANIC_IDLE_SEC, PANIC_MIN_PAUSE_SEC, PANIC_POOL_FREE_PCT, PANIC_RESUME_PCT, PANIC_WATCH_SEC, POOL_ALERT_PCT } from "./config"
 import { reg, save, type Build, type Vm } from "./registry"
 import { fc, unitActive } from "./vmm"
 import { poolFree, poolReserve, poolSize } from "./zfs"
@@ -23,9 +23,10 @@ const say = (key: string, msg: string) => {
   lastSaid.set(key, Date.now())
   console.warn(msg)
 }
-/** Boxes the last look could not pause: tried again at each one, said once. */
-const missed = new Set<string>()
-export const resetPanicLog = () => (lastSaid.clear(), missed.clear())
+type State = "Paused" | "Resumed"
+/** Boxes the last looks could not pause, or resume: tried again at each one, said once. */
+const missed: Record<State, Set<string>> = { Paused: new Set<string>(), Resumed: new Set<string>() }
+export const resetPanicLog = () => (lastSaid.clear(), missed.Paused.clear(), missed.Resumed.clear())
 
 const warned = new Set<string>()
 const warnOnce = (msg: string) => {
@@ -79,7 +80,11 @@ function targets(two: boolean): Target[] {
 // A snapshot pauses its box too, and resumes it. The two must not undo each other: a box the panic holds stays
 // paused after its snapshot, and one the panic lets go of stays paused until its snapshot is taken.
 
-/** What the panic asks of a VMM and has no answer to yet, by handle: `frozenAt` says it only once answered. */
+/**
+ * What the panic asks of a VMM and has no answer to yet, by handle: `frozenAt` says it only once answered. It can
+ * outlast the look that asked (PANIC_ANSWER_MS), up to `fc`'s own timeout; nothing else is asked of that box meanwhile.
+ * Never rejects.
+ */
 const asking = new Map<string, Promise<unknown>>()
 /** Boxes a snapshot holds paused. */
 const held = new Set<string>()
@@ -115,71 +120,101 @@ const resumeAbove = async (size: number) => {
 
 // A box writes until its own pause: one after the other, the last of 70 would still write tens of seconds into the panic.
 const PANIC_LANES = 16
-/** `fn` on every box, PANIC_LANES at a time: each lane takes the next one, so a VMM that does not answer holds up its lane only. */
-async function eachBox(vms: Target[], fn: (vm: Target) => Promise<void>) {
-  const left = [...vms]
+/**
+ * `fn` on every box, PANIC_LANES at a time: each lane takes the next one, so a VMM that does not answer holds up its
+ * lane only, for PANIC_ANSWER_MS at most (`ask`). Those that did not answer the last time come last.
+ */
+async function eachBox(vms: Target[], state: State, fn: (vm: Target) => Promise<void>) {
+  const left = [...vms].sort((a, b) => Number(missed[state].has(a.handle)) - Number(missed[state].has(b.handle)))
   const lane = async () => {
     for (let vm = left.shift(); vm; vm = left.shift()) await fn(vm)
   }
   await Promise.all(Array.from({ length: Math.min(PANIC_LANES, vms.length) }, lane))
 }
 
-/** A pause or a resume by the panic, `frozenAt` written once it is answered. */
-async function ask({ handle, rec }: Target, state: "Paused" | "Resumed", frozenAt: string | undefined) {
-  const asked = fc(handle, "PATCH", "/vm", { state }).then(() => {
-    rec.frozenAt = frozenAt
-    save()
-  })
-  asking.set(handle, asked.catch(() => {}))
-  await asked.finally(() => asking.delete(handle))
-}
-
 const why = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
-async function pause(boxes: Target[], now: number): Promise<string[]> {
-  const done: string[] = []
-  await eachBox(boxes, async (box) => {
-    const { handle, rec } = box
+/** `pending`: no answer yet, still asked. `failed`: refused, or not to be asked; the next look tries again. */
+type Answer = "done" | "failed" | "pending"
+
+/**
+ * A pause or a resume by the panic, waited for `waitMs` at most: a VMM that does not answer must not keep the look from
+ * the other boxes, nor from the next look. The request goes on without it, and `frozenAt` is written whenever it is
+ * answered: the registry says what the VMM did, and a later look resumes a box paused late.
+ * `frozenAt` is the time of the look that asked. A failure is said once per box, until it goes through.
+ */
+async function ask({ handle, rec }: Target, state: State, frozenAt: string | undefined, waitMs: number): Promise<Answer> {
+  const t0 = performance.now()
+  let late = false
+  const miss = (what?: string) => {
+    if (what && !missed[state].has(handle)) console.warn(`[firecracker] POOL PANIC: ${handle} not ${state.toLowerCase()} (${what})`)
+    missed[state].add(handle)
+  }
+  const send = async (): Promise<Answer> => {
     try {
       // Stopping or gone since the look began: a pause would hold up its shutdown.
-      if (!(await unitActive(handle)) || rec.state !== "running") return void missed.add(handle)
-      await ask(box, "Paused", new Date(now).toISOString())
-      missed.delete(handle)
-      done.push(handle)
+      if (state === "Paused" && (!(await unitActive(handle)) || rec.state !== "running")) return miss(), "failed"
+      await fc(handle, "PATCH", "/vm", { state })
+      rec.frozenAt = frozenAt
+      save()
+      missed[state].delete(handle)
+      if (late) console.warn(`[firecracker] POOL PANIC: ${handle} ${state.toLowerCase()} late, after ${((performance.now() - t0) / 1000).toFixed(1)} s`)
+      return "done"
     } catch (err) {
-      if (!missed.has(handle)) console.warn(`[firecracker] POOL PANIC: ${handle} not paused (${why(err)}), retried at the next look`)
-      missed.add(handle)
+      miss(`${why(err)}; retried at the next look`)
+      return "failed"
     }
-  })
-  return done
+  }
+  const answer = send().finally(() => asking.delete(handle))
+  asking.set(handle, answer)
+  let timer: NodeJS.Timeout | undefined
+  const waited = new Promise<Answer>((r) => (timer = setTimeout(r, waitMs, "pending")))
+  const got = await Promise.race([answer, waited]).finally(() => clearTimeout(timer))
+  if (got === "pending") {
+    late = true
+    miss(`no answer in ${waitMs / 1000} s; still asked`)
+  }
+  return got
 }
 
-async function resume(boxes: Target[]): Promise<string[]> {
+async function pause(boxes: Target[], now: number, waitMs: number): Promise<string[]> {
   const done: string[] = []
-  await eachBox(boxes, async (box) => {
-    const { handle, rec } = box
-    if (rec.state !== "running") return
-    try {
-      // Under a snapshot: it is the one that resumes it, once taken (`whilePaused`).
-      if (held.has(handle)) (rec.frozenAt = undefined), save()
-      else await ask(box, "Resumed", undefined)
-      done.push(handle)
-    } catch (err) {
-      console.warn(`[firecracker] POOL PANIC: ${handle} not resumed (${why(err)}), retried at the next look`)
-    }
+  await eachBox(boxes, "Paused", async (box) => {
+    if ((await ask(box, "Paused", new Date(now).toISOString(), waitMs)) === "done") done.push(box.handle)
   })
   return done
 }
 
-/** One look at the pool; returns what it did: `paused` / `resumed` handles (or `wouldPause` in a dry run). */
-export async function poolPanic(now = Date.now()) {
+/** `slow`: one not known to be stuck has not answered yet, and may still. */
+async function resume(boxes: Target[], waitMs: number): Promise<{ done: string[]; slow: boolean }> {
+  const done: string[] = []
+  let slow = false
+  await eachBox(boxes, "Resumed", async (box) => {
+    const { handle, rec } = box
+    if (rec.state !== "running" || asking.has(handle)) return
+    // Under a snapshot: it is the one that resumes it, once taken (`whilePaused`).
+    if (held.has(handle)) return (rec.frozenAt = undefined), save(), void done.push(handle)
+    const known = missed.Resumed.has(handle)
+    const got = await ask(box, "Resumed", undefined, waitMs)
+    if (got === "done") done.push(handle)
+    if (got === "pending" && !known) slow = true
+  })
+  return { done, slow }
+}
+
+/**
+ * One look at the pool; returns what it did: `paused` / `resumed` handles (or `wouldPause` in a dry run). A box that
+ * answers after `waitMs` is in neither.
+ */
+export async function poolPanic(now = Date.now(), waitMs = PANIC_ANSWER_MS) {
   const out = { paused: [] as string[], resumed: [] as string[], wouldPause: [] as string[] }
   if (!PANIC_POOL_FREE_PCT) return out
   const firstPct = panicFirstPct()
   const all = targets(firstPct !== undefined)
   for (const { rec } of all) if (rec.frozenAt && rec.state !== "running") (rec.frozenAt = undefined), save()
   const [free, size] = [await poolFree(), await poolSize()]
-  if (!free || !size) return out
+  // 0 free is a full pool, the very worst; undefined is not known.
+  if (free === undefined || !size) return out
   const share = (pct: number) => (size * pct) / 100
   const left = `${gb(free)} GB free (${((free / size) * 100).toFixed(1)} %)`
 
@@ -188,33 +223,37 @@ export async function poolPanic(now = Date.now()) {
   const under = (t: Target) => free < share(t.first ? firstPct! : PANIC_POOL_FREE_PCT)
   // What can wait first, when both are due.
   const due = all.filter((t) => t.rec.state === "running" && !t.rec.frozenAt && under(t)).sort((a, b) => Number(b.first) - Number(a.first))
-  for (const h of missed) if (!due.some((t) => t.handle === h)) missed.delete(h)
+  for (const h of missed.Paused) if (!due.some((t) => t.handle === h)) missed.Paused.delete(h)
+  for (const h of missed.Resumed) if (!all.some((t) => t.handle === h && t.rec.frozenAt)) missed.Resumed.delete(h)
+  // Asked by an earlier look and not answered yet: never a second request on top.
+  const toPause = due.filter((t) => !asking.has(t.handle))
   if (PANIC_DRY_RUN()) {
     out.wouldPause = due.map((t) => t.handle)
     for (const first of [true, false]) {
       const tier = due.filter((t) => t.first === first)
       if (tier.length) say(`dry-${first}`, `[firecracker] POOL PANIC (dry run): ${left}, would pause ${tier.length} box(es)${firstPct === undefined ? "" : first ? " of the first tier" : " of the second tier"}: ${tier.map((t) => t.handle).join(", ")}`)
     }
-  } else if (due.length) {
-    const count = firstPct === undefined ? "" : ` (${due.filter((t) => t.first).length} of the first tier, ${due.filter((t) => !t.first).length} of the second)`
+  } else if (toPause.length) {
+    const count = firstPct === undefined ? "" : ` (${toPause.filter((t) => t.first).length} of the first tier, ${toPause.filter((t) => !t.first).length} of the second)`
     // Not a line every PANIC_WATCH_SEC for one that cannot be paused.
-    if (due.some((t) => !missed.has(t.handle))) console.warn(`[firecracker] POOL PANIC: ${left}, pausing ${due.length} box(es)${count}`)
-    out.paused = await pause(due, now)
+    if (toPause.some((t) => !missed.Paused.has(t.handle))) console.warn(`[firecracker] POOL PANIC: ${left}, pausing ${toPause.length} box(es)${count}`)
+    out.paused = await pause(toPause, now, waitMs)
   }
 
   // The second tier, then the first — at a later look than the one that resumed the second: what those boxes
-  // write again is seen before more are let go. One whose resume fails does not keep the first paused for good.
+  // write again is seen before more are let go. One whose resume fails, or gets
+  // no answer, does not keep the first paused for good: a first silence is given one look, no more.
   const secondAbove = await resumeAbove(size)
   for (const first of [false, true]) {
     const frozen = all.filter((t) => t.first === first && t.rec.frozenAt)
     if (!frozen.length) continue
     const above = first ? Math.max(secondAbove, await firstResumeAbove(size, firstPct!)) : secondAbove
     const ready = free > above ? frozen.filter((t) => now - Date.parse(t.rec.frozenAt!) >= PANIC_MIN_PAUSE_SEC * 1000) : []
-    const done = await resume(ready)
+    const { done, slow } = await resume(ready, waitMs)
     out.resumed.push(...done)
     if (done.length) console.warn(`[firecracker] POOL PANIC over${firstPct === undefined ? "" : first ? " for the first tier" : " for the second tier"}: ${gb(free)} GB free, resumed ${done.join(", ")}`)
     if (ready.length < frozen.length) say(`paused-${first}`, `[firecracker] POOL PANIC: ${frozen.length - ready.length} box(es) still paused, ${gb(free)} GB free (resume above ${gb(above)} GB, after ${PANIC_MIN_PAUSE_SEC} s)`)
-    if (done.length || ready.length < frozen.length) break
+    if (done.length || slow || ready.length < frozen.length) break
   }
   return out
 }
@@ -226,15 +265,15 @@ export async function nextLookSec() {
   const [free, size] = [await poolFree(), await poolSize()]
   // A first tier set above the alert is looked at closely before it is reached.
   const near = Math.max(POOL_ALERT_PCT, (panicFirstPct() ?? 0) + 1)
-  return free && size && free < (size * near) / 100 ? PANIC_WATCH_SEC() : PANIC_IDLE_SEC
+  return free !== undefined && size && free < (size * near) / 100 ? PANIC_WATCH_SEC() : PANIC_IDLE_SEC
 }
 
 let watch: { timer?: NodeJS.Timeout } | null = null
 /**
  * Looks at the pool for as long as the daemon lives. 30 s between two looks is long when a pool is filling
  * up: the disks are sparse, and the writes that find it full are lost. Each look is armed once the one before is over — pausing every
- * box can outlast the interval — and one that fails keeps the pace it had. The first comes soon: a daemon may
- * start on a pool already low. One watch per process, however many times it is asked for.
+ * box can outlast the interval, though none is waited for longer than PANIC_ANSWER_MS — and one that fails keeps the pace
+ * it had. The first comes soon: a daemon may start on a pool already low. One watch per process, however many times it is asked for.
  */
 export function watchPool(look: () => Promise<unknown> = poolPanic) {
   if (watch) return

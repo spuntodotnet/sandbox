@@ -120,11 +120,12 @@ export async function firecrackerHostInfo() {
   const vms = Object.values(reg().vms)
   const m = await memoryNow()
   const sliceMemory = m.sliceCurrent || undefined
-  const free = await poolFree().catch(() => 0)
+  const free = await poolFree().catch(() => undefined)
   const mem = Number((await run("zfs", ["get", "-Hp", "-o", "value", "used", `${DATASET}/mem`]).catch(() => "")).trim()) || 0
   return {
     backend: "firecracker",
-    poolFreeGb: free ? Math.round((free / GIB) * 10) / 10 : undefined,
+    /** 0: the pool is full. Absent: not known. */
+    poolFreeGb: free !== undefined ? Math.round((free / GIB) * 10) / 10 : undefined,
     /** What the memory files of stopped boxes, bases and templates take in the pool (compressed, clones shared). */
     memoryFilesGb: mem ? Math.round((mem / GIB) * 10) / 10 : undefined,
     kernel: KERNEL === PINNED_KERNEL ? GUEST_KERNEL.version : `${GUEST_KERNEL.version} not installed, ${KERNEL}`,

@@ -29,20 +29,26 @@ export const dev = (dataset: string) => `${ZVOL}/${dataset}`
 export const exists = (dataset: string) => ok(run("zfs", ["list", "-H", "-o", "name", dataset]))
 export const volsizeOf = async (dataset: string) => Number((await run("zfs", ["get", "-Hp", "-o", "value", "volsize", dataset])).trim()) || 0
 
-/** What is left in the pool, in bytes. */
-export const poolFree = async () => Number((await run("zfs", ["get", "-Hp", "-o", "value", "available", DATASET])).trim()) || 0
+/**
+ * What is left in the pool, in bytes: 0 is a full pool, undefined an answer that is no number (an empty one too, which
+ * `Number` reads as 0). A `zfs get` that fails throws.
+ */
+export async function poolFree(): Promise<number | undefined> {
+  const said = (await run("zfs", ["get", "-Hp", "-o", "value", "available", DATASET])).trim()
+  return said && Number(said) >= 0 ? Number(said) : undefined
+}
 /** The pool's size: what is used plus what is free; 0 when unknown. */
 export async function poolSize() {
   const used = Number((await run("zfs", ["get", "-Hp", "-o", "value", "used", POOL]).catch(() => "")).trim()) || 0
   const free = await poolFree()
-  return used && free ? used + free : 0
+  return used && free !== undefined ? used + free : 0
 }
 /** What a new box, build or grow must leave in the pool: MIN_POOL_FREE, or its share of the pool if larger. */
 export async function poolReserve(withShare = true) {
   if (!withShare) return MIN_POOL_FREE
   const used = Number((await run("zfs", ["get", "-Hp", "-o", "value", "used", POOL]).catch(() => "")).trim()) || 0
   const free = await poolFree()
-  return Math.max(MIN_POOL_FREE, used && free ? ((used + free) * MIN_POOL_FREE_PCT) / 100 : 0)
+  return Math.max(MIN_POOL_FREE, used && free !== undefined ? ((used + free) * MIN_POOL_FREE_PCT) / 100 : 0)
 }
 /** `grow`: a disk of a box that exists already is held to the fixed reserve only, never to the pool's share. */
 /**
@@ -53,8 +59,10 @@ export async function poolReserve(withShare = true) {
 export const assertPoolRoom = (opts: { grow?: boolean; reuse?: boolean } = {}) => step("engine.pool_room", undefined, async (span) => {
   const free = await poolFree()
   const reserve = opts.reuse ? Math.min(await poolReserve(false), MIN_POOL_FREE_REUSE) : await poolReserve(!opts.grow)
+  if (free === undefined) return
   span?.setAttribute("zfs.pool.free_bytes", free)
-  if (free && free < reserve) throw new SandboxError(`the machine's disk pool is nearly full (${(free / GIB).toFixed(1)} GB left): free space on it first`, "invalid")
+  // A full pool is refused whatever the reserve is set to, 0 included.
+  if (!free || free < reserve) throw new SandboxError(`the machine's disk pool is nearly full (${(free / GIB).toFixed(1)} GB left): free space on it first`, "invalid")
 })
 
 /** Grow a zvol to `size` (never shrink): true when it changed. Sparse: it costs nothing yet. */

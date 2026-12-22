@@ -19,6 +19,15 @@
 - **A fork is refused under the reserve, like a new box** ("the machine's disk pool is nearly full", `invalid`),
   before its source is paused; a member's model (`fork({ model: true })`) too.
 - `SPUNTO_FC_PANIC_DRY_RUN=1` says what each tier would pause.
+- **A VMM that does not answer no longer holds up the panic.** A look waits 3 s at most for each box, to pause it or to
+  resume it, then goes on; until now it waited up to a minute, and so did the next look. The request itself goes on: a
+  late answer is recorded when it comes, and the box resumes like the others. Nothing more is asked of that box
+  meanwhile; a request that fails is made again at the next look. Said once per box, not at every look.
+- **A pool with 0 bytes free is a full pool, no longer an unknown one.** At 0 the panic did not pause, looked every 30 s
+  only, new boxes, forks and grows were let in, RAM was written into the pool, and `poolFreeGb` was absent. Now the
+  boxes are paused, the looks are close, those operations are refused, a pause of a box shuts it down instead of saving
+  its RAM, `POOL LOW` is said and the pruning turns aggressive, and `poolFreeGb` is 0. An answer of `zfs` that is not a
+  number is still unknown, and changes nothing. The span attribute `zfs.pool.free_bytes` is absent then, no longer 0.
 
 ## 0.6.9
 

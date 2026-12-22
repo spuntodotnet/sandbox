@@ -141,7 +141,7 @@ export const lowMark = (size: number, fixed = MIN_POOL_FREE, reservePct = MIN_PO
 /** Below `lowMark` a box or a build may still be accepted, but the next deployment may not be: say so, greppable. */
 export async function warnIfPoolLow() {
   const [free, reserve, size] = [await poolFree(), await poolReserve(), await poolSize()]
-  if (!free || free >= lowMark(size)) return false
+  if (free === undefined || free >= lowMark(size)) return false
   const gb = (n: number) => (n / 1024 ** 3).toFixed(1)
   console.warn(`[firecracker] POOL LOW: ${gb(free)} GB free (${size ? ((free / size) * 100).toFixed(1) : "?"} %), ${gb(reserve)} GB reserved (new boxes and builds are refused below it)`)
   return true

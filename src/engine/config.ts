@@ -212,6 +212,8 @@ export const PANIC_RESUME_PCT = () => (process.env.SPUNTO_FC_PANIC_RESUME_PCT ??
 export const PANIC_FIRST_POOL_FREE_PCT = () => (process.env.SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT ?? "").trim()
 /** The same as PANIC_RESUME_PCT for the first tier, which never resumes before the second. Unset: the reserve, a point above the first tier's threshold at least. */
 export const PANIC_FIRST_RESUME_PCT = () => (process.env.SPUNTO_FC_PANIC_FIRST_RESUME_PCT ?? "").trim()
+/** How long a look of the panic waits for one box, in ms: its VMM is still asked after that (`ask`), the look goes on. */
+export const PANIC_ANSWER_MS = 3_000
 /** Seconds between two looks at a pool under POOL_ALERT_PCT, or with boxes paused (default 5, an hour at most); PANIC_IDLE_SEC otherwise. */
 export const PANIC_WATCH_SEC = () => {
   const n = Number(process.env.SPUNTO_FC_PANIC_WATCH_SEC ?? 5)
