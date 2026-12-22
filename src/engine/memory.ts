@@ -102,7 +102,7 @@ export function forgive(name: string) {
  */
 export async function noRoomFor(bytes: number) {
   const free = await poolFree()
-  if (!free || free - bytes >= MIN_POOL_FREE) return undefined
+  if (free === undefined || free - bytes >= MIN_POOL_FREE) return undefined
   return `no room in the machine's disk pool for ${(bytes / GIB).toFixed(1)} GB of memory (${(free / GIB).toFixed(1)} GB left, ${MIN_POOL_FREE / GIB} GB kept for the boxes' disks)`
 }
 

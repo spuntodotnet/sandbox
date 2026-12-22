@@ -228,7 +228,7 @@ export async function runBuild(b: Build, input: BuildInput | null) {
       save()
     }
     // A delete stops the builder: this wait ends at once.
-    if (!(await step("build.recipe", { "sandbox.build.ref": b.ref }, () => waitInactive(handle, 2 * 60 * 60_000, 1000)))) {
+    if (!(await step("build.recipe", { "sandbox.build.ref": b.ref }, () => waitInactive(handle, 2 * 60 * 60_000, 1000, () => !!b.frozenAt)))) {
       await stopVmm(handle)
       throw new SandboxError("the recipe ran for more than 2 h")
     }

@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+- **The pool panic can pause in two tiers: what can wait first, production last.** `SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT`
+  is the share of the pool free under which the boxes whose label `cloud.kind` is `job`, `build` or `sandbox`, and the
+  builders of `build`, are paused. The others — `service`, `database`, no label, a kind not known — are paused under
+  `SPUNTO_FC_PANIC_POOL_FREE_PCT` only. Unset: one tier, as before, builders left alone. A value that is not a share of
+  the pool, or not above the panic, is no first tier, with a warning at the start. Keep it under the reserve
+  (`SPUNTO_FC_MIN_POOL_FREE_PCT`), or a box just let in is paused at once.
+- **The second tier resumes first**, the first tier at a later look, if the room is still there. The first tier has a
+  threshold of its own, `SPUNTO_FC_PANIC_FIRST_RESUME_PCT` (unset: the reserve, a point above the first tier's
+  threshold at least), never under the second's. `SPUNTO_FC_PANIC_MIN_PAUSE_SEC` counts from each box's own pause.
+- **A paused builder's time does not count** towards the 2 h a recipe may take.
+- **Every look of a panic pauses what is not paused yet**: a box started, resumed or made since, and one whose pause
+  failed. Until now nothing more was paused as long as one box was. The others keep the time of their pause.
+- **A snapshot or a fork no longer wakes a box the panic holds**, and a box the panic lets go of during its snapshot
+  resumes once the snapshot is taken. A paused box stopped then started at once is no longer taken for paused.
+- **A fork is refused under the reserve, like a new box** ("the machine's disk pool is nearly full", `invalid`),
+  before its source is paused; a member's model (`fork({ model: true })`) too.
+- `SPUNTO_FC_PANIC_DRY_RUN=1` says what each tier would pause.
+- **A VMM that does not answer no longer holds up the panic.** A look waits 3 s at most for each box, to pause it or to
+  resume it, then goes on; until now it waited up to a minute, and so did the next look. The request itself goes on: a
+  late answer is recorded when it comes, and the box resumes like the others. Nothing more is asked of that box
+  meanwhile; a request that fails is made again at the next look. Said once per box, not at every look.
+- **A pool with 0 bytes free is a full pool, no longer an unknown one.** At 0 the panic did not pause, looked every 30 s
+  only, new boxes, forks and grows were let in, RAM was written into the pool, and `poolFreeGb` was absent. Now the
+  boxes are paused, the looks are close, those operations are refused, a pause of a box shuts it down instead of saving
+  its RAM, `POOL LOW` is said and the pruning turns aggressive, and `poolFreeGb` is 0. An answer of `zfs` that is not a
+  number is still unknown, and changes nothing. The span attribute `zfs.pool.free_bytes` is absent then, no longer 0.
+
 ## 0.6.9
 
 - **The pool panic looks every 5 s once the pool is low** (under `SPUNTO_FC_POOL_ALERT_PCT` free, or with boxes

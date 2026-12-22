@@ -204,6 +204,16 @@ export const PANIC_POOL_FREE_PCT = Number(process.env.SPUNTO_FC_PANIC_POOL_FREE_
 export const PANIC_MIN_PAUSE_SEC = Number(process.env.SPUNTO_FC_PANIC_MIN_PAUSE_SEC ?? 300)
 /** Share of the pool free above which the paused boxes resume, as it was written: `panicResumePct` reads it. Unset: the reserve of the new boxes (`poolReserve`). */
 export const PANIC_RESUME_PCT = () => (process.env.SPUNTO_FC_PANIC_RESUME_PCT ?? "").trim()
+/**
+ * Two tiers: under this share of the pool free, above the panic's, the boxes that can wait are paused first (`tierOf`:
+ * sandboxes, jobs, builds), the others at PANIC_POOL_FREE_PCT only. As it was written: `panicFirstPct` reads it.
+ * Unset: one tier, every box at the panic. Better kept under the reserve, or a box just let in is paused at once.
+ */
+export const PANIC_FIRST_POOL_FREE_PCT = () => (process.env.SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT ?? "").trim()
+/** The same as PANIC_RESUME_PCT for the first tier, which never resumes before the second. Unset: the reserve, a point above the first tier's threshold at least. */
+export const PANIC_FIRST_RESUME_PCT = () => (process.env.SPUNTO_FC_PANIC_FIRST_RESUME_PCT ?? "").trim()
+/** How long a look of the panic waits for one box, in ms: its VMM is still asked after that (`ask`), the look goes on. */
+export const PANIC_ANSWER_MS = 3_000
 /** Seconds between two looks at a pool under POOL_ALERT_PCT, or with boxes paused (default 5, an hour at most); PANIC_IDLE_SEC otherwise. */
 export const PANIC_WATCH_SEC = () => {
   const n = Number(process.env.SPUNTO_FC_PANIC_WATCH_SEC ?? 5)

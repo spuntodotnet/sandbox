@@ -58,8 +58,8 @@ const host = vi.hoisted(() => {
     digShrinks: 0,
     /** zvol sizes in bytes (`zfs set volsize`), 10 GiB for one never set (an image's clone). */
     volsizes: new Map<string, number>(),
-    /** What the pool has left, in bytes. */
-    poolFree: 500 * 1024 ** 3,
+    /** What the pool has left, in bytes — or what `zfs get` answers instead of a number. */
+    poolFree: (500 * 1024 ** 3) as number | string,
     /** What the pool holds (`used`): 0 is not known, only the fixed reserve applies. */
     poolUsed: 0,
     /** What `firecracker --version` says: before 1.17 there is no drive discard. */
@@ -72,6 +72,10 @@ const host = vi.hoisted(() => {
     onSnapshot: null as null | (() => void),
     /** Holds the answer of a VMM (its handle, the path) until the promise resolves. */
     onApi: null as null | ((vmm: string, path: string) => Promise<void> | undefined),
+    /** VMMs whose held request ends in a timeout, not an answer. */
+    timedOut: new Set<string>(),
+    /** While set, a command matching it waits for this to resolve. */
+    commandGate: null as null | { match: string; open: Promise<void> },
     /** `vms.slice` as systemd shows it, in bytes. */
     slice: { max: 64 * 1024 ** 3, current: 0 },
     /** While set, `zfs destroy` of a dataset matching it waits for this to resolve. */
@@ -250,6 +254,7 @@ vi.mock("node:child_process", async (orig) => {
         setImmediate(() => cb(new Error("killed"), "", ""))
       }
     } else if (cmd === "zfs" && args[0] === "destroy" && gate && line.includes(gate.match)) void gate.open.then(answer)
+    else if (host.commandGate && line.includes(host.commandGate.match)) void host.commandGate.open.then(answer)
     else answer()
     return child
   }
@@ -288,6 +293,7 @@ vi.mock("node:http", async (orig) => {
         if (parsed?.action_type === "SendCtrlAltDel") host.active.delete(`spunto-fc-${vmm}`)
         const failed = host.apiFailing?.test(opts.path)
         const answer = () => {
+          if (host.timedOut.delete(vmm)) return void req.emit("error", new Error(`firecracker ${opts.method} ${opts.path} timed out`))
           const res = Object.assign(new EventEmitter(), { statusCode: failed ? 400 : 204 })
           cb(res)
           if (failed) res.emit("data", Buffer.from(JSON.stringify({ fault_message: "refused" })))
@@ -2907,6 +2913,700 @@ describe("Firecracker backend — pool panic", () => {
       stopPoolWatch()
       process.env.SPUNTO_FC_PANIC_WATCH_SEC = kept
       warn.mockRestore()
+      await reset()
+    }
+  })
+
+  // ── Two tiers ──
+  const kindOf = (handle: string, kind?: string, more: object = {}) => ({ ...vmOf(handle), ...(kind ? { labels: { "cloud.kind": kind } } : {}), ...more })
+  const buildOf = (ref: string, more: object = {}) => ({ ref, buildId: ref, image: "i", size: "small", net: 9, state: "running", phase: "running the recipe", pre: "", post: "", createdAt: "t", ...more })
+  /** `<vmm> <state>` in order: who was paused and resumed. */
+  const calls = () => host.api.filter((c) => c.path === "/vm").map((c) => `${c.jail!.split("/").at(-2)} ${c.body.state}`)
+  const HOUR = 3_600_000
+  const twoTiers = async (first: string, fn: (p: typeof import("../src/engine/panic")) => Promise<void>) => {
+    process.env.SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT = first
+    try {
+      await fn(await import("../src/engine/panic"))
+    } finally {
+      delete process.env.SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT
+      delete process.env.SPUNTO_FC_PANIC_FIRST_RESUME_PCT
+      delete process.env.SPUNTO_FC_PANIC_RESUME_PCT
+      host.onApi = null
+      host.onSnapshot = null
+      await reset()
+    }
+  }
+
+  it("two tiers: sandboxes, jobs and builds first, the others (no label, a kind not known) at the panic only, each pause keeping its time", async () => {
+    await twoTiers("4", async ({ poolPanic }) => {
+      const { reg } = await import("../src/engine/registry")
+      await seed([kindOf("sbx-db", "database"), kindOf("sbx-svc", "service"), kindOf("sbx-none"), kindOf("sbx-odd", "Sandbox!"), kindOf("sbx-s", "sandbox"), kindOf("sbx-j", "job"), kindOf("sbx-b", "build")])
+      const t0 = Date.now()
+      host.poolFree = 25 * GIB // 4.8 %
+      expect((await poolPanic(t0)).paused).toEqual([])
+      host.poolFree = 15 * GIB // 2.9 %: the first tier's
+      expect((await poolPanic(t0)).paused.sort()).toEqual(["sbx-b", "sbx-j", "sbx-s"])
+      expect((await poolPanic(t0 + 5_000)).paused).toEqual([])
+      host.poolFree = 5 * GIB // 1 %: the panic, with boxes paused already
+      expect((await poolPanic(t0 + 10_000)).paused.sort()).toEqual(["sbx-db", "sbx-none", "sbx-odd", "sbx-svc"])
+      expect(reg().vms["sbx-s"]!.frozenAt).toBe(new Date(t0).toISOString())
+      expect(reg().vms["sbx-db"]!.frozenAt).toBe(new Date(t0 + 10_000).toISOString())
+    })
+  })
+
+  it("two tiers: both due at once, what can wait is paused first", async () => {
+    await twoTiers("4", async ({ poolPanic }) => {
+      await seed([...Array.from({ length: 20 }, (_, i) => kindOf(`sbx-p${i}`, "service")), kindOf("sbx-s", "sandbox"), kindOf("sbx-j", "job")])
+      host.poolFree = 5 * GIB
+      await poolPanic()
+      expect(calls().slice(0, 2).sort()).toEqual(["sbx-j Paused", "sbx-s Paused"])
+      expect(calls()).toHaveLength(22)
+    })
+  })
+
+  it("without the first tier's variable the kinds change nothing, and builders are left alone", async () => {
+    const { poolPanic } = await import("../src/engine/panic")
+    const { reg } = await import("../src/engine/registry")
+    await seed([kindOf("sbx-s", "sandbox"), kindOf("sbx-svc", "service")])
+    reg().builds["bld-1"] = buildOf("bld-1") as any
+    host.active.add("spunto-fc-build-bld-1")
+    try {
+      const t0 = Date.now()
+      host.poolFree = 15 * GIB
+      expect((await poolPanic(t0)).paused).toEqual([])
+      host.poolFree = 5 * GIB
+      expect((await poolPanic(t0)).paused.sort()).toEqual(["sbx-s", "sbx-svc"])
+      host.poolFree = 60 * GIB
+      expect((await poolPanic(t0 + HOUR)).resumed.sort()).toEqual(["sbx-s", "sbx-svc"])
+    } finally {
+      host.active.delete("spunto-fc-build-bld-1")
+      await reset()
+    }
+  })
+
+  it("two tiers: the second resumes first, the first at a later look and only if the room is still there", async () => {
+    await twoTiers("4", async ({ poolPanic }) => {
+      process.env.SPUNTO_FC_PANIC_RESUME_PCT = "3"
+      process.env.SPUNTO_FC_PANIC_FIRST_RESUME_PCT = "6"
+      await seed([kindOf("sbx-s", "sandbox"), kindOf("sbx-svc", "service")])
+      const t0 = Date.now()
+      host.poolFree = 5 * GIB
+      expect((await poolPanic(t0)).paused).toHaveLength(2)
+      _test.restart() // a restart of the daemon: the pauses are the registry's
+      host.poolFree = 60 * GIB
+      expect((await poolPanic(t0 + 60_000)).resumed).toEqual([]) // the minimum pause
+      expect((await poolPanic(t0 + HOUR)).resumed).toEqual(["sbx-svc"])
+      host.poolFree = 28 * GIB // 5.3 %: what the services write again
+      expect(await poolPanic(t0 + HOUR + 5_000)).toEqual({ paused: [], resumed: [], wouldPause: [] })
+      host.poolFree = 60 * GIB
+      expect((await poolPanic(t0 + HOUR + 10_000)).resumed).toEqual(["sbx-s"])
+      expect(calls().slice(2)).toEqual(["sbx-svc Resumed", "sbx-s Resumed"])
+    })
+  })
+
+  it("two tiers: between the two thresholds the services come back while the sandboxes stay paused", async () => {
+    await twoTiers("4", async ({ poolPanic }) => {
+      process.env.SPUNTO_FC_PANIC_RESUME_PCT = "3"
+      await seed([kindOf("sbx-s", "sandbox"), kindOf("sbx-svc", "service")])
+      const t0 = Date.now()
+      host.poolFree = 5 * GIB
+      await poolPanic(t0)
+      host.poolFree = 18 * GIB // 3.5 %
+      expect((await poolPanic(t0 + HOUR)).resumed).toEqual(["sbx-svc"])
+      for (let i = 1; i < 4; i++) expect(await poolPanic(t0 + HOUR * (1 + i))).toEqual({ paused: [], resumed: [], wouldPause: [] })
+      host.poolFree = 60 * GIB
+      expect((await poolPanic(t0 + HOUR * 6)).resumed).toEqual(["sbx-s"])
+    })
+  })
+
+  it("a pause that failed is tried again at each look while others are paused, and said once", async () => {
+    const { poolPanic } = await import("../src/engine/panic")
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      await seed([vmOf("sbx-a"), vmOf("sbx-b")])
+      host.active.delete("spunto-fc-sbx-b") // systemd does not say it is up
+      host.poolFree = 5 * GIB
+      const t0 = Date.now()
+      expect((await poolPanic(t0)).paused).toEqual(["sbx-a"])
+      const said = () => warn.mock.calls.flat().filter((l) => String(l).includes("pausing")).length
+      expect((await poolPanic(t0 + 5_000)).paused).toEqual([])
+      expect(said()).toBe(1)
+      host.active.add("spunto-fc-sbx-b")
+      host.apiFailing = /^\/vm$/ // its VMM refuses
+      expect((await poolPanic(t0 + 10_000)).paused).toEqual([])
+      host.apiFailing = null
+      expect((await poolPanic(t0 + 15_000)).paused).toEqual(["sbx-b"])
+    } finally {
+      host.apiFailing = null
+      warn.mockRestore()
+      await reset()
+    }
+  })
+
+  it("a box started, made or resumed during a panic is paused at the next look; the others keep the time of their pause", async () => {
+    const { poolPanic } = await import("../src/engine/panic")
+    const { reg } = await import("../src/engine/registry")
+    await seed([vmOf("sbx-a"), vmOf("sbx-b", "stopped")])
+    try {
+      host.poolFree = 5 * GIB
+      const t0 = Date.now()
+      expect((await poolPanic(t0)).paused).toEqual(["sbx-a"])
+      await fc.start({ handle: "sbx-b" })
+      expect((await poolPanic(t0 + 200_000)).paused).toEqual(["sbx-b"])
+      expect(reg().vms["sbx-a"]!.frozenAt).toBe(new Date(t0).toISOString())
+      host.poolFree = 60 * GIB
+      expect((await poolPanic(t0 + 310_000)).resumed).toEqual(["sbx-a"])
+      expect((await poolPanic(t0 + 510_000)).resumed).toEqual(["sbx-b"])
+    } finally {
+      await reset()
+    }
+  })
+
+  it("a paused box stopped then started again before the next look is not taken for paused", async () => {
+    const { poolPanic } = await import("../src/engine/panic")
+    const { reg } = await import("../src/engine/registry")
+    await seed([vmOf("sbx-a")])
+    try {
+      host.poolFree = 5 * GIB
+      await poolPanic()
+      await fc.stop({ handle: "sbx-a" })
+      await until(() => reg().vms["sbx-a"]!.state === "stopped")
+      await fc.start({ handle: "sbx-a" })
+      expect(reg().vms["sbx-a"]!.frozenAt).toBeUndefined()
+      expect((await poolPanic()).paused).toEqual(["sbx-a"])
+    } finally {
+      await reset()
+    }
+  })
+
+  it("a snapshot does not wake a box the panic holds: before it, during it, or let go during it", async () => {
+    const { poolPanic } = await import("../src/engine/panic")
+    const { reg } = await import("../src/engine/registry")
+    const h = "sbx-pn1"
+    await seed([vmOf(h, "stopped")])
+    await fc.start({ handle: h })
+    const settled = (ref: string) => until(() => reg().templates[ref]?.state !== "pending")
+    try {
+      const t0 = Date.now()
+      host.api.length = 0
+      host.poolFree = 8 * GIB
+      expect((await poolPanic(t0)).paused).toEqual([h])
+      // Held before: neither kind of snapshot resumes it.
+      await fc.snapshotDisks({ handle: h })
+      await settled((await fc.snapshot({ handle: h })).ref)
+      expect(states()).toEqual(["Paused", "Paused", "Paused"])
+      host.poolFree = 60 * GIB
+      expect((await poolPanic(t0 + HOUR)).resumed).toEqual([h])
+      // Taken during the snapshot: it stays paused.
+      host.api.length = 0
+      let look: Promise<unknown> | undefined
+      host.onSnapshot = () => {
+        host.onSnapshot = null
+        host.poolFree = 8 * GIB
+        look = poolPanic(t0 + HOUR)
+      }
+      // The panic's pause is asked for while the box is held, and answered only after the snapshot is taken.
+      host.onApi = (_v, path) => {
+        if (path === "/snapshot/create") return new Promise((r) => setTimeout(r, 30))
+        return path === "/vm" && states().length === 2 ? new Promise((r) => setTimeout(r, 150)) : undefined
+      }
+      await settled((await fc.snapshot({ handle: h })).ref)
+      await look
+      expect(reg().vms[h]!.frozenAt).toBeTruthy()
+      expect(states()).toEqual(["Paused", "Paused"])
+      // Let go of during the snapshot: resumed once, by the snapshot, after the disks are taken.
+      host.api.length = 0
+      host.commands.length = 0
+      host.onSnapshot = () => {
+        host.onSnapshot = null
+        host.poolFree = 60 * GIB
+        look = poolPanic(t0 + 3 * HOUR)
+      }
+      await settled((await fc.snapshot({ handle: h })).ref)
+      await look
+      expect(states()).toEqual(["Paused", "Resumed"])
+      const disks = host.commands.findIndex((c) => c.startsWith("zfs snapshot") && c.includes(`vms/${h}`))
+      expect(disks).toBeGreaterThan(-1)
+      expect(host.commands.indexOf("api PATCH /vm Resumed")).toBeGreaterThan(disks)
+      expect(reg().vms[h]!.frozenAt).toBeUndefined()
+    } finally {
+      host.onSnapshot = null
+      host.onApi = null
+      await reset()
+    }
+  })
+
+  it("two tiers: a builder is paused with the first, resumed after a restart, and its 2 h do not run meanwhile", async () => {
+    await twoTiers("4", async ({ poolPanic, nextLookSec }) => {
+      const { reg, save } = await import("../src/engine/registry")
+      const { startBuild } = await import("../src/engine/builds")
+      const h = "build-bld-pn"
+      const real = Date.now
+      let skip = 0
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => real() + skip)
+      const quiet = vi.spyOn(console, "error").mockImplementation(() => {})
+      try {
+        await seed([kindOf("sbx-svc", "service")])
+        reg().builds["bld-pn"] = buildOf("bld-pn") as any
+        save()
+        host.active.add(`spunto-fc-${h}`)
+        host.poolFree = 15 * GIB
+        const t0 = Date.now()
+        expect((await poolPanic(t0)).paused).toEqual([h])
+        _test.restart()
+        const b = reg().builds["bld-pn"]!
+        expect(b.frozenAt).toBeTruthy()
+        startBuild(b, null)
+        await new Promise((r) => setTimeout(r, 50))
+        skip = 3 * HOUR
+        await new Promise((r) => setTimeout(r, 1_200))
+        expect(b.state).toBe("running")
+        expect(host.active.has(`spunto-fc-${h}`)).toBe(true)
+        host.poolFree = 60 * GIB
+        expect(await nextLookSec()).toBe(3600) // the test's close interval: something is paused
+        expect((await poolPanic(t0 + HOUR)).resumed).toEqual([h])
+        expect(b.frozenAt).toBeUndefined()
+        expect(calls()).toEqual([`${h} Paused`, `${h} Resumed`])
+        skip = 6 * HOUR // running again: the time counts
+        await until(() => b.state === "failed")
+        expect(b.error).toContain("more than 2 h")
+      } finally {
+        clock.mockRestore()
+        quiet.mockRestore()
+        host.active.delete(`spunto-fc-${h}`)
+      }
+    })
+  })
+
+  it("a dry run says what each tier would pause, and pauses nothing", async () => {
+    await twoTiers("4", async ({ poolPanic }) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+      try {
+        await seed([kindOf("sbx-svc", "service"), kindOf("sbx-s", "sandbox")])
+        process.env.SPUNTO_FC_PANIC_DRY_RUN = "1"
+        host.poolFree = 15 * GIB
+        expect((await poolPanic()).wouldPause).toEqual(["sbx-s"])
+        host.poolFree = 5 * GIB
+        expect((await poolPanic()).wouldPause).toEqual(["sbx-s", "sbx-svc"])
+        const said = warn.mock.calls.flat().join("\n")
+        expect(said).toMatch(/would pause 1 box\(es\) of the first tier: sbx-s\n/)
+        expect(said).toMatch(/would pause 1 box\(es\) of the second tier: sbx-svc/)
+        expect(states()).toEqual([])
+      } finally {
+        warn.mockRestore()
+      }
+    })
+  })
+
+  it("a first tier that is no share of a pool, or not above the panic, is no first tier: said once, from the start", async () => {
+    const { panicFirstPct, panicFirstResumePct, watchPool, stopPoolWatch } = await import("../src/engine/panic")
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      expect(panicFirstPct("", 4)).toBeUndefined()
+      expect(panicFirstPct("6.5", 4)).toBe(6.5)
+      expect(warn).not.toHaveBeenCalled()
+      for (const bad of ["4", "0", "six", "100", "-1"]) expect(panicFirstPct(bad, 4)).toBeUndefined()
+      expect(panicFirstPct("6", 0)).toBeUndefined() // the panic is off
+      panicFirstPct("4", 4)
+      expect(warn).toHaveBeenCalledTimes(6)
+      expect(panicFirstResumePct(6, "8")).toBe(8)
+      expect(panicFirstResumePct(6, "6")).toBe(7)
+      warn.mockClear()
+      process.env.SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT = "1.5"
+      stopPoolWatch()
+      watchPool(async () => {})
+      expect(warn.mock.calls.flat().join()).toContain("SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT=1.5: not above the panic (2 %)")
+    } finally {
+      delete process.env.SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT
+      stopPoolWatch()
+      warn.mockRestore()
+    }
+  })
+
+  it("a fork is refused under the reserve, like a new box, its source untouched", async () => {
+    await seed([vmOf("sbx-a")])
+    try {
+      host.poolFree = 15 * GIB
+      await expect(fc.fork({ handle: "sbx-a" })).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("nearly full") })
+      await expect(fc.fork({ handle: "sbx-a", model: true })).rejects.toThrow("nearly full")
+      expect(states()).toEqual([])
+    } finally {
+      await reset()
+    }
+  })
+
+  // ── A VMM that does not answer ──
+  const HANGS = 60_000 // `fc`'s own timeout
+  /**
+   * Only the timers are fake: the fake host answers on `setImmediate`. `stuck` VMMs answer when told to (`answer`), or fail
+   * after HANGS. `turn` lets everything that waits for no timer go on.
+   */
+  const stuckVmms = async (first: string | undefined, fn: (p: typeof import("../src/engine/panic"), t: { stuck: Set<string>; answer: (h: string) => void; pass: (ms: number) => Promise<void>; said: (what: string) => number }) => Promise<void>) => {
+    const stuck = new Set<string>()
+    const waiting = new Map<string, () => void>()
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const turn = async () => {
+      for (let i = 0; i < 40; i++) await new Promise((r) => setImmediate(r))
+    }
+    host.timedOut.clear()
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const pass = async (ms: number) => {
+      await turn()
+      await vi.advanceTimersByTimeAsync(ms)
+      await turn()
+    }
+    host.onApi = (vmm, path) => {
+      if (path !== "/vm" || !stuck.has(vmm)) return undefined
+      return new Promise<void>((resolve) => {
+        const timer = setTimeout(() => (host.timedOut.add(vmm), waiting.delete(vmm), resolve()), HANGS)
+        waiting.set(vmm, () => (clearTimeout(timer), waiting.delete(vmm), resolve()))
+      })
+    }
+    const run = async () => fn(await import("../src/engine/panic"), { stuck, answer: (h) => waiting.get(h)!(), pass, said: (what) => warn.mock.calls.flat().filter((l) => String(l).includes(what)).length })
+    try {
+      await (first ? twoTiers(first, run) : run())
+    } finally {
+      // Nothing left asked for the next test.
+      for (const go of [...waiting.values()]) go()
+      await turn()
+      host.onApi = null
+      host.timedOut.clear()
+      vi.useRealTimers()
+      warn.mockRestore()
+      await reset()
+    }
+  }
+  /** A look, and how long it took on the fake clock (0 when it is still going on after `max`). */
+  const timed = async <T,>(look: Promise<T>, pass: (ms: number) => Promise<void>, max = 30_000) => {
+    let out: T | undefined
+    void look.then((r) => (out = r))
+    let ms = 0
+    for (await pass(0); !out && ms < max; ms += 500) await pass(500)
+    expect(out, `the look is over within ${max} ms`).toBeDefined()
+    return { out: out!, ms }
+  }
+
+  it("a VMM of the first tier that does not answer does not hold up the second: paused at the next look, in seconds", async () => {
+    await stuckVmms("4", async ({ poolPanic }, { stuck, pass, said }) => {
+      await seed([kindOf("sbx-j", "job"), kindOf("sbx-s", "sandbox"), kindOf("sbx-svc", "service")])
+      stuck.add("sbx-j")
+      const t0 = Date.now()
+      host.poolFree = 15 * GIB
+      const one = await timed(poolPanic(t0), pass)
+      expect(one).toEqual({ out: { paused: ["sbx-s"], resumed: [], wouldPause: [] }, ms: 3_000 })
+      host.poolFree = 0
+      const two = await timed(poolPanic(t0 + 5_000), pass)
+      expect(two).toEqual({ out: { paused: ["sbx-svc"], resumed: [], wouldPause: [] }, ms: 0 })
+      expect(said("sbx-j not paused (no answer in 3 s; still asked)")).toBe(1)
+      expect(said("sbx-j")).toBe(1)
+    })
+  })
+
+  it("more VMMs that do not answer than lanes do not keep the others from being paused, and are asked last the next time", async () => {
+    await stuckVmms("4", async ({ poolPanic }, { stuck, pass }) => {
+      const dead = Array.from({ length: 40 }, (_, i) => `sbx-x${i}`)
+      await seed([...dead.map((h) => kindOf(h, "sandbox")), kindOf("sbx-svc", "service")])
+      for (const h of dead) stuck.add(h)
+      const t0 = Date.now()
+      host.poolFree = 5 * GIB
+      const one = await timed(poolPanic(t0), pass)
+      expect(one.out.paused).toEqual(["sbx-svc"])
+      expect(one.ms).toBe(9_000) // 40 over 16 lanes
+      await pass(HANGS)
+      const { reg } = await import("../src/engine/registry")
+      reg().vms["sbx-new"] = kindOf("sbx-new", "service") as any
+      host.active.add("spunto-fc-sbx-new")
+      host.api.length = 0
+      const two = poolPanic(t0 + 70_000)
+      await pass(0)
+      expect(calls()[0]).toBe("sbx-new Paused")
+      expect((await timed(two, pass)).out.paused).toEqual(["sbx-new"])
+    })
+  })
+
+  it("a pause answered late is in the registry from then on, and the box resumes like the others", async () => {
+    await stuckVmms(undefined, async ({ poolPanic }, { stuck, answer, pass, said }) => {
+      const { reg } = await import("../src/engine/registry")
+      await seed([vmOf("sbx-a")])
+      stuck.add("sbx-a")
+      const t0 = Date.now()
+      host.poolFree = 5 * GIB
+      expect((await timed(poolPanic(t0), pass)).out.paused).toEqual([])
+      expect(reg().vms["sbx-a"]!.frozenAt).toBeUndefined()
+      // No second request while the first is not over, whether the pool is still low or not.
+      for (let i = 1; i < 6; i++) expect(await timed(poolPanic(t0 + i * 5_000), pass)).toMatchObject({ out: { paused: [] }, ms: 0 })
+      host.poolFree = 60 * GIB
+      expect((await timed(poolPanic(t0 + HOUR), pass)).out.resumed).toEqual([])
+      expect(calls()).toEqual(["sbx-a Paused"])
+      await pass(20_000)
+      answer("sbx-a")
+      stuck.clear()
+      await pass(0)
+      expect(registry().vms["sbx-a"].frozenAt).toBe(new Date(t0).toISOString())
+      expect(said("sbx-a paused late")).toBe(1)
+      expect((await timed(poolPanic(t0 + HOUR), pass)).out.resumed).toEqual(["sbx-a"])
+      expect(calls()).toEqual(["sbx-a Paused", "sbx-a Resumed"])
+    })
+  })
+
+  it("a pause never answered is asked again once the request has failed, and not said again", async () => {
+    await stuckVmms(undefined, async ({ poolPanic }, { stuck, pass, said }) => {
+      await seed([vmOf("sbx-a")])
+      stuck.add("sbx-a")
+      host.poolFree = 0
+      await timed(poolPanic(), pass)
+      await pass(HANGS)
+      expect(await timed(poolPanic(), pass)).toMatchObject({ out: { paused: [] }, ms: 3_000 })
+      expect(calls()).toEqual(["sbx-a Paused", "sbx-a Paused"])
+      expect(said("sbx-a")).toBe(1)
+      expect(said("pausing 1 box(es)")).toBe(1)
+      await pass(HANGS)
+      stuck.clear()
+      host.timedOut.clear()
+      expect((await timed(poolPanic(), pass)).out.paused).toEqual(["sbx-a"])
+    })
+  })
+
+  it("systemd that does not answer does not hold up a look either, and the pause goes on once it has", async () => {
+    await stuckVmms(undefined, async ({ poolPanic }, { pass }) => {
+      const { reg } = await import("../src/engine/registry")
+      await seed([vmOf("sbx-a"), vmOf("sbx-b")])
+      let go = () => {}
+      host.commandGate = { match: "is-active --quiet spunto-fc-sbx-a", open: new Promise<void>((r) => (go = r)) }
+      try {
+        host.commands.length = 0
+        host.poolFree = 0
+        expect(await timed(poolPanic(), pass)).toMatchObject({ out: { paused: ["sbx-b"] }, ms: 3_000 })
+        await timed(poolPanic(), pass)
+        expect(host.commands.filter((c) => c === "systemctl is-active --quiet spunto-fc-sbx-a").length).toBe(1)
+        go()
+        await pass(0)
+        expect(calls()).toEqual(["sbx-b Paused", "sbx-a Paused"])
+        expect(reg().vms["sbx-a"]!.frozenAt).toBeTruthy()
+      } finally {
+        go()
+        host.commandGate = null
+      }
+    })
+  })
+
+  it("a resume that is not answered holds up neither its tier nor the first, which still comes at a later look", async () => {
+    await stuckVmms("4", async ({ poolPanic }, { stuck, answer, pass, said }) => {
+      const { reg } = await import("../src/engine/registry")
+      const dead = Array.from({ length: 20 }, (_, i) => `sbx-x${i}`)
+      await seed([...dead.map((h) => kindOf(h, "service")), kindOf("sbx-svc", "service"), kindOf("sbx-s", "sandbox")])
+      const t0 = Date.now()
+      host.poolFree = 0
+      expect((await timed(poolPanic(t0), pass)).out.paused).toHaveLength(22)
+      for (const h of dead) stuck.add(h)
+      host.api.length = 0
+      host.poolFree = 60 * GIB
+      expect(await timed(poolPanic(t0 + HOUR), pass)).toMatchObject({ out: { resumed: ["sbx-svc"] }, ms: 6_000 })
+      expect(await timed(poolPanic(t0 + HOUR + 5_000), pass)).toMatchObject({ out: { resumed: ["sbx-s"] }, ms: 0 })
+      // Asked once each, and still paused as far as the registry knows, a new panic included.
+      host.poolFree = 0
+      expect((await timed(poolPanic(t0 + HOUR + 10_000), pass)).out.paused.sort()).toEqual(["sbx-s", "sbx-svc"])
+      expect(calls().filter((c) => c.startsWith("sbx-x"))).toEqual(dead.map((h) => `${h} Resumed`))
+      expect(reg().vms["sbx-x0"]!.frozenAt).toBeTruthy()
+      expect(said("sbx-x0 not resumed")).toBe(1)
+      // Answered late: the next look sees it running, and pauses it again.
+      stuck.delete("sbx-x0")
+      answer("sbx-x0")
+      await pass(0)
+      expect(registry().vms["sbx-x0"].frozenAt).toBeUndefined()
+      expect((await timed(poolPanic(t0 + HOUR + 15_000), pass)).out.paused).toEqual(["sbx-x0"])
+    })
+  })
+
+  it("no VMM of the second tier answers its resume: the first waits one look for them, not for good", async () => {
+    await stuckVmms("4", async ({ poolPanic }, { stuck, pass, said }) => {
+      await seed([kindOf("sbx-svc", "service"), kindOf("sbx-s", "sandbox")])
+      const t0 = Date.now()
+      host.poolFree = 0
+      await timed(poolPanic(t0), pass)
+      stuck.add("sbx-svc")
+      host.api.length = 0
+      host.poolFree = 60 * GIB
+      expect(await timed(poolPanic(t0 + HOUR), pass)).toMatchObject({ out: { resumed: [] }, ms: 3_000 })
+      expect((await timed(poolPanic(t0 + HOUR + 5_000), pass)).out.resumed).toEqual(["sbx-s"])
+      expect(calls()).toEqual(["sbx-svc Resumed", "sbx-s Resumed"])
+      // Retried once the request has failed, said once; known to be stuck, it does not cost the first another look.
+      await pass(HANGS)
+      host.poolFree = 0
+      expect((await timed(poolPanic(t0 + 2 * HOUR), pass)).out.paused).toEqual(["sbx-s"])
+      host.poolFree = 60 * GIB
+      expect(await timed(poolPanic(t0 + 3 * HOUR), pass)).toMatchObject({ out: { resumed: ["sbx-s"] }, ms: 3_000 })
+      expect(calls().slice(2)).toEqual(["sbx-s Paused", "sbx-svc Resumed", "sbx-s Resumed"])
+      expect(said("sbx-svc not resumed")).toBe(1)
+    })
+  })
+
+  it("a snapshot waits for the panic's request still going on after its look, and keeps the box paused", async () => {
+    await stuckVmms(undefined, async ({ poolPanic, whilePaused }, { stuck, answer, pass }) => {
+      const { reg } = await import("../src/engine/registry")
+      await seed([vmOf("sbx-a")])
+      stuck.add("sbx-a")
+      host.poolFree = 5 * GIB
+      await timed(poolPanic(), pass)
+      let taken = false
+      const snapshot = whilePaused(reg().vms["sbx-a"]!, async () => void (taken = true))
+      await pass(10_000)
+      expect(taken).toBe(false)
+      expect(calls()).toEqual(["sbx-a Paused"])
+      stuck.clear()
+      answer("sbx-a")
+      await pass(0)
+      await snapshot
+      expect(taken).toBe(true)
+      expect(calls()).toEqual(["sbx-a Paused", "sbx-a Paused"])
+    })
+  })
+
+  // ── 0 free is a full pool, no answer is not known ──
+  const UNKNOWN = ["", "-", "none"]
+
+  it("0 free: both tiers are paused; an answer that is no number, or a read that fails, pauses nothing", async () => {
+    await twoTiers("4", async ({ poolPanic }) => {
+      await seed([kindOf("sbx-svc", "service"), kindOf("sbx-s", "sandbox")])
+      for (const said of UNKNOWN) {
+        host.poolFree = said
+        expect(await poolPanic()).toEqual({ paused: [], resumed: [], wouldPause: [] })
+      }
+      host.poolFree = 0
+      host.failing = /available/
+      await expect(poolPanic()).rejects.toThrow("available")
+      host.failing = null
+      expect(states()).toEqual([])
+      expect((await poolPanic()).paused.sort()).toEqual(["sbx-s", "sbx-svc"])
+      // Nor does it resume anything.
+      for (const said of [0, ...UNKNOWN]) {
+        host.poolFree = said
+        expect((await poolPanic(Date.now() + HOUR)).resumed).toEqual([])
+      }
+    })
+  })
+
+  it("0 free: the next look is close; unknown: as far as before", async () => {
+    const { nextLookSec } = await import("../src/engine/panic")
+    try {
+      await seed([vmOf("sbx-a")])
+      host.poolFree = 0
+      expect(await nextLookSec()).toBe(3600) // the test's close interval
+      for (const said of UNKNOWN) {
+        host.poolFree = said
+        expect(await nextLookSec()).toBe(30)
+      }
+      host.failing = /available/
+      await expect(nextLookSec()).rejects.toThrow("available")
+    } finally {
+      host.failing = null
+      await reset()
+    }
+  })
+
+  it("0 free: the pool's size is what is used, and so is the reserve's share; unknown: no size, the fixed reserve", async () => {
+    const { poolFree, poolSize, poolReserve } = await import("../src/engine/zfs")
+    try {
+      host.poolUsed = 500 * GIB
+      host.poolFree = 0
+      expect([await poolFree(), await poolSize(), await poolReserve()]).toEqual([0, 500 * GIB, 25 * GIB])
+      for (const said of UNKNOWN) {
+        host.poolFree = said
+        expect([await poolFree(), await poolSize(), await poolReserve()]).toEqual([undefined, 0, 5 * GIB])
+      }
+      host.failing = /available/
+      for (const read of [poolFree, poolSize, poolReserve]) await expect(read()).rejects.toThrow("available")
+    } finally {
+      host.failing = null
+      await reset()
+    }
+  })
+
+  it("0 free: a create, a fork, a grow and a box over its own disk are refused; unknown: let in, as before", async () => {
+    const { assertPoolRoom } = await import("../src/engine/zfs")
+    await seed([vmOf("sbx-a")])
+    try {
+      const ways = [{}, { grow: true }, { reuse: true }]
+      host.poolFree = 0
+      for (const way of ways) await expect(assertPoolRoom(way)).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("nearly full (0.0 GB left)") })
+      await expect(fc.fork({ handle: "sbx-a" })).rejects.toThrow("nearly full")
+      await expect(fc.grow({ handle: "sbx-a", rootGb: 80 })).rejects.toThrow("nearly full")
+      await expect(fc.create({ sandboxId: "full", name: "full", image: "img:g", bootstrap: "true", env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" } })).rejects.toThrow("nearly full")
+      expect(states()).toEqual([])
+      for (const said of UNKNOWN) {
+        host.poolFree = said
+        for (const way of ways) await assertPoolRoom(way)
+      }
+      // A read that fails still refuses, with its own error.
+      host.failing = /available/
+      for (const way of ways) await expect(assertPoolRoom(way)).rejects.toThrow("available")
+    } finally {
+      host.failing = null
+      await reset()
+    }
+  })
+
+  it("0 free: no RAM is written into the pool; unknown: written, as before", async () => {
+    const { noRoomFor } = await import("../src/engine/memory")
+    try {
+      host.poolFree = 0
+      expect(await noRoomFor(GIB)).toContain("no room in the machine's disk pool for 1.0 GB of memory (0.0 GB left")
+      for (const said of UNKNOWN) {
+        host.poolFree = said
+        expect(await noRoomFor(GIB)).toBeUndefined()
+      }
+      host.failing = /available/
+      await expect(noRoomFor(GIB)).rejects.toThrow("available")
+    } finally {
+      host.failing = null
+      await reset()
+    }
+  })
+
+  it("0 free: the pool is said low, and pruned hard; unknown: neither", async () => {
+    const { warnIfPoolLow, pruneDisks } = await import("../src/engine/prune")
+    const { reg } = await import("../src/engine/registry")
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const build = (ref: string, days: number) => buildOf(ref, { state: "ready", image: "img:low", createdAt: new Date(Date.now() - days * 86_400_000).toISOString() })
+    try {
+      await seed([])
+      // The older of the two goes under the alert only (one kept, a day or more).
+      for (const b of [build("bld-new", 0), build("bld-old", 2)]) reg().builds[b.ref] = b as any
+      for (const said of UNKNOWN) {
+        host.poolFree = said
+        expect(await warnIfPoolLow()).toBe(false)
+      }
+      host.failing = /available/
+      await pruneDisks()
+      host.failing = null
+      expect(warn.mock.calls.flat().join()).not.toContain("POOL LOW")
+      expect(Object.keys(reg().builds)).toEqual(["bld-new", "bld-old"])
+      host.poolFree = 0
+      await pruneDisks()
+      expect(warn.mock.calls.flat().join()).toContain("POOL LOW: 0.0 GB free (0.0 %), 25.0 GB reserved")
+      expect(Object.keys(reg().builds)).toEqual(["bld-new"])
+    } finally {
+      host.failing = null
+      warn.mockRestore()
+      await reset()
+    }
+  })
+
+  it("0 free: the host's info says 0; unknown: nothing", async () => {
+    const { firecrackerHostInfo } = await import("../src/engine/usage")
+    await seed([])
+    try {
+      host.poolFree = 0
+      expect((await firecrackerHostInfo()).poolFreeGb).toBe(0)
+      for (const said of UNKNOWN) {
+        host.poolFree = said
+        expect((await firecrackerHostInfo()).poolFreeGb).toBeUndefined()
+      }
+      host.poolFree = 0
+      host.failing = /available/
+      expect((await firecrackerHostInfo()).poolFreeGb).toBeUndefined()
+    } finally {
+      host.failing = null
       await reset()
     }
   })

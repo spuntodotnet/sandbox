@@ -93,7 +93,10 @@ export type CreateInput = {
   bootstrap: string
   /** Its environment. Must hold `SPUNTO_SANDBOX_TOKEN`: the init never starts a bootstrap without it. */
   env: Record<string, string>
-  /** Kept with the box for whoever runs the machine to read (`list`), never acted on. */
+  /**
+   * Kept with the box for whoever runs the machine to read (`list`). One is acted on: `cloud.kind`, when the pool
+   * panic has two tiers (`SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT`): `job`, `build` and `sandbox` are paused first.
+   */
   labels?: Record<string, string>
   /** A template (`snapshot`, `fork`, `snapshotDisks`) or a build (`build`) to start from. */
   from?: string
