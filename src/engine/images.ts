@@ -191,13 +191,20 @@ export class ConsoleTail {
   }
 }
 
-/** Wait for a transient unit to exit, up to `timeoutMs`. False: still running. One span, not one per look. */
-export const waitInactive = stepOf("vmm.wait_exit", (handle: string, timeoutMs: number) => ({ "sandbox.handle": handle, "vmm.wait.timeout_ms": timeoutMs }))(
-  (handle: string, timeoutMs: number, every = 500) =>
+/**
+ * Wait for a transient unit to exit, up to `timeoutMs`. False: still running. One span, not one per look.
+ * `held`: while it says so (a builder the pool panic paused), the time does not count.
+ */
+export const waitInactive = stepOf("vmm.wait_exit", (handle: string, timeoutMs: number, _every?: number, _held?: () => boolean) => ({ "sandbox.handle": handle, "vmm.wait.timeout_ms": timeoutMs }))(
+  (handle: string, timeoutMs: number, every = 500, held?: () => boolean) =>
     untraced(async () => {
-      for (const end = Date.now() + timeoutMs; Date.now() < end; ) {
+      let last = Date.now()
+      for (let end = last + timeoutMs; last < end; ) {
         if (!(await unitActive(handle))) return true
         await new Promise((r) => setTimeout(r, every))
+        const now = Date.now()
+        if (held?.()) end += now - last
+        last = now
       }
       return !(await unitActive(handle))
     }),

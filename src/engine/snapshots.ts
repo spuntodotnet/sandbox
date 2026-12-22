@@ -12,6 +12,7 @@ import { ms, run } from "./host-commands"
 import { waitInactive } from "./images"
 import { uidOf, withVmmPaths } from "./jail"
 import { allocatedOf, commitMem, destroyMem, inMem, memClone, memDir, memEnsure, memFresh, memNameOf, noRoomFor, ramBytesOf } from "./memory"
+import { whilePaused } from "./panic"
 import { Snapshot, Template, Vm, reg, save, serial, vmOf } from "./registry"
 import { fc, loadSnapshot, stopVmm, unitActive } from "./vmm"
 import { destroyDataset, dev, ds, scratchOf } from "./zfs"
@@ -50,20 +51,17 @@ export const freeze = stepOf("vmm.freeze", (vm: Vm, ref: string) => ({ "sandbox.
   // Bound into its jail before the pause, unbound after the resume: nothing more in the pause.
   await withVmmPaths(vm.handle, uidOf(vm.net), [{ path: vmstate, own: true }, { path: written, own: true }], async ([vmstatePath, writtenPath]) => {
     t0 = performance.now()
-    await fc(vm.handle, "PATCH", "/vm", { state: "Paused" })
-    try {
+    await whilePaused(vm, async () => {
       await fc(vm.handle, "PUT", "/snapshot/create", { snapshot_type: kind === "Full" ? "Full" : "Diff", snapshot_path: vmstatePath, mem_file_path: writtenPath, sync_snapshot_files: false }, 10 * 60_000)
       ramMs = ms(t0)
       // Disks and RAM of the same instant: the box is paused while both are taken — the disks after
       // the RAM, whose snapshot fsyncs the block devices (guest writes still in the host's cache).
       await run("zfs", ["snapshot", ...disksOf(vm).map((d) => `${d}@${ref}`)])
-    } catch (err) {
+    }).catch((err) => {
       rmSync(written, { force: true })
       throw err
-    } finally {
-      await fc(vm.handle, "PATCH", "/vm", { state: "Resumed" })
-      pauseMs = ms(t0)
-    }
+    })
+    pauseMs = ms(t0)
   })
   const finish = async () => {
     await mergeInto(vm, kind, written).finally(() => rmSync(written, { force: true }))
@@ -187,15 +185,11 @@ export async function freezeDisks(handle: string, wanted?: string[]): Promise<Te
     const taken = disksToFreeze(vm, wanted)
     const parts = [{ part: "root", dataset: ds.root(vm.handle) }, ...taken.map((d) => ({ part: tplPart(d.name), dataset: d.dataset }))]
     const t0 = performance.now()
-    await fc(vm.handle, "PATCH", "/vm", { state: "Paused" })
-    let pauseMs: number
-    try {
+    await whilePaused(vm, async () => {
       await run("blockdev", ["--flushbufs", ...parts.map((p) => dev(p.dataset))])
       await run("zfs", ["snapshot", ...parts.map((p) => `${p.dataset}@${ref}`)])
-    } finally {
-      await fc(vm.handle, "PATCH", "/vm", { state: "Resumed" })
-      pauseMs = ms(t0)
-    }
+    })
+    const pauseMs = ms(t0)
     try {
       for (const { part, dataset } of parts) {
         await run("zfs", ["clone", `${dataset}@${ref}`, ds.tpl(ref, part)])
@@ -262,6 +256,7 @@ export const cleanShutdown = stepOf("vmm.clean_shutdown", (vm: Vm) => ({ "sandbo
     }
   }
   try {
+    // One the pool panic holds too (it is no longer `running`: the panic lets go of it): a paused guest cannot shut down.
     await fc(vm.handle, "PATCH", "/vm", { state: "Resumed" }).catch(() => {})
     await fc(vm.handle, "PUT", "/actions", { action_type: "SendCtrlAltDel" })
     await waitInactive(vm.handle, waitMs, 100)

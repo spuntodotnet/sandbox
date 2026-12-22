@@ -145,6 +145,8 @@ export const engine: Engine = {
         if (vm.state === "destroying") throw new SandboxError("being destroyed", "invalid")
         const t0 = performance.now()
         await stopVmm(handle) // a process left over (the daemon died mid-operation)
+        // The panic's pause went with that process: left here, the next look would take the new one for paused.
+        vm.frozenAt = undefined
         // After it: a leftover VMM of this very box would count against it.
         await assertMemoryRoom(vm.size, handle, specOf(vm).memMib)
         // A box made before system disks went by size (§ 4.12) still has 10 GB: grown to its size's
@@ -452,6 +454,9 @@ export const engine: Engine = {
   fork({ handle, model }) {
     return op("fork", { "sandbox.handle": handle, "sandbox.fork.model": model === true }, async () => {
       assertLegacyDisks(vmOf(handle), "fork")
+      await ensureHost()
+      // A copy is a box more: refused before its source is paused, not at the create that follows.
+      await assertPoolRoom()
       const tpl = await freezeTemplate(handle, model ? "user" : "fork")
       return { ref: tpl.ref, pauseMs: tpl.pauseMs, ram: tpl.ramKind, ...asyncTrace(tpl.asyncTraceId) }
     })

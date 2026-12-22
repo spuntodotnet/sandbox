@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- **The pool panic can pause in two tiers: what can wait first, production last.** `SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT`
+  is the share of the pool free under which the boxes whose label `cloud.kind` is `job`, `build` or `sandbox`, and the
+  builders of `build`, are paused. The others — `service`, `database`, no label, a kind not known — are paused under
+  `SPUNTO_FC_PANIC_POOL_FREE_PCT` only. Unset: one tier, as before, builders left alone. A value that is not a share of
+  the pool, or not above the panic, is no first tier, with a warning at the start. Keep it under the reserve
+  (`SPUNTO_FC_MIN_POOL_FREE_PCT`), or a box just let in is paused at once.
+- **The second tier resumes first**, the first tier at a later look, if the room is still there. The first tier has a
+  threshold of its own, `SPUNTO_FC_PANIC_FIRST_RESUME_PCT` (unset: the reserve, a point above the first tier's
+  threshold at least), never under the second's. `SPUNTO_FC_PANIC_MIN_PAUSE_SEC` counts from each box's own pause.
+- **A paused builder's time does not count** towards the 2 h a recipe may take.
+- **Every look of a panic pauses what is not paused yet**: a box started, resumed or made since, and one whose pause
+  failed. Until now nothing more was paused as long as one box was. The others keep the time of their pause.
+- **A snapshot or a fork no longer wakes a box the panic holds**, and a box the panic lets go of during its snapshot
+  resumes once the snapshot is taken. A paused box stopped then started at once is no longer taken for paused.
+- **A fork is refused under the reserve, like a new box** ("the machine's disk pool is nearly full", `invalid`),
+  before its source is paused; a member's model (`fork({ model: true })`) too.
+- `SPUNTO_FC_PANIC_DRY_RUN=1` says what each tier would pause.
+
 ## 0.6.9
 
 - **The pool panic looks every 5 s once the pool is low** (under `SPUNTO_FC_POOL_ALERT_PCT` free, or with boxes

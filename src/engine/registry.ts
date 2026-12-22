@@ -47,7 +47,7 @@ export type Vm = {
   net: number
   /** The platform's env, token included — fed to the box through MMDS at every boot and load. */
   env: Record<string, string>
-  /** The platform's labels for the box (`CreateInput.labels`): shown by `ctl list`, nothing more. */
+  /** The platform's labels for the box (`CreateInput.labels`): shown by `ctl list`; `cloud.kind` says its tier in a pool panic (`tierOf`). */
   labels?: Record<string, string>
   bootstrap: string
   /** Set while the pool panic holds the box paused (`panic.ts`): survives a restart of the daemon, so the box is resumed. */
@@ -146,6 +146,8 @@ export type Build = {
   post: string
   error?: string
   bytes?: number
+  /** Its builder is held paused by the pool panic, as a box's `frozenAt`. */
+  frozenAt?: string
   timings?: Record<string, number>
   createdAt: string
 }
