@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.9
 
 - **The pool panic looks every 5 s once the pool is low** (under `SPUNTO_FC_POOL_ALERT_PCT` free, or with boxes
   paused), every 30 s otherwise as before; the first look comes 5 s after the daemon's start. `SPUNTO_FC_PANIC_WATCH_SEC`
