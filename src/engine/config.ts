@@ -202,6 +202,14 @@ export const POOL_ALERT_PCT = Number(process.env.SPUNTO_FC_POOL_ALERT_PCT ?? 8)
 export const PANIC_POOL_FREE_PCT = Number(process.env.SPUNTO_FC_PANIC_POOL_FREE_PCT ?? 2)
 /** Seconds a pause lasts at least before a resume is considered (no yo-yo). */
 export const PANIC_MIN_PAUSE_SEC = Number(process.env.SPUNTO_FC_PANIC_MIN_PAUSE_SEC ?? 300)
+/** Share of the pool free above which the paused boxes resume, as it was written: `panicResumePct` reads it. Unset: the reserve of the new boxes (`poolReserve`). */
+export const PANIC_RESUME_PCT = () => (process.env.SPUNTO_FC_PANIC_RESUME_PCT ?? "").trim()
+/** Seconds between two looks at a pool under POOL_ALERT_PCT, or with boxes paused (default 5, an hour at most); PANIC_IDLE_SEC otherwise. */
+export const PANIC_WATCH_SEC = () => {
+  const n = Number(process.env.SPUNTO_FC_PANIC_WATCH_SEC ?? 5)
+  return n > 0 ? Math.min(n, 3600) : 5 // never 0 or NaN: the timer would spin
+}
+export const PANIC_IDLE_SEC = 30
 /** `1`: the panic only says what it would pause. */
 export const PANIC_DRY_RUN = () => process.env.SPUNTO_FC_PANIC_DRY_RUN === "1"
 export const CGROUP_ROOT = process.env.SPUNTO_FC_CGROUP_ROOT ?? "/sys/fs/cgroup"

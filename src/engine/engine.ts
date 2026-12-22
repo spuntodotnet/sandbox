@@ -276,7 +276,8 @@ export const engine: Engine = {
       const registryAuth = checkRegistryAuth(input.image, input.registryAuth)
       let traceId: string | undefined
       if (!reg().builds[ref]) {
-        // A builder is a box too.
+        // A builder is a box too: refused now, not failed in the background with the pool a little fuller.
+        await assertPoolRoom()
         await assertMemoryRoom(sizeOf(input.size).id, ref)
         const b: Build = {
           ref,

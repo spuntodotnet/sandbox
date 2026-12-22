@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **The pool panic looks every 5 s once the pool is low** (under `SPUNTO_FC_POOL_ALERT_PCT` free, or with boxes
+  paused), every 30 s otherwise as before; the first look comes 5 s after the daemon's start. `SPUNTO_FC_PANIC_WATCH_SEC`
+  (default 5) sets the close interval. A look starts only once the one before is over, and one that fails does not stop
+  the next.
+- **The pool panic pauses, and resumes, 16 boxes at a time** rather than one after the other: a box keeps writing until
+  its own pause. One that does not answer no longer holds up the others.
+- **`SPUNTO_FC_PANIC_RESUME_PCT`**: the share of the pool free above which the paused boxes resume, on its own rather
+  than at the reserve of the new boxes. Always above `SPUNTO_FC_PANIC_POOL_FREE_PCT` (a value at or under it is that one
+  plus a point, with a warning). Unset: the reserve, as before. `SPUNTO_FC_PANIC_MIN_PAUSE_SEC` applies either way.
+- **Raising `SPUNTO_FC_MIN_POOL_FREE_PCT` no longer makes the pruning aggressive up to twice its value.** The reserve's
+  share counts double up to 10 % of the pool only (what the default 5 % gives): with a reserve of 10 %, the `POOL LOW`
+  line and the aggressive pruning start under 10 %, not 20 %. Never under the reserve itself. Nothing changes with
+  the defaults, nor with a reserve of 5 % or less.
+- **A build is refused under the reserve, like a new box** ("the machine's disk pool is nearly full", `invalid`). Until
+  now only the fetch of a build from the bucket was, and it then fell back to running the recipe on the full pool.
+  A build already made is still given back, and a box made again over a disk it already has is still accepted.
+
 ## 0.6.8
 
 - **A destroy that gave up on a busy zvol is taken up again within the minute.** A box whose `zfs destroy` said

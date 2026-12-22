@@ -1,5 +1,5 @@
 import { rmSync } from "node:fs"
-import { POOL_ALERT_PCT, KEEP_USER_RAM_DAYS, KEEP_BUILDS, KEEP_BUILD_DAYS, KEEP_IMAGES, PRUNE_DRY_RUN } from "./config"
+import { MIN_POOL_FREE, MIN_POOL_FREE_PCT, POOL_ALERT_PCT, KEEP_USER_RAM_DAYS, KEEP_BUILDS, KEEP_BUILD_DAYS, KEEP_IMAGES, PRUNE_DRY_RUN } from "./config"
 import { buildDir, buildLogs, buildRuns } from "./builds"
 import { run } from "./host-commands"
 import { imageJobs, repositoryOf } from "./images"
@@ -128,10 +128,20 @@ export async function pruneUserRam(days = KEEP_USER_RAM_DAYS): Promise<string[]>
   return gone
 }
 
-/** Below twice the reserve a box or a build is still accepted, but the next deployment may not be: say so, greppable. */
+/** Twice the default reserve (5 %): how far a reserve raised by hand takes the alert with it. */
+const LOW_CAP_PCT = 10
+/**
+ * Under this, in bytes, the pool is low: POOL_ALERT_PCT, or twice the reserve — but a reserve raised for more
+ * margin (10 %) must not make the pruning aggressive up to 20 %, that is for good: its share counts double up
+ * to LOW_CAP_PCT only. Never under the reserve itself: where new boxes are refused, the pruning makes room.
+ */
+export const lowMark = (size: number, fixed = MIN_POOL_FREE, reservePct = MIN_POOL_FREE_PCT, alertPct = POOL_ALERT_PCT) =>
+  Math.max(2 * fixed, (size * Math.max(alertPct, reservePct, Math.min(2 * reservePct, LOW_CAP_PCT))) / 100)
+
+/** Below `lowMark` a box or a build may still be accepted, but the next deployment may not be: say so, greppable. */
 export async function warnIfPoolLow() {
   const [free, reserve, size] = [await poolFree(), await poolReserve(), await poolSize()]
-  if (!free || (free >= 2 * reserve && !(size && free < (size * POOL_ALERT_PCT) / 100))) return false
+  if (!free || free >= lowMark(size)) return false
   const gb = (n: number) => (n / 1024 ** 3).toFixed(1)
   console.warn(`[firecracker] POOL LOW: ${gb(free)} GB free (${size ? ((free / size) * 100).toFixed(1) : "?"} %), ${gb(reserve)} GB reserved (new boxes and builds are refused below it)`)
   return true

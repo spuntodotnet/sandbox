@@ -20,6 +20,8 @@ const host = vi.hoisted(() => {
   process.env.SPUNTO_FC_UPLINK = "eth0"
   // Moving old memory files in is tested on its own: elsewhere a test's files stay where it put them.
   process.env.SPUNTO_FC_MEM_MIGRATE = "0"
+  // The pool's watch is tested on its own: no look of its own in the middle of a test.
+  process.env.SPUNTO_FC_PANIC_WATCH_SEC = "3600"
   return {
     root,
     /**
@@ -68,6 +70,8 @@ const host = vi.hoisted(() => {
     failing: null as RegExp | null,
     /** Run when the VMM is asked for a snapshot (a model deleted meanwhile…). */
     onSnapshot: null as null | (() => void),
+    /** Holds the answer of a VMM (its handle, the path) until the promise resolves. */
+    onApi: null as null | ((vmm: string, path: string) => Promise<void> | undefined),
     /** `vms.slice` as systemd shows it, in bytes. */
     slice: { max: 64 * 1024 ** 3, current: 0 },
     /** While set, `zfs destroy` of a dataset matching it waits for this to resolve. */
@@ -283,10 +287,15 @@ vi.mock("node:http", async (orig) => {
         const vmm = jail ? jail.split("/").at(-2)! : opts.socketPath.split("/").pop()!.replace(/\.sock$/, "")
         if (parsed?.action_type === "SendCtrlAltDel") host.active.delete(`spunto-fc-${vmm}`)
         const failed = host.apiFailing?.test(opts.path)
-        const res = Object.assign(new EventEmitter(), { statusCode: failed ? 400 : 204 })
-        cb(res)
-        if (failed) res.emit("data", Buffer.from(JSON.stringify({ fault_message: "refused" })))
-        res.emit("end")
+        const answer = () => {
+          const res = Object.assign(new EventEmitter(), { statusCode: failed ? 400 : 204 })
+          cb(res)
+          if (failed) res.emit("data", Buffer.from(JSON.stringify({ fault_message: "refused" })))
+          res.emit("end")
+        }
+        const held = host.onApi?.(vmm, opts.path)
+        if (held) void held.then(answer)
+        else answer()
       })
     return req
   }
@@ -1115,6 +1124,36 @@ describe("Firecracker backend — a system disk the size of the box, grown under
     host.poolFree = 0.5 * GIB
     await expect(fc.checkRoom({ sandboxId: "g4", size: "small" })).rejects.toThrow(/nearly full/)
     host.poolFree = 500 * GIB
+  })
+
+  it("under the pool's share: a new box and a build are refused, a box made again over its disk is not", async () => {
+    const { reg } = await import("../src/engine/registry")
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: {}, templates: {}, images: {}, builds: {} }))
+    _test.restart()
+    const box = (sandboxId: string, extra = {}) => ({ sandboxId, name: sandboxId, image: "img:g", bootstrap: "true", env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" }, ...extra })
+    const refused = { code: "invalid", message: "the machine's disk pool is nearly full (20.0 GB left): free space on it first" }
+    host.poolUsed = 480 * GIB
+    host.poolFree = 20 * GIB // 4 % of 500 GB: under the 5 % (25 GB), well above the fixed 5 GB
+    host.missing.add("default/spunto/ws/g5")
+    try {
+      await expect(fc.create(box("g5"))).rejects.toMatchObject(refused)
+      await expect(fc.build({ buildId: "g5", image: "img:g", script: "true", bakeKey: "k" })).rejects.toMatchObject(refused)
+      // Refused before anything is made: nothing in the registry.
+      expect(Object.keys(reg().vms)).toEqual([])
+      expect(Object.keys(reg().builds)).toEqual([])
+      // Its /workspace is here (every dataset not in `missing` is).
+      expect(await fc.create(box("g6"))).toMatchObject({ handle: "sbx-g6" })
+      expect(await fc.create(box("g7", { volumes: [{ name: "data", size: 10, mount: "/data", persist: "keep" }] }))).toMatchObject({ handle: "sbx-g7" })
+      // A build already made is given back, whatever the pool has left.
+      reg().builds["bld-g8"] = { ref: "bld-g8", state: "ready" } as any
+      expect(await fc.build({ buildId: "g8", image: "img:g", script: "true", bakeKey: "k" })).toMatchObject({ ref: "bld-g8" })
+      delete reg().builds["bld-g8"]
+    } finally {
+      host.missing.delete("default/spunto/ws/g5")
+      host.poolUsed = 0
+      host.poolFree = 500 * GIB
+      for (const h of ["sbx-g6", "sbx-g7"]) if (reg().vms[h]) await fc.destroy({ handle: h })
+    }
   })
 })
 
@@ -2736,6 +2775,151 @@ describe("Firecracker backend — pool panic", () => {
     } finally {
       await reset()
     }
+  })
+
+  it("SPUNTO_FC_PANIC_RESUME_PCT: resumes above it, under the reserve, still after the minimum pause", async () => {
+    const { poolPanic } = await import("../src/engine/panic")
+    await seed([vmOf("sbx-a")])
+    process.env.SPUNTO_FC_PANIC_RESUME_PCT = "3"
+    try {
+      const t0 = Date.now()
+      host.poolFree = 5 * GIB
+      expect((await poolPanic(t0)).paused).toEqual(["sbx-a"])
+      host.poolFree = 14 * GIB // 2.7 %: above the panic, not above the resume
+      expect((await poolPanic(t0 + 3_600_000)).resumed).toEqual([])
+      host.poolFree = 20 * GIB // 3.8 %, under the reserve (5 %)
+      expect((await poolPanic(t0 + 60_000)).resumed).toEqual([])
+      expect((await poolPanic(t0 + 3_600_000)).resumed).toEqual(["sbx-a"])
+    } finally {
+      delete process.env.SPUNTO_FC_PANIC_RESUME_PCT
+      await reset()
+    }
+  })
+
+  it("pauses and resumes many boxes at once, 16 at most, and one that does not answer holds up none of the others", async () => {
+    const { poolPanic } = await import("../src/engine/panic")
+    const { reg } = await import("../src/engine/registry")
+    const all = Array.from({ length: 40 }, (_, i) => `sbx-m${i}`)
+    await seed(all.map((h) => vmOf(h)))
+    let open = 0
+    let most = 0
+    let release = () => {}
+    const stuck = new Promise<void>((r) => (release = r))
+    host.onApi = async (vmm) => {
+      most = Math.max(most, ++open)
+      await (vmm === "sbx-m0" ? stuck : new Promise((r) => setTimeout(r, 5)))
+      open--
+    }
+    const frozen = () => Object.values(reg().vms).filter((v) => v.frozenAt).length
+    try {
+      host.poolFree = 5 * GIB
+      const t0 = Date.now()
+      const pass = poolPanic(t0)
+      await until(() => frozen() === 39)
+      expect(frozen()).toBe(39)
+      expect(reg().vms["sbx-m0"]!.frozenAt).toBeUndefined()
+      release()
+      expect((await pass).paused.sort()).toEqual([...all].sort())
+      expect(most).toBe(16)
+      // Each pause is on disk: a restart of the daemon resumes them all.
+      expect(Object.values(registry().vms).filter((v: any) => v.frozenAt)).toHaveLength(40)
+      most = 0
+      host.poolFree = 60 * GIB
+      expect((await poolPanic(t0 + 3_600_000)).resumed.sort()).toEqual([...all].sort())
+      expect(most).toBe(16)
+      expect(frozen()).toBe(0)
+      expect(states().filter((s) => s === "Paused")).toHaveLength(40)
+      expect(states().filter((s) => s === "Resumed")).toHaveLength(40)
+    } finally {
+      release()
+      host.onApi = null
+      await reset()
+    }
+  })
+
+  it("a resume threshold is always above the panic's, and one that is no share of a pool is the reserve", async () => {
+    const { panicResumePct } = await import("../src/engine/panic")
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      expect(panicResumePct("", 4)).toBeUndefined()
+      expect(panicResumePct("6", 4)).toBe(6)
+      expect(panicResumePct("4.5", 4)).toBe(4.5)
+      expect(warn).not.toHaveBeenCalled()
+      expect(panicResumePct("4", 4)).toBe(5)
+      expect(panicResumePct("1", 4)).toBe(5)
+      for (const bad of ["six", "100", "-1"]) expect(panicResumePct(bad, 4)).toBeUndefined()
+      expect(warn).toHaveBeenCalledTimes(5)
+      panicResumePct("1", 4)
+      expect(warn).toHaveBeenCalledTimes(5) // said once
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it("looks closely under the alert or while a box is paused, every 30 s otherwise", async () => {
+    const { nextLookSec } = await import("../src/engine/panic")
+    const kept = process.env.SPUNTO_FC_PANIC_WATCH_SEC
+    delete process.env.SPUNTO_FC_PANIC_WATCH_SEC
+    try {
+      await seed([vmOf("sbx-a")])
+      host.poolFree = 60 * GIB // 10.7 %
+      expect(await nextLookSec()).toBe(30)
+      host.poolFree = 39 * GIB // 7.2 %
+      expect(await nextLookSec()).toBe(5)
+      process.env.SPUNTO_FC_PANIC_WATCH_SEC = "2"
+      expect(await nextLookSec()).toBe(2)
+      for (const bad of ["0", "-3", "soon"]) {
+        process.env.SPUNTO_FC_PANIC_WATCH_SEC = bad
+        expect(await nextLookSec()).toBe(5)
+      }
+      await seed([{ ...vmOf("sbx-a"), frozenAt: new Date().toISOString() }])
+      host.poolFree = 400 * GIB
+      expect(await nextLookSec()).toBe(5)
+    } finally {
+      process.env.SPUNTO_FC_PANIC_WATCH_SEC = kept
+      await reset()
+    }
+  })
+
+  it("the watch never runs two looks at once, and goes on after one that fails", async () => {
+    const { watchPool, stopPoolWatch } = await import("../src/engine/panic")
+    const kept = process.env.SPUNTO_FC_PANIC_WATCH_SEC
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    let [looks, now, most] = [0, 0, 0]
+    try {
+      await seed([vmOf("sbx-a")])
+      host.poolFree = 39 * GIB
+      process.env.SPUNTO_FC_PANIC_WATCH_SEC = "0.005"
+      stopPoolWatch()
+      const look = async () => {
+        most = Math.max(most, ++now)
+        await new Promise((r) => setTimeout(r, 25)) // longer than the interval
+        now--
+        if (++looks === 2) throw new Error("zfs is stuck")
+      }
+      watchPool(look)
+      watchPool(look) // asked again (the host set up again): still one watch
+      await until(() => looks >= 5)
+      expect(looks).toBeGreaterThanOrEqual(5)
+      expect(most).toBe(1)
+      expect(warn.mock.calls.flat().join()).toContain("poolPanic: zfs is stuck")
+    } finally {
+      stopPoolWatch()
+      process.env.SPUNTO_FC_PANIC_WATCH_SEC = kept
+      warn.mockRestore()
+      await reset()
+    }
+  })
+
+  it("a reserve raised to 10 % does not prune hard up to 20 %; the defaults have not moved", async () => {
+    const { lowMark } = await import("../src/engine/prune")
+    const before = (size: number, fixed: number, reservePct: number, alertPct: number) => Math.max(2 * Math.max(fixed, (size * reservePct) / 100), (size * alertPct) / 100)
+    for (const size of [0, 50 * GIB, 100 * GIB, 376 * GIB, 7000 * GIB]) {
+      for (const [reserve, alert] of [[5, 8], [3, 8], [5, 12]] as const) expect(lowMark(size, 5 * GIB, reserve, alert)).toBeCloseTo(before(size, 5 * GIB, reserve, alert), 0)
+    }
+    expect(lowMark(1000 * GIB, 5 * GIB, 10, 8)).toBe(100 * GIB)
+    // Never under the reserve: new boxes refused with nothing making room.
+    expect(lowMark(1000 * GIB, 5 * GIB, 15, 8)).toBe(150 * GIB)
   })
 
   it("warns under 8 % free and prunes harder", async () => {
