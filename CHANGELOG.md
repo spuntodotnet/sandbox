@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.10
 
 - **The pool panic can pause in two tiers: what can wait first, production last.** `SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT`
   is the share of the pool free under which the boxes whose label `cloud.kind` is `job`, `build` or `sandbox`, and the
