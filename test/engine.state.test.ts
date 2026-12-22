@@ -70,6 +70,8 @@ const host = vi.hoisted(() => {
     failing: null as RegExp | null,
     /** Run when the VMM is asked for a snapshot (a model deleted meanwhile…). */
     onSnapshot: null as null | (() => void),
+    /** Holds the answer of a VMM (its handle, the path) until the promise resolves. */
+    onApi: null as null | ((vmm: string, path: string) => Promise<void> | undefined),
     /** `vms.slice` as systemd shows it, in bytes. */
     slice: { max: 64 * 1024 ** 3, current: 0 },
     /** While set, `zfs destroy` of a dataset matching it waits for this to resolve. */
@@ -285,10 +287,15 @@ vi.mock("node:http", async (orig) => {
         const vmm = jail ? jail.split("/").at(-2)! : opts.socketPath.split("/").pop()!.replace(/\.sock$/, "")
         if (parsed?.action_type === "SendCtrlAltDel") host.active.delete(`spunto-fc-${vmm}`)
         const failed = host.apiFailing?.test(opts.path)
-        const res = Object.assign(new EventEmitter(), { statusCode: failed ? 400 : 204 })
-        cb(res)
-        if (failed) res.emit("data", Buffer.from(JSON.stringify({ fault_message: "refused" })))
-        res.emit("end")
+        const answer = () => {
+          const res = Object.assign(new EventEmitter(), { statusCode: failed ? 400 : 204 })
+          cb(res)
+          if (failed) res.emit("data", Buffer.from(JSON.stringify({ fault_message: "refused" })))
+          res.emit("end")
+        }
+        const held = host.onApi?.(vmm, opts.path)
+        if (held) void held.then(answer)
+        else answer()
       })
     return req
   }
@@ -2785,6 +2792,47 @@ describe("Firecracker backend — pool panic", () => {
       expect((await poolPanic(t0 + 3_600_000)).resumed).toEqual(["sbx-a"])
     } finally {
       delete process.env.SPUNTO_FC_PANIC_RESUME_PCT
+      await reset()
+    }
+  })
+
+  it("pauses and resumes many boxes at once, 16 at most, and one that does not answer holds up none of the others", async () => {
+    const { poolPanic } = await import("../src/engine/panic")
+    const { reg } = await import("../src/engine/registry")
+    const all = Array.from({ length: 40 }, (_, i) => `sbx-m${i}`)
+    await seed(all.map((h) => vmOf(h)))
+    let open = 0
+    let most = 0
+    let release = () => {}
+    const stuck = new Promise<void>((r) => (release = r))
+    host.onApi = async (vmm) => {
+      most = Math.max(most, ++open)
+      await (vmm === "sbx-m0" ? stuck : new Promise((r) => setTimeout(r, 5)))
+      open--
+    }
+    const frozen = () => Object.values(reg().vms).filter((v) => v.frozenAt).length
+    try {
+      host.poolFree = 5 * GIB
+      const t0 = Date.now()
+      const pass = poolPanic(t0)
+      await until(() => frozen() === 39)
+      expect(frozen()).toBe(39)
+      expect(reg().vms["sbx-m0"]!.frozenAt).toBeUndefined()
+      release()
+      expect((await pass).paused.sort()).toEqual([...all].sort())
+      expect(most).toBe(16)
+      // Each pause is on disk: a restart of the daemon resumes them all.
+      expect(Object.values(registry().vms).filter((v: any) => v.frozenAt)).toHaveLength(40)
+      most = 0
+      host.poolFree = 60 * GIB
+      expect((await poolPanic(t0 + 3_600_000)).resumed.sort()).toEqual([...all].sort())
+      expect(most).toBe(16)
+      expect(frozen()).toBe(0)
+      expect(states().filter((s) => s === "Paused")).toHaveLength(40)
+      expect(states().filter((s) => s === "Resumed")).toHaveLength(40)
+    } finally {
+      release()
+      host.onApi = null
       await reset()
     }
   })

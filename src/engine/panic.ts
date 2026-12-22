@@ -1,5 +1,5 @@
 import { PANIC_DRY_RUN, PANIC_IDLE_SEC, PANIC_MIN_PAUSE_SEC, PANIC_POOL_FREE_PCT, PANIC_RESUME_PCT, PANIC_WATCH_SEC, POOL_ALERT_PCT } from "./config"
-import { reg, save } from "./registry"
+import { reg, save, type Vm } from "./registry"
 import { fc, unitActive } from "./vmm"
 import { poolFree, poolReserve, poolSize } from "./zfs"
 
@@ -40,6 +40,17 @@ const resumeAbove = async (size: number) => {
   return pct === undefined ? poolReserve() : (size * pct) / 100
 }
 
+// A box writes until its own pause: one after the other, the last of 70 would still write tens of seconds into the panic.
+const PANIC_LANES = 16
+/** `fn` on every box, PANIC_LANES at a time: each lane takes the next one, so a VMM that does not answer holds up its lane only. */
+async function eachBox(vms: Vm[], fn: (vm: Vm) => Promise<void>) {
+  const left = [...vms]
+  const lane = async () => {
+    for (let vm = left.shift(); vm; vm = left.shift()) await fn(vm)
+  }
+  await Promise.all(Array.from({ length: Math.min(PANIC_LANES, vms.length) }, lane))
+}
+
 /** One look at the pool; returns what it did: `paused` / `resumed` handles (or `wouldPause` in a dry run). */
 export async function poolPanic(now = Date.now()) {
   const out = { paused: [] as string[], resumed: [] as string[], wouldPause: [] as string[] }
@@ -57,7 +68,7 @@ export async function poolPanic(now = Date.now()) {
       say(`[firecracker] POOL PANIC: ${frozen.length} box(es) still paused, ${gb(free)} GB free (resume above ${gb(above)} GB, after ${PANIC_MIN_PAUSE_SEC} s)`)
       return out
     }
-    for (const vm of frozen) {
+    await eachBox(frozen, async (vm) => {
       try {
         await fc(vm.handle, "PATCH", "/vm", { state: "Resumed" })
         vm.frozenAt = undefined
@@ -66,7 +77,7 @@ export async function poolPanic(now = Date.now()) {
       } catch (err) {
         console.warn(`[firecracker] POOL PANIC: ${vm.handle} not resumed (${err instanceof Error ? err.message : String(err)}), retried at the next look`)
       }
-    }
+    })
     console.warn(`[firecracker] POOL PANIC over: ${gb(free)} GB free, resumed ${out.resumed.join(", ")}`)
     return out
   }
@@ -80,9 +91,9 @@ export async function poolPanic(now = Date.now()) {
   }
   if (!running.length) return out // nothing to pause: not a line every PANIC_WATCH_SEC
   console.warn(`[firecracker] POOL PANIC: ${gb(free)} GB free (${((free / size) * 100).toFixed(1)} %), pausing ${running.length} box(es)`)
-  for (const vm of running) {
+  await eachBox(running, async (vm) => {
     try {
-      if (!(await unitActive(vm.handle))) continue
+      if (!(await unitActive(vm.handle))) return
       await fc(vm.handle, "PATCH", "/vm", { state: "Paused" })
       vm.frozenAt = new Date(now).toISOString()
       save()
@@ -90,7 +101,7 @@ export async function poolPanic(now = Date.now()) {
     } catch (err) {
       console.warn(`[firecracker] POOL PANIC: ${vm.handle} not paused (${err instanceof Error ? err.message : String(err)})`)
     }
-  }
+  })
   return out
 }
 
