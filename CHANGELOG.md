@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.12
 
 - **A box's clock can follow the host's.** `SPUNTO_FC_CLOCK_SYNC=300` (seconds between two looks, 60 at least; unset or
   `0`: off, as before). Until now it was set once at the boot, ~2 s late, then drifted by a second a day or more. At
