@@ -80,6 +80,30 @@ export async function waitDev(dataset: string) {
 }
 
 /**
+ * How e2fsprogs (or the C library) says errno 512 (ERESTARTSYS), which has no name outside the kernel. ZFS answers it to the first open of
+ * a zvol when it could not take its global lock (`spa_namespace_lock`) in `zvol_open_timeout_ms`, 1 s by default: other
+ * zfs commands held it. Nothing was opened, so nothing was written; `waitDev` cannot see it coming, each open can meet it.
+ */
+const ZVOL_OPEN_BUSY = /Unknown (code B 0|error 512)\b/
+/** The waits before each new try, in ms: ZFS waited a second itself before it gave up. */
+const MKFS_WAITS_MS = [500, 1000, 2000, 4000]
+
+/** An empty ext4 on a disk just made, once its device is there. Tried again when ZFS was too busy to open it, never on another error. */
+export async function mkfs(dataset: string, label: string, args: string[] = [], waits = MKFS_WAITS_MS) {
+  await waitDev(dataset)
+  for (let i = 0; ; i++) {
+    try {
+      await run("mkfs.ext4", ["-q", "-F", ...args, "-L", label, dev(dataset)], { timeoutMs: 120_000 })
+      return
+    } catch (err) {
+      if (i >= waits.length || !ZVOL_OPEN_BUSY.test(err instanceof Error ? err.message : String(err))) throw err
+      console.warn(`[firecracker] ${dataset}: ZFS too busy to open it, mkfs tried again in ${waits[i]} ms (${i + 1}/${waits.length})`)
+      await new Promise((r) => setTimeout(r, waits[i]))
+    }
+  }
+}
+
+/**
  * Destroy a zvol. One a template or a clone still depends on (its snapshot has clones) hands its
  * snapshots to a clone first (`zfs promote`), so a builder box goes while its template stays.
  */

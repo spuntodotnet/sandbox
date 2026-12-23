@@ -12,7 +12,7 @@ import { releasing, removeNet } from "./network"
 import { Build, save } from "./registry"
 import { addBalloon, fc, kernelArgs, spawn, stopVmm, writableDrive } from "./vmm"
 import { step, stepOf, type Background, type Outcome } from "./trace"
-import { assertPoolRoom, destroyDataset, dev, ds, growTo, waitDev } from "./zfs"
+import { assertPoolRoom, destroyDataset, dev, ds, growTo, mkfs, waitDev } from "./zfs"
 
 // ── Builds: the recipe in a builder microVM (RFC 0037) ──────────────────────
 //
@@ -187,8 +187,7 @@ export async function runBuild(b: Build, input: BuildInput | null) {
       await growTo(ds.build(b.ref), rootSizeFor(b.size))
       // A scratch /workspace, as a box would have: thrown away with the builder.
       await run("zfs", ["create", "-s", "-V", "4G", "-o", "volblocksize=16k", ds.buildWs(b.ref)])
-      await waitDev(ds.buildWs(b.ref))
-      await run("mkfs.ext4", ["-q", "-F", "-m", "0", "-L", "workspace", dev(ds.buildWs(b.ref))], { timeoutMs: 120_000 })
+      await mkfs(ds.buildWs(b.ref), "workspace", ["-m", "0"])
       await waitDev(ds.build(b.ref))
       mkdirSync(buildDir(b.ref), { recursive: true, mode: 0o700 })
       rmSync(join(buildDir(b.ref), "console.log"), { force: true })

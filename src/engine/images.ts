@@ -10,7 +10,7 @@ import { kernelPathOf } from "./jail"
 import { freeNet, releasing, removeNet } from "./network"
 import { reg, save } from "./registry"
 import { fc, kernelArgs, spawn, stopVmm, unitActive } from "./vmm"
-import { destroyDataset, dev, ds, exists, waitDev } from "./zfs"
+import { destroyDataset, dev, ds, exists, mkfs } from "./zfs"
 import { annotate, stepOf, untraced } from "./trace"
 
 /** An image reference as `crane` takes it — and as it goes on the unpacker's kernel command line. */
@@ -410,9 +410,8 @@ export const ensureImage = stepOf("image.ensure", (image: string) => ({ "sandbox
       await stopVmm(`unpack-${id}`)
       await destroyDataset(dataset)
       await run("zfs", ["create", "-p", "-s", "-V", IMAGE_SIZE, "-o", "volblocksize=16k", dataset])
-      await waitDev(dataset)
       // A filesystem the host makes, empty: the image itself goes on it inside the unpacker.
-      await run("mkfs.ext4", ["-q", "-F", "-L", "spunto-root", dev(dataset)], { timeoutMs: 120_000 })
+      await mkfs(dataset, "spunto-root")
       progress("pulling and unpacking the image (in a microVM)")
       const t0 = performance.now()
       await unpackInVm(pull, id, dataset, auth)
