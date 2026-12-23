@@ -9,7 +9,7 @@ import { releasing, removeNet } from "./network"
 import { Build, Snapshot, Template, Vm, reg, save, serial } from "./registry"
 import { cleanShutdown, copyIn, readyTemplateOf, sameKernel, vmDir } from "./snapshots"
 import { coldBoot, loadSnapshot, stopVmm } from "./vmm"
-import { destroyDataset, dev, ds, exists, growTo, waitDev } from "./zfs"
+import { destroyDataset, ds, exists, growTo, mkfs, waitDev } from "./zfs"
 import { annotate, mark, stepOf } from "./trace"
 import { destroyVolumes, ensureVolume, tplPart, volumesToDestroy, volDataset } from "./volumes"
 
@@ -31,8 +31,7 @@ async function ensureDisks(vm: Vm) {
 export async function ensureWorkspace(ws: string) {
   if (await exists(ws)) return
   await run("zfs", ["create", "-p", "-s", "-V", WS_SIZE, "-o", "volblocksize=16k", ws])
-  await waitDev(ws)
-  await run("mkfs.ext4", ["-q", "-F", "-m", "0", "-L", "workspace", dev(ws)], { timeoutMs: 120_000 })
+  await mkfs(ws, "workspace", ["-m", "0"])
 }
 
 /**

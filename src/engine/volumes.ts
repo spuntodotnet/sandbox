@@ -3,7 +3,7 @@ import { run } from "./host-commands"
 import type { Vm, Volume } from "./registry"
 import { SandboxError, type VolumeInput } from "./types"
 import { DATASET } from "./config"
-import { destroyDataset, dev, exists, growTo, waitDev } from "./zfs"
+import { destroyDataset, dev, exists, growTo, mkfs } from "./zfs"
 
 // ── Volumes (BAC-393) ───────────────────────────────────────────────────────
 //
@@ -116,8 +116,7 @@ export async function ensureVolume(dataset: string, sizeGb: number, label: strin
     return
   }
   await run("zfs", ["create", "-p", "-s", "-V", `${sizeGb}G`, "-o", "volblocksize=16k", dataset])
-  await waitDev(dataset)
-  await run("mkfs.ext4", ["-q", "-F", "-m", "0", "-L", label, dev(dataset)], { timeoutMs: 120_000 })
+  await mkfs(dataset, label, ["-m", "0"])
 }
 
 /**
