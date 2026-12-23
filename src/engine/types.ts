@@ -175,6 +175,14 @@ export type Description = {
   transition?: "pausing" | "stopping"
   /** `saved`: a start resumes the box (a pause); `none`: a start boots it. */
   ram?: "saved" | "none"
+  /**
+   * The engine holds the box paused, for now, whatever was asked of it; `state` still says `running`. `pool_full`: the
+   * machine's disk pool is nearly full (the pool panic). It resumes on its own, nothing is to be done. Ignore the value,
+   * not the hold, when you do not know it.
+   */
+  frozen?: "pool_full"
+  /** Since when (ISO 8601), with `frozen`. */
+  frozenAt?: string
   timings?: Record<string, number>
   /** The box's volumes, when it was made with `volumes` (absent for a box from before: its implicit `workspace`). */
   volumes?: Required<VolumeInput>[]

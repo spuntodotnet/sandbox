@@ -265,6 +265,8 @@ export const engine: Engine = {
       const detail = canLoad(vm.snapshot) ? "memory saved — a start resumes it" : vm.stoppedWhy ? `powered off: ${vm.stoppedWhy} — a start boots it` : "powered off — a start boots it"
       return { state: "stopped", detail, ...extra }
     }
+    // Still "running": a caller that starts whatever is not would start a box the panic just paused.
+    if (vm.frozenAt) return { state: "running", detail: "paused: the machine's disk pool is nearly full, it resumes on its own", frozen: "pool_full", frozenAt: vm.frozenAt, ...extra }
     return { state: "running", detail: `firecracker · ${vm.size}`, ...extra }
   },
 

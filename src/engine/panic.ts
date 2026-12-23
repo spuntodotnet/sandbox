@@ -132,6 +132,9 @@ async function eachBox(vms: Target[], state: State, fn: (vm: Target) => Promise<
   await Promise.all(Array.from({ length: Math.min(PANIC_LANES, vms.length) }, lane))
 }
 
+/** Who, for the journal: a box's handle and its name, a builder's handle (the build's ref is in it). */
+const names = (boxes: Target[]) => boxes.map(({ handle, rec }) => ("name" in rec ? `${handle} (${rec.name})` : handle)).join(", ")
+
 const why = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
 /** `pending`: no answer yet, still asked. `failed`: refused, or not to be asked; the next look tries again. */
@@ -231,12 +234,12 @@ export async function poolPanic(now = Date.now(), waitMs = PANIC_ANSWER_MS) {
     out.wouldPause = due.map((t) => t.handle)
     for (const first of [true, false]) {
       const tier = due.filter((t) => t.first === first)
-      if (tier.length) say(`dry-${first}`, `[firecracker] POOL PANIC (dry run): ${left}, would pause ${tier.length} box(es)${firstPct === undefined ? "" : first ? " of the first tier" : " of the second tier"}: ${tier.map((t) => t.handle).join(", ")}`)
+      if (tier.length) say(`dry-${first}`, `[firecracker] POOL PANIC (dry run): ${left}, would pause ${tier.length} box(es)${firstPct === undefined ? "" : first ? " of the first tier" : " of the second tier"}: ${names(tier)}`)
     }
   } else if (toPause.length) {
     const count = firstPct === undefined ? "" : ` (${toPause.filter((t) => t.first).length} of the first tier, ${toPause.filter((t) => !t.first).length} of the second)`
     // Not a line every PANIC_WATCH_SEC for one that cannot be paused.
-    if (toPause.some((t) => !missed.Paused.has(t.handle))) console.warn(`[firecracker] POOL PANIC: ${left}, pausing ${toPause.length} box(es)${count}`)
+    if (toPause.some((t) => !missed.Paused.has(t.handle))) console.warn(`[firecracker] POOL PANIC: ${left}, pausing ${toPause.length} box(es)${count}: ${names(toPause)}`)
     out.paused = await pause(toPause, now, waitMs)
   }
 
@@ -251,7 +254,7 @@ export async function poolPanic(now = Date.now(), waitMs = PANIC_ANSWER_MS) {
     const ready = free > above ? frozen.filter((t) => now - Date.parse(t.rec.frozenAt!) >= PANIC_MIN_PAUSE_SEC * 1000) : []
     const { done, slow } = await resume(ready, waitMs)
     out.resumed.push(...done)
-    if (done.length) console.warn(`[firecracker] POOL PANIC over${firstPct === undefined ? "" : first ? " for the first tier" : " for the second tier"}: ${gb(free)} GB free, resumed ${done.join(", ")}`)
+    if (done.length) console.warn(`[firecracker] POOL PANIC over${firstPct === undefined ? "" : first ? " for the first tier" : " for the second tier"}: ${gb(free)} GB free, resumed ${names(ready.filter((t) => done.includes(t.handle)))}`)
     if (ready.length < frozen.length) say(`paused-${first}`, `[firecracker] POOL PANIC: ${frozen.length - ready.length} box(es) still paused, ${gb(free)} GB free (resume above ${gb(above)} GB, after ${PANIC_MIN_PAUSE_SEC} s)`)
     if (done.length || slow || ready.length < frozen.length) break
   }
