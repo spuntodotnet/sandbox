@@ -39,7 +39,7 @@ export async function list(): Promise<SandboxView[]> {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-/** Until the box runs and its agent answers — or it fails, saying why. */
+/** Until the box runs and its agent answers — or it fails, saying why; or the engine holds it paused (`frozen`). */
 export async function waitRunning(r: SandboxRecord, timeoutMs = CREATE_TIMEOUT_MS): Promise<SandboxView> {
   const end = Date.now() + timeoutMs
   const handle = handleOf(r.id)
@@ -47,6 +47,8 @@ export async function waitRunning(r: SandboxRecord, timeoutMs = CREATE_TIMEOUT_M
     const d = await engine.describe({ handle })
     if (d.state === "error") throw new SandboxError(`${r.name}: ${d.detail ?? "failed"}`)
     if (d.state === "missing") throw new SandboxError(`${r.name} is gone`, "not_found")
+    // Held paused by the engine: no agent answers until it resumes on its own. The answer says so, now.
+    if (d.frozen) return view(r)
     if (d.state === "running") break
     if (Date.now() > end) throw new SandboxError(`${r.name} is still ${d.state} (${d.detail ?? ""}) after ${Math.round(timeoutMs / 1000)} s`)
     await sleep(d.state === "creating" ? 250 : 100)

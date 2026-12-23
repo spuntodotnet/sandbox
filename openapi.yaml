@@ -48,6 +48,8 @@ components:
         reason: { type: string, enum: [oom_killed], description: "why its VMM ended on its own, when known: the kernel's OOM killer took it, proven by systemd's oom-kill result or the unit cgroup's oom_kill counter (state error, exit says how). Absent otherwise — a SIGKILL alone (kill -9, a stop's timeout) is no proof, and a stop, pause or destroy asked for never has one; ignore values you do not know" }
         reasonAt: { type: string, format: date-time, description: "when it ended, with reason" }
         ram: { type: string, enum: [saved, none], description: "saved: a start resumes it, processes and all" }
+        frozen: { type: string, enum: [pool_full], description: "the engine holds the box paused for now; state still says running. pool_full: the machine's disk pool is nearly full. It resumes on its own. Absent otherwise; a value you do not know is a hold too" }
+        frozenAt: { type: string, format: date-time, description: "since when, with frozen" }
         env: { type: object, additionalProperties: { type: string }, description: "names only: values never leave the daemon" }
         labels: { type: object, additionalProperties: { type: string } }
         from: { type: string, description: "a snapshot, a build, or fork:<sandbox id>" }

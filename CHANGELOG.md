@@ -8,6 +8,12 @@
   look after the upgrade. A box that asks for one that went boots the plain image, with `ignoredFrom`, as for any
   build gone from the machine. `SPUNTO_FC_KEEP_UNUSED_BUILD_DAYS` sets the days, `0` keeps them for good.
   `SPUNTO_FC_PRUNE_DRY_RUN=1` lists what would go, and the day of those to come.
+- **A box the pool panic holds says so.** `describe`, `GET /v1/sandboxes` and the client have `frozen: "pool_full"` and
+  `frozenAt` for as long as it is paused, `detail` says it resumes on its own, and `sbx ls` shows it. `state` is still
+  `running`: a caller that starts whatever is not running does nothing to it. A `start` wakes nothing and answers at
+  once, with `frozen`: `sbx start` waited 30 s and more for an agent that cannot answer. Until now only the host's
+  journal told.
+- **The panic's lines name the boxes** it pauses and resumes: the handle, and the name of the box.
 
 ## 0.6.10
 

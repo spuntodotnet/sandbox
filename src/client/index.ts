@@ -50,6 +50,14 @@ export type SandboxInfo = {
   reason?: "oom_killed"
   reasonAt?: string
   ram?: "saved" | "none"
+  /**
+   * The engine holds the box paused, for now, whatever was asked of it; `state` still says `running`. `pool_full`: the
+   * machine's disk pool is nearly full (the pool panic). It resumes on its own, nothing is to be done. Ignore the value,
+   * not the hold, when you do not know it.
+   */
+  frozen?: "pool_full"
+  /** Since when (ISO 8601), with `frozen`. */
+  frozenAt?: string
   /** Names only: values never leave the daemon. */
   env: Record<string, string>
   labels?: Record<string, string>

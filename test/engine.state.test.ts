@@ -2858,6 +2858,36 @@ describe("Firecracker backend — pool panic", () => {
     }
   })
 
+  it("says which boxes it holds: by name in the journal, `frozen` in describe, `state` still running", async () => {
+    const { poolPanic } = await import("../src/engine/panic")
+    await seed([{ ...vmOf("sbx-a"), name: "web" }, { ...vmOf("sbx-b"), name: "db" }])
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      expect(await fc.describe({ handle: "sbx-a" })).not.toHaveProperty("frozen")
+      host.poolFree = 5 * GIB
+      const t0 = Date.now()
+      await poolPanic(t0)
+      expect(await fc.describe({ handle: "sbx-a" })).toMatchObject({ state: "running", frozen: "pool_full", frozenAt: new Date(t0).toISOString(), detail: expect.stringContaining("resumes on its own") })
+      // A start wakes nothing: it answers as for a box that runs.
+      host.api.length = 0
+      await fc.start({ handle: "sbx-a" })
+      expect(host.api).toEqual([])
+      expect(await fc.describe({ handle: "sbx-a" })).toHaveProperty("frozen")
+      host.poolFree = 60 * GIB
+      await poolPanic(t0 + 3_600_000)
+      const after = await fc.describe({ handle: "sbx-a" })
+      expect(after).toMatchObject({ state: "running", detail: "firecracker · small" })
+      expect(after).not.toHaveProperty("frozen")
+      expect(after).not.toHaveProperty("frozenAt")
+      const said = warn.mock.calls.map((c) => String(c[0]))
+      expect(said.filter((l) => l.includes("pausing 2 box(es): sbx-a (web), sbx-b (db)"))).toHaveLength(1)
+      expect(said.filter((l) => l.includes("resumed sbx-a (web), sbx-b (db)"))).toHaveLength(1)
+    } finally {
+      warn.mockRestore()
+      await reset()
+    }
+  })
+
   it("does nothing above 2 %", async () => {
     const { poolPanic } = await import("../src/engine/panic")
     await seed([vmOf("sbx-a")])
@@ -3275,8 +3305,8 @@ describe("Firecracker backend — pool panic", () => {
         host.poolFree = 5 * GIB
         expect((await poolPanic()).wouldPause).toEqual(["sbx-s", "sbx-svc"])
         const said = warn.mock.calls.flat().join("\n")
-        expect(said).toMatch(/would pause 1 box\(es\) of the first tier: sbx-s\n/)
-        expect(said).toMatch(/would pause 1 box\(es\) of the second tier: sbx-svc/)
+        expect(said).toMatch(/would pause 1 box\(es\) of the first tier: sbx-s \(sbx-s\)\n/)
+        expect(said).toMatch(/would pause 1 box\(es\) of the second tier: sbx-svc \(sbx-svc\)/)
         expect(states()).toEqual([])
       } finally {
         warn.mockRestore()
@@ -3384,7 +3414,8 @@ describe("Firecracker backend — pool panic", () => {
       const two = await timed(poolPanic(t0 + 5_000), pass)
       expect(two).toEqual({ out: { paused: ["sbx-svc"], resumed: [], wouldPause: [] }, ms: 0 })
       expect(said("sbx-j not paused (no answer in 3 s; still asked)")).toBe(1)
-      expect(said("sbx-j")).toBe(1)
+      // Named once in "pausing", then once for its silence.
+      expect(said("sbx-j")).toBe(2)
     })
   })
 
@@ -3444,7 +3475,7 @@ describe("Firecracker backend — pool panic", () => {
       await pass(HANGS)
       expect(await timed(poolPanic(), pass)).toMatchObject({ out: { paused: [] }, ms: 3_000 })
       expect(calls()).toEqual(["sbx-a Paused", "sbx-a Paused"])
-      expect(said("sbx-a")).toBe(1)
+      expect(said("sbx-a not paused")).toBe(1)
       expect(said("pausing 1 box(es)")).toBe(1)
       await pass(HANGS)
       stuck.clear()

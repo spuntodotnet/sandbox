@@ -116,6 +116,7 @@ function table(rows: string[][]) {
 
 function stateOf(s: SandboxInfo) {
   if (s.transition) return s.transition
+  if (s.frozen) return "frozen (disk pool full)"
   if (s.state === "stopped" && s.ram === "saved") return "paused"
   return s.state
 }
