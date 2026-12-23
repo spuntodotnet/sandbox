@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **A build nothing uses goes after 30 days**, the newest of its base image too: until now that one stayed for good,
+  even for a recipe nobody runs any more. A use is a box made from it, or anything still a clone of it, so a build
+  with clones never goes. For the builds already there the last use is not known: their 30 days start at the first
+  look after the upgrade. A box that asks for one that went boots the plain image, with `ignoredFrom`, as for any
+  build gone from the machine. `SPUNTO_FC_KEEP_UNUSED_BUILD_DAYS` sets the days, `0` keeps them for good.
+  `SPUNTO_FC_PRUNE_DRY_RUN=1` lists what would go, and the day of those to come.
+
 ## 0.6.10
 
 - **The pool panic can pause in two tiers: what can wait first, production last.** `SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT`

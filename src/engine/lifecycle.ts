@@ -62,6 +62,9 @@ export const sourceOf = stepOf("engine.source", (from: string | undefined) => (f
     template.error = "its disks are gone from this machine"
     save()
   } else if (build?.state === "ready") {
+    // Before the first await: the pruning looks at it right before it destroys.
+    build.usedAt = new Date().toISOString()
+    save()
     if (await exists(`${ds.build(from)}@ready`)) return { build }
     build.state = "failed"
     build.error = "its disk is gone from this machine"
