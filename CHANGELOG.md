@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **A box's clock can follow the host's.** `SPUNTO_FC_CLOCK_SYNC=300` (seconds between two looks, 60 at least; unset or
+  `0`: off, as before). Until now it was set once at the boot, ~2 s late, then drifted by a second a day or more. At
+  the boot it is set to the host's before the bootstrap runs; from then on it is slewed, 0.5 ms per second at most:
+  never a jump, never backwards. Read from `/dev/ptp0`, no network. A clock something else keeps (chrony, ntpd) is
+  left alone. In the bootstrap, not in the init: no image is unpacked again, and a box already there has it at its
+  next boot. The image needs `perl` (Debian and Ubuntu have it; Alpine does not): without it nothing changes, and the
+  box's log says so.
+
 ## 0.6.11
 
 - **A build nothing uses goes after 30 days**, the newest of its base image too: until now that one stayed for good,

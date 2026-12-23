@@ -12,6 +12,7 @@ import { ensureNet, netOf } from "./network"
 import { Snapshot, Vm, reg, save } from "./registry"
 import { dev, ds } from "./zfs"
 import { devicesOf, drivesOf, preambleOf } from "./volumes"
+import { clockSyncOf } from "./clock"
 import { idleReclaimOf } from "./reclaim"
 import { stopReasonOf, type StopReason } from "./oom"
 import { step, stepOf } from "./trace"
@@ -196,7 +197,7 @@ export function mmdsData(vm: Vm, opts: { resume?: boolean; reidentify?: boolean 
       now: String(Math.floor(Date.now() / 1000)),
       hostname: vm.name.toLowerCase().replace(/[^a-z0-9-]/g, "-").slice(0, 63) || "sandbox",
       env: Buffer.from(`${env}\n`).toString("base64"),
-      bootstrap: Buffer.from(preambleOf(vm) + idleReclaimOf() + vm.bootstrap).toString("base64"),
+      bootstrap: Buffer.from(clockSyncOf() + preambleOf(vm) + idleReclaimOf() + vm.bootstrap).toString("base64"),
       ...(opts.reidentify ? { resume: "reidentify" } : opts.resume ? { resume: "reconnect" } : {}),
     },
   }
