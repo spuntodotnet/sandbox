@@ -150,6 +150,11 @@ export type Build = {
   frozenAt?: string
   timings?: Record<string, number>
   createdAt: string
+  /**
+   * When a box was last made from it, or it was last seen with clones (to a day). Absent on a build
+   * from before this was kept: its last use is not known, `pruneUnusedBuilds` counts from its first look.
+   */
+  usedAt?: string
 }
 export type Registry = {
   vms: Record<string, Vm>

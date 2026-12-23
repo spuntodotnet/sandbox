@@ -2635,6 +2635,92 @@ describe("Firecracker backend — pruning the pool", () => {
     host.snapClones.clear()
   })
 
+  describe("builds nothing uses", () => {
+    const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString()
+    const today = () => new Date().toISOString().slice(0, 10)
+
+    it("go after 30 days, the newest of their base image too, and no image with them", async () => {
+      const { pruneUnusedBuilds } = await import("../src/engine/prune")
+      const { reg } = await import("../src/engine/registry")
+      seed([img(1)], [build(1, { usedAt: ago(31) }), build(2, { usedAt: ago(29) }), build(3, { usedAt: ago(31), state: "failed" })])
+      host.commands.length = 0
+      expect(await pruneUnusedBuilds()).toEqual(["bld-1"])
+      expect(destroyed()).toEqual(["zfs destroy -r default/spunto/builds/bld-1", "zfs destroy -r default/spunto/builds/bld-1-ws"])
+      expect(Object.keys(reg().builds)).toEqual(["bld-2", "bld-3"])
+      expect(Object.keys(reg().images)).toEqual(["i1"])
+    })
+
+    it("stay with clones, and count from the last clone gone", async () => {
+      const { pruneUnusedBuilds } = await import("../src/engine/prune")
+      const { reg } = await import("../src/engine/registry")
+      seed([], [build(1, { usedAt: ago(90) })])
+      host.snapClones.set("default/spunto/builds/bld-1", "default/spunto/vms/y-root\n")
+      host.commands.length = 0
+      try {
+        expect(await pruneUnusedBuilds()).toEqual([])
+      } finally {
+        host.snapClones.clear()
+      }
+      expect(reg().builds["bld-1"]!.usedAt!.slice(0, 10)).toBe(today())
+      expect(await pruneUnusedBuilds()).toEqual([])
+      expect(destroyed()).toEqual([])
+    })
+
+    it("count from the first look when their last use is not known", async () => {
+      const { pruneUnusedBuilds } = await import("../src/engine/prune")
+      const { reg } = await import("../src/engine/registry")
+      seed([], [build(1)])
+      host.commands.length = 0
+      expect(await pruneUnusedBuilds()).toEqual([])
+      expect(reg().builds["bld-1"]!.usedAt!.slice(0, 10)).toBe(today())
+      expect(destroyed()).toEqual([])
+    })
+
+    it("are used by a box made from them, up to the moment of the destroy", async () => {
+      const { pruneUnusedBuilds } = await import("../src/engine/prune")
+      const { sourceOf } = await import("../src/engine/lifecycle")
+      const { reg } = await import("../src/engine/registry")
+      seed([], [build(1, { usedAt: ago(31) })])
+      host.commands.length = 0
+      // The pruning is already asking ZFS about it when the create comes.
+      const pruning = pruneUnusedBuilds()
+      const source = sourceOf("bld-1")
+      expect(await pruning).toEqual([])
+      expect((await source).build?.ref).toBe("bld-1")
+      expect(reg().builds["bld-1"]!.usedAt!.slice(0, 10)).toBe(today())
+      expect(destroyed()).toEqual([])
+    })
+
+    it("stay for good with 0 or a value that is no number", async () => {
+      const { pruneUnusedBuilds } = await import("../src/engine/prune")
+      seed([], [build(1, { usedAt: ago(400) })])
+      for (const days of [0, -1, NaN]) expect(await pruneUnusedBuilds(days)).toEqual([])
+    })
+
+    it("are listed by a dry run, those to come with their day, and none goes", async () => {
+      const { pruneUnusedBuilds } = await import("../src/engine/prune")
+      const { reg } = await import("../src/engine/registry")
+      seed([], [build(1, { usedAt: ago(31), bytes: 2 * 1024 ** 3 }), build(2, { usedAt: ago(10) })])
+      const log = vi.spyOn(console, "log").mockImplementation(() => {})
+      process.env.SPUNTO_FC_PRUNE_DRY_RUN = "1"
+      host.commands.length = 0
+      let said: string[] = []
+      try {
+        expect(await pruneUnusedBuilds()).toEqual(["bld-1"])
+      } finally {
+        delete process.env.SPUNTO_FC_PRUNE_DRY_RUN
+        said = log.mock.calls.map((c) => String(c[0])).filter((l) => l.includes("dry run"))
+        log.mockRestore()
+      }
+      expect(said).toEqual([
+        `[firecracker] prune (dry run): would destroy build bld-1 (repo/app:latest, 2.0 GB), not used since ${ago(31).slice(0, 10)}`,
+        `[firecracker] prune (dry run): build bld-2 (repo/app:latest) would go on ${ago(-20).slice(0, 10)}, unless used before`,
+      ])
+      expect(destroyed()).toEqual([])
+      expect(Object.keys(reg().builds)).toHaveLength(2)
+    })
+  })
+
   it("reserves 5 % of the pool for a new box, 5 GB for a grow, not only on 5 GB", async () => {
     const { poolReserve } = await import("../src/engine/zfs")
     const GIB = 1024 ** 3
