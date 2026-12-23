@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.11
 
 - **A build nothing uses goes after 30 days**, the newest of its base image too: until now that one stayed for good,
   even for a recipe nobody runs any more. A use is a box made from it, or anything still a clone of it, so a build
