@@ -2721,6 +2721,160 @@ describe("Firecracker backend — pruning the pool", () => {
     })
   })
 
+  describe("images nothing uses", () => {
+    const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString()
+    const today = () => new Date().toISOString().slice(0, 10)
+    const logged = async (fn: () => Promise<unknown>) => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => {})
+      try {
+        await fn()
+        return log.mock.calls.map((c) => String(c[0]))
+      } finally {
+        log.mockRestore()
+      }
+    }
+
+    it("go after 30 days, the only one of their repository too, and say which, how big and last used when", async () => {
+      const { pruneUnusedImages } = await import("../src/engine/prune")
+      const { reg } = await import("../src/engine/registry")
+      seed([img(1, { usedAt: ago(31), image: "ghcr.io/x/alone:latest", bytes: 2 * 1024 ** 3 }), img(2, { usedAt: ago(29) }), img(3, { usedAt: ago(31), state: "error" })], [build(1)])
+      host.commands.length = 0
+      const said = await logged(async () => expect(await pruneUnusedImages()).toEqual(["i1"]))
+      expect(said).toEqual([`[firecracker] image i1 (ghcr.io/x/alone:latest, 2.0 GB) pruned: not used since ${ago(31).slice(0, 10)} (30 days or more), no clones`])
+      expect(destroyed()).toEqual(["zfs destroy -r default/spunto/images/i1"])
+      expect(Object.keys(reg().images)).toEqual(["i2", "i3"])
+      expect(Object.keys(reg().builds)).toEqual(["bld-1"])
+    })
+
+    it("stay with a clone however old they are, and count from the last clone gone", async () => {
+      const { pruneUnusedImages } = await import("../src/engine/prune")
+      const { reg } = await import("../src/engine/registry")
+      seed([img(1, { usedAt: ago(400) })], [])
+      host.snapClones.set("default/spunto/images/i1", "default/spunto/vms/y-root\n")
+      host.commands.length = 0
+      try {
+        expect(await pruneUnusedImages()).toEqual([])
+        // Seen in use today; made old again, the clone still protects it.
+        expect(reg().images.i1!.usedAt!.slice(0, 10)).toBe(today())
+        reg().images.i1!.usedAt = ago(31)
+        expect(await pruneUnusedImages()).toEqual([])
+      } finally {
+        host.snapClones.clear()
+      }
+      expect(await pruneUnusedImages()).toEqual([])
+      expect(host.commands.some((c) => c.startsWith("zfs destroy") || c.startsWith("zfs promote"))).toBe(false)
+    })
+
+    it("count from the first look when their last use is not known, however old the image", async () => {
+      const { pruneUnusedImages } = await import("../src/engine/prune")
+      const { reg } = await import("../src/engine/registry")
+      seed([img(1, { createdAt: "2025-01-01T00:00:00Z" })], [])
+      host.commands.length = 0
+      expect(await pruneUnusedImages()).toEqual([])
+      expect(reg().images.i1!.usedAt!.slice(0, 10)).toBe(today())
+      expect(destroyed()).toEqual([])
+    })
+
+    it("are used by a box or a build made from them, up to the moment of the destroy", async () => {
+      const { pruneUnusedImages } = await import("../src/engine/prune")
+      const { ensureImage } = await import("../src/engine/images")
+      const { reg } = await import("../src/engine/registry")
+      const ref = img(1).image
+      const id = _test.imageIdOf(ref)
+      seed([img(1, { id, usedAt: ago(31) })], [])
+      host.commands.length = 0
+      // The pruning is already asking ZFS about it when the create comes.
+      const pruning = pruneUnusedImages()
+      const ensured = ensureImage(ref, () => {})
+      expect(await pruning).toEqual([])
+      expect(await ensured).toBe(id)
+      expect(reg().images[id]!.usedAt!.slice(0, 10)).toBe(today())
+      expect(destroyed()).toEqual([])
+    })
+
+    it("wanted while they are being destroyed: unpacked again after, never cloned from under it", async () => {
+      const { pruneUnusedImages } = await import("../src/engine/prune")
+      const { ensureImage, leaving } = await import("../src/engine/images")
+      const { reg } = await import("../src/engine/registry")
+      const ref = img(1).image
+      const id = _test.imageIdOf(ref)
+      seed([img(1, { id, usedAt: ago(31) })], [])
+      host.commands.length = 0
+      host.slowUnpacker = true
+      let open = () => {}
+      host.destroyGate = { match: `images/${id}`, open: new Promise<void>((r) => (open = r)) }
+      try {
+        const pruning = pruneUnusedImages()
+        await until(() => destroyed().length === 1)
+        let done = false
+        const ensured = ensureImage(ref, () => {}).finally(() => (done = true))
+        await new Promise((r) => setTimeout(r, 30))
+        expect(done).toBe(false)
+        expect(host.commands.some((c) => c.startsWith("zfs create"))).toBe(false)
+        host.destroyGate = null
+        open()
+        expect(await pruning).toEqual([id])
+        await until(() => {
+          for (const u of host.active) if (u.includes("-unpack-")) host.active.delete(u)
+          return done
+        })
+        expect(await ensured).toBe(id)
+      } finally {
+        open()
+        host.destroyGate = null
+        host.slowUnpacker = false
+      }
+      expect(host.commands.some((c) => c.startsWith("zfs create") && c.endsWith(`images/${id}`))).toBe(true)
+      expect(reg().images[id]).toMatchObject({ state: "ready" })
+      expect(reg().images[id]!.usedAt!.slice(0, 10)).toBe(today())
+      expect(leaving.size).toBe(0)
+    })
+
+    it("stay registered when their destroy fails, and stay for good with 0", async () => {
+      const { pruneUnusedImages } = await import("../src/engine/prune")
+      const { leaving } = await import("../src/engine/images")
+      const { reg } = await import("../src/engine/registry")
+      seed([img(1, { usedAt: ago(400) })], [])
+      for (const days of [0, -1, NaN]) expect(await pruneUnusedImages(days)).toEqual([])
+      host.failing = /zfs destroy -r default\/spunto\/images\/i1/
+      try {
+        expect(await pruneUnusedImages()).toEqual([])
+      } finally {
+        host.failing = null
+      }
+      expect(Object.keys(reg().images)).toEqual(["i1"])
+      expect(leaving.size).toBe(0)
+    })
+
+    it("are listed by a dry run, those to come with their day, and none goes", async () => {
+      const { pruneUnusedImages } = await import("../src/engine/prune")
+      const { reg } = await import("../src/engine/registry")
+      seed([img(1, { usedAt: ago(31) }), img(2, { usedAt: ago(10) })], [])
+      process.env.SPUNTO_FC_PRUNE_DRY_RUN = "1"
+      host.commands.length = 0
+      let said: string[] = []
+      try {
+        said = await logged(async () => expect(await pruneUnusedImages()).toEqual(["i1"]))
+      } finally {
+        delete process.env.SPUNTO_FC_PRUNE_DRY_RUN
+      }
+      expect(said).toEqual([
+        `[firecracker] prune (dry run): would destroy image i1 (${img(1).image}), not used since ${ago(31).slice(0, 10)}`,
+        `[firecracker] prune (dry run): image i2 (${img(2).image}) would go on ${ago(-20).slice(0, 10)}, unless used before`,
+      ])
+      expect(destroyed()).toEqual([])
+      expect(Object.keys(reg().images)).toHaveLength(2)
+    })
+
+    it("run in the pruning of every ten minutes", async () => {
+      const { pruneDisks } = await import("../src/engine/prune")
+      const { reg } = await import("../src/engine/registry")
+      seed([img(1, { usedAt: ago(31) })], [])
+      await pruneDisks()
+      expect(Object.keys(reg().images)).toEqual([])
+    })
+  })
+
   it("reserves 5 % of the pool for a new box, 5 GB for a grow, not only on 5 GB", async () => {
     const { poolReserve } = await import("../src/engine/zfs")
     const GIB = 1024 ** 3
