@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.13
+
+- **An image nothing uses goes after 30 days**, the only one of its repository too: until now the newest one stayed
+  for good. A use is a box or a build made from it, or anything still a clone of it, so an image with clones never
+  goes. For the images already there the last use is not known: their 30 days start at the first look after the
+  upgrade. One that went is pulled and unpacked again when it is asked for: a slower first start, and its registry
+  must still have it. `SPUNTO_FC_KEEP_UNUSED_IMAGE_DAYS` sets the days, `0` keeps them for good.
+  `SPUNTO_FC_PRUNE_DRY_RUN=1` lists what would go, and the day of those to come.
+- **An image or a build whose disk is not there any more is forgotten** with one line in the journal, a day
+  after its last use at the earliest. Only when ZFS says it does not exist, and not while a job works on it.
+- **A line of the pruning says more**: the size of the image or the build, and when it was last used.
+- **A disk ZFS was too busy to open is tried again.** `mkfs.ext4` failed with `Unknown code B 0` when ZFS had much to
+  do, and the box, the build, the image or the volume being made failed with it.
+
 ## 0.6.12
 
 - **A box's clock can follow the host's.** `SPUNTO_FC_CLOCK_SYNC=300` (seconds between two looks, 60 at least; unset or
