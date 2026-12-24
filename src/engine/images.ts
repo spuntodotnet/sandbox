@@ -381,6 +381,9 @@ export async function dropSuperseded(image: string, keep: string, isPrivate = fa
   }
 }
 
+/** Images `pruneUnusedImages` is destroying, by id: settled once their disk and their record are gone, or were left. */
+export const leaving = new Map<string, Promise<void>>()
+
 /** The image unpacked on a zvol, snapshotted `@ready` — every box's root is a clone of it. */
 export const ensureImage = stepOf("image.ensure", (image: string) => ({ "sandbox.image": image }))(async function ensureImage(
   image: string,
@@ -389,8 +392,13 @@ export const ensureImage = stepOf("image.ensure", (image: string) => ({ "sandbox
 ): Promise<string> {
   const { id, pull, digest, private: isPrivate } = await resolveImage(image, auth)
   annotate({ "image.id": id, ...(digest ? { "image.digest": digest } : {}), ...(isPrivate ? { "image.private": true } : {}) })
+  // The pruning is destroying it right now: unpacked again after, rather than cloned from under it.
+  await leaving.get(id)
   const known = reg().images[id]
   if (known?.state === "ready") {
+    // Before the first await: the pruning looks at it right before it destroys.
+    known.usedAt = new Date().toISOString()
+    save()
     if (await exists(`${ds.image(id)}@ready`)) {
       annotate({ "image.cached": true })
       return id
@@ -417,7 +425,7 @@ export const ensureImage = stepOf("image.ensure", (image: string) => ({ "sandbox
       await unpackInVm(pull, id, dataset, auth)
       await run("zfs", ["snapshot", `${dataset}@ready`])
       const bytes = Number((await run("zfs", ["get", "-Hp", "-o", "value", "used", dataset])).trim())
-      reg().images[id] = { id, image, ...(digest ? { digest } : {}), ...(isPrivate ? { private: true as const } : {}), state: "ready", bytes, createdAt: new Date().toISOString() }
+      reg().images[id] = { id, image, ...(digest ? { digest } : {}), ...(isPrivate ? { private: true as const } : {}), state: "ready", bytes, createdAt: new Date().toISOString(), usedAt: new Date().toISOString() }
       save()
       console.log(`[firecracker] image ${pull} unpacked in ${ms(t0)} ms (${Math.round(bytes / 1024 ** 2)} MB)`)
       if (digest) await dropSuperseded(image, id, !!isPrivate)

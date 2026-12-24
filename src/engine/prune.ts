@@ -1,8 +1,8 @@
 import { rmSync } from "node:fs"
-import { MIN_POOL_FREE, MIN_POOL_FREE_PCT, POOL_ALERT_PCT, KEEP_USER_RAM_DAYS, KEEP_BUILDS, KEEP_BUILD_DAYS, KEEP_UNUSED_BUILD_DAYS, KEEP_IMAGES, PRUNE_DRY_RUN } from "./config"
+import { MIN_POOL_FREE, MIN_POOL_FREE_PCT, POOL_ALERT_PCT, KEEP_USER_RAM_DAYS, KEEP_BUILDS, KEEP_BUILD_DAYS, KEEP_UNUSED_BUILD_DAYS, KEEP_UNUSED_IMAGE_DAYS, KEEP_IMAGES, PRUNE_DRY_RUN } from "./config"
 import { buildDir, buildLogs, buildRuns } from "./builds"
 import { run } from "./host-commands"
-import { imageJobs, repositoryOf } from "./images"
+import { imageJobs, leaving, repositoryOf } from "./images"
 import { reg, save, type Build, type Image } from "./registry"
 import { poolFree, poolReserve, poolSize, ds, exists } from "./zfs"
 
@@ -17,13 +17,30 @@ const hasClones = async (dataset: string) =>
 /** `host:5000/x:tag@sha256:…` → `host:5000/x`: the digests of one repository are one group. */
 export const repoOf = (image: string) => repositoryOf(image.split("@")[0]!)
 
+/**
+ * Whether a disk is not there, as ZFS says it. Any other failure of `zfs list` throws: a record is forgotten on this
+ * answer, and one whose disk is still there would leave it to nobody.
+ */
+async function isGone(dataset: string): Promise<boolean> {
+  try {
+    await run("zfs", ["list", "-H", "-o", "name", dataset])
+    return false
+  } catch (err) {
+    if (/dataset does not exist/.test(err instanceof Error ? err.message : String(err))) return true
+    throw err
+  }
+}
+
 /** Destroy `datasets` unless any has clones, or `still` says no at the last moment; true when they went (or would, in a dry run). */
 async function destroyUnlessCloned(datasets: string[], what: string, still = () => true): Promise<boolean> {
   const there: string[] = []
-  for (const d of datasets) if (await exists(d)) there.push(d)
-  if (!there.length) console.log(`[firecracker] prune: ${what} has no disk left${PRUNE_DRY_RUN() ? " (dry run: would forget it)" : ": forgotten"}`)
+  for (const d of datasets) if (!(await isGone(d))) there.push(d)
   for (const d of there) if (await hasClones(d)) return false
   if (!still()) return false
+  if (!there.length) {
+    console.log(`[firecracker] prune: ${what} has no disk left${PRUNE_DRY_RUN() ? " (dry run: would forget it)" : ": forgotten"}`)
+    return true
+  }
   if (PRUNE_DRY_RUN()) {
     console.log(`[firecracker] prune (dry run): would destroy ${what}`)
     return true
@@ -50,7 +67,7 @@ export async function pruneImages(keep = KEEP_IMAGES): Promise<string[]> {
         if (PRUNE_DRY_RUN()) continue
         delete reg().images[old.id]
         save()
-        console.log(`[firecracker] image ${old.id} (${old.image}) pruned: ${keep} newer ones, no clones`)
+        console.log(`[firecracker] image ${old.id} (${old.image}${sizeSaid(old.bytes)}) pruned: ${keep} newer ones, no clones, ${old.usedAt ? `last used ${old.usedAt.slice(0, 10)}` : "last use not known"}`)
       } catch (err) {
         console.warn(`[firecracker] could not prune the image ${old.id} (${old.image}): ${err instanceof Error ? err.message : String(err)}`)
       }
@@ -94,12 +111,67 @@ export async function pruneBuilds(keep = KEEP_BUILDS, days = KEEP_BUILD_DAYS): P
 }
 
 const DAY = 86_400_000
+const sizeSaid = (bytes?: number) => (bytes ? `, ${(bytes / 1024 ** 3).toFixed(1)} GB` : "")
+
+/** What `pruneUnused` needs to know of a build or an image. */
+type Unused = {
+  rec: { usedAt?: string }
+  what: string
+  /** The one its boxes are clones of, then the others. */
+  datasets: [string, ...string[]]
+  /** Still the registry's record of it. */
+  here: () => boolean
+  forget: () => void
+}
+
+/**
+ * Destroys `u` once nothing has used it for `days`; true when it went (or would, in a dry run). Never with clones: a
+ * clone is a use, so the days count from the last one gone. One whose last use is not known (from before it was kept)
+ * counts from the first look, not from its creation. One whose disk is not there any more (taken by hand, a pool made
+ * again) is forgotten at once: no box can be made from it. `leave` is called right before the destroy, nothing awaited between.
+ */
+async function pruneUnused(u: Unused, days: number, leave?: () => void): Promise<boolean> {
+  // Read before the first await: a box made from it meanwhile writes another.
+  const seen = u.rec.usedAt
+  const used = Date.parse(seen ?? "")
+  const age = Date.now() - used
+  // Used within a day: nothing to ask ZFS, this runs every ten minutes.
+  if (age < DAY) return false
+  const still = () => {
+    if (u.rec.usedAt !== seen || !u.here()) return false
+    leave?.()
+    return true
+  }
+  try {
+    if (await isGone(u.datasets[0])) {
+      if (!(await destroyUnlessCloned(u.datasets, u.what, still))) return false
+      if (!PRUNE_DRY_RUN()) u.forget()
+      return true
+    }
+    // Written in a dry run too: a date is no destruction, and the days must count for it to say anything.
+    if (Number.isNaN(used) || (await hasClones(u.datasets[0]))) {
+      u.rec.usedAt = new Date().toISOString()
+      save()
+      return false
+    }
+    if (age < days * DAY) {
+      if (PRUNE_DRY_RUN()) console.log(`[firecracker] prune (dry run): ${u.what} would go on ${new Date(used + days * DAY).toISOString().slice(0, 10)}, unless used before`)
+      return false
+    }
+    if (!(await destroyUnlessCloned(u.datasets, `${u.what}, not used since ${seen!.slice(0, 10)}`, still))) return false
+    if (PRUNE_DRY_RUN()) return true
+    u.forget()
+    console.log(`[firecracker] ${u.what} pruned: not used since ${seen!.slice(0, 10)} (${days} days or more), no clones`)
+    return true
+  } catch (err) {
+    console.warn(`[firecracker] could not prune the ${u.what}: ${err instanceof Error ? err.message : String(err)}`)
+    return false
+  }
+}
 
 /**
  * Any ready build nothing has used for `days`, the newest of its base image too: `pruneBuilds` always
- * keeps that one, and a recipe nobody runs any more kept its disk for good. Never one with clones: a
- * clone is a use, so the days count from the last one gone. A build whose last use is not known (from
- * before it was kept) counts from the first look, not from its creation. One that is wanted again is
+ * keeps that one, and a recipe nobody runs any more kept its disk for good. One that is wanted again is
  * passed over at the create (`sourceOf`: the plain image, `ignoredFrom`), and its app builds it again.
  */
 export async function pruneUnusedBuilds(days = KEEP_UNUSED_BUILD_DAYS): Promise<string[]> {
@@ -107,32 +179,33 @@ export async function pruneUnusedBuilds(days = KEEP_UNUSED_BUILD_DAYS): Promise<
   const gone: string[] = []
   for (const b of Object.values(reg().builds)) {
     if (b.state !== "ready" || buildRuns.has(b.ref)) continue
-    // Read before the first await: a box made from it meanwhile writes another.
-    const seen = b.usedAt
-    const used = Date.parse(seen ?? "")
-    const age = Date.now() - used
-    // Used within a day: nothing to ask ZFS, this runs every ten minutes.
-    if (age < DAY) continue
+    const what = `build ${b.ref} (${b.image}${sizeSaid(b.bytes)})`
+    if (await pruneUnused({ rec: b, what, datasets: [ds.build(b.ref), ds.buildWs(b.ref)], here: () => reg().builds[b.ref] === b && !buildRuns.has(b.ref), forget: () => forgetBuild(b.ref) }, days)) gone.push(b.ref)
+  }
+  return gone
+}
+
+/**
+ * Any unpacked image nothing has used for `days`, the newest of its repository too: `pruneImages` always keeps that
+ * one. One that is wanted again is pulled and unpacked again (`ensureImage`, which waits for a destroy under way).
+ */
+export async function pruneUnusedImages(days = KEEP_UNUSED_IMAGE_DAYS): Promise<string[]> {
+  if (!(days > 0)) return []
+  const gone: string[] = []
+  for (const i of Object.values(reg().images)) {
+    if (i.state !== "ready" || imageJobs.has(i.id)) continue
+    let left = () => {}
+    const leave = () => void leaving.set(i.id, new Promise<void>((r) => (left = r)))
+    const forget = () => {
+      delete reg().images[i.id]
+      save()
+    }
     try {
-      // Written in a dry run too: a date is no destruction, and the days must count for it to say anything.
-      if (Number.isNaN(used) || (await hasClones(ds.build(b.ref)))) {
-        b.usedAt = new Date().toISOString()
-        save()
-        continue
-      }
-      const what = `build ${b.ref} (${b.image}${b.bytes ? `, ${(b.bytes / 1024 ** 3).toFixed(1)} GB` : ""})`
-      if (age < days * DAY) {
-        if (PRUNE_DRY_RUN()) console.log(`[firecracker] prune (dry run): ${what} would go on ${new Date(used + days * DAY).toISOString().slice(0, 10)}, unless used before`)
-        continue
-      }
-      const still = () => b.usedAt === seen && reg().builds[b.ref] === b
-      if (!(await destroyUnlessCloned([ds.build(b.ref), ds.buildWs(b.ref)], `${what}, not used since ${seen!.slice(0, 10)}`, still))) continue
-      gone.push(b.ref)
-      if (PRUNE_DRY_RUN()) continue
-      forgetBuild(b.ref)
-      console.log(`[firecracker] ${what} pruned: not used for ${days} days, no clones`)
-    } catch (err) {
-      console.warn(`[firecracker] could not prune the build ${b.ref}: ${err instanceof Error ? err.message : String(err)}`)
+      const what = `image ${i.id} (${i.image}${sizeSaid(i.bytes)})`
+      if (await pruneUnused({ rec: i, what, datasets: [ds.image(i.id)], here: () => reg().images[i.id] === i && !imageJobs.has(i.id), forget }, days, leave)) gone.push(i.id)
+    } finally {
+      leaving.delete(i.id)
+      left()
     }
   }
   return gone
@@ -202,8 +275,8 @@ export async function pruneDisks() {
   // Under the alert, the pruning turns aggressive: one image per repository, builds of a day or more, RAM of user templates after a day.
   const low = await warnIfPoolLow().catch(() => false)
   const jobs = low
-    ? [() => pruneImages(1), () => pruneBuilds(1, 1), pruneUnusedBuilds, () => pruneUserRam(Math.min(1, KEEP_USER_RAM_DAYS || 1))]
-    : [pruneImages, pruneBuilds, pruneUnusedBuilds, pruneUserRam]
+    ? [() => pruneImages(1), () => pruneBuilds(1, 1), pruneUnusedBuilds, pruneUnusedImages, () => pruneUserRam(Math.min(1, KEEP_USER_RAM_DAYS || 1))]
+    : [pruneImages, pruneBuilds, pruneUnusedBuilds, pruneUnusedImages, pruneUserRam]
   for (const job of jobs) {
     await job().catch((err) => console.warn(`[firecracker] prune: ${err instanceof Error ? err.message : String(err)}`))
   }

@@ -127,7 +127,10 @@ export type Template = {
  * keyed by the reference alone. `private`: pulled with `registryAuth` — given only to a create whose
  * credentials the registry has just said yes to (`resolveImage`); the credentials are not kept.
  */
-export type Image = { id: string; image: string; digest?: string; private?: true; state: "ready" | "error"; error?: string; bytes?: number; createdAt: string }
+export type Image = { id: string; image: string; digest?: string; private?: true; state: "ready" | "error"; error?: string; bytes?: number; createdAt: string
+  /** When a box or a build was last made from it, or it was last seen with clones (to a day). Absent: not known, as a `Build`'s. */
+  usedAt?: string
+}
 /**
  * A project version's recipe, run in a builder microVM (RFC 0037 `build`): its root disk, snapshotted
  * `@ready` in `<dataset>/builds/<ref>`, is what `create({ from: ref })` clones. The log is the
