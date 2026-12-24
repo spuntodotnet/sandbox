@@ -418,16 +418,28 @@ export const ensureImage = stepOf("image.ensure", (image: string) => ({ "sandbox
       await stopVmm(`unpack-${id}`)
       await destroyDataset(dataset)
       await run("zfs", ["create", "-p", "-s", "-V", IMAGE_SIZE, "-o", "volblocksize=16k", dataset])
-      // A filesystem the host makes, empty: the image itself goes on it inside the unpacker.
-      await mkfs(dataset, "spunto-root")
-      progress("pulling and unpacking the image (in a microVM)")
-      const t0 = performance.now()
-      await unpackInVm(pull, id, dataset, auth)
-      await run("zfs", ["snapshot", `${dataset}@ready`])
-      const bytes = Number((await run("zfs", ["get", "-Hp", "-o", "value", "used", dataset])).trim())
+      let bytes: number
+      let took: number
+      try {
+        // A filesystem the host makes, empty: the image itself goes on it inside the unpacker.
+        await mkfs(dataset, "spunto-root")
+        progress("pulling and unpacking the image (in a microVM)")
+        const t0 = performance.now()
+        await unpackInVm(pull, id, dataset, auth)
+        await run("zfs", ["snapshot", `${dataset}@ready`])
+        bytes = Number((await run("zfs", ["get", "-Hp", "-o", "value", "used", dataset])).trim())
+        took = ms(t0)
+      } catch (err) {
+        // The disk this try just made, which no record names: the pruning, which goes by the records, would never see it.
+        // Still under `imageJobs`: no other unpack of this image starts before it is gone. The error stays the unpack's.
+        await destroyDataset(dataset).catch((e) =>
+          console.warn(`[firecracker] image ${id} (${image}) was not unpacked, and its disk could not be destroyed: ${e instanceof Error ? e.message : String(e)}`),
+        )
+        throw err
+      }
       reg().images[id] = { id, image, ...(digest ? { digest } : {}), ...(isPrivate ? { private: true as const } : {}), state: "ready", bytes, createdAt: new Date().toISOString(), usedAt: new Date().toISOString() }
       save()
-      console.log(`[firecracker] image ${pull} unpacked in ${ms(t0)} ms (${Math.round(bytes / 1024 ** 2)} MB)`)
+      console.log(`[firecracker] image ${pull} unpacked in ${took} ms (${Math.round(bytes / 1024 ** 2)} MB)`)
       if (digest) await dropSuperseded(image, id, !!isPrivate)
       await import("./prune").then((m) => m.pruneImages()).catch(() => {})
       return id

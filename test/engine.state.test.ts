@@ -604,6 +604,95 @@ describe("Firecracker backend — what the registry says against what is on the 
   })
 })
 
+describe("Firecracker backend — an image that could not be unpacked", () => {
+  const disk = (image: string) => `default/spunto/images/${_test.imageIdOf(image)}`
+  const make = async (sid: string, image: string) => {
+    await fc.create({ sandboxId: sid, name: sid, image, bootstrap: "true", env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" } })
+    await until(() => registry().vms[`sbx-${sid}`].state !== "creating")
+    return registry().vms[`sbx-${sid}`]
+  }
+  /** The disk's life, in order: what made it, filled it, took it away. */
+  const life = (image: string) => host.commands.filter((c) => c.endsWith(disk(image)) && /^(zfs (create|destroy)|mkfs)/.test(c)).map((c) => c.split(" ").slice(0, c.startsWith("zfs") ? 2 : 1).join(" "))
+  beforeEach(() => {
+    host.commands.length = 0
+    // Nothing there before: the only destroy is the one after the failure.
+    host.onCommand = (line) => {
+      const [cmd, op] = line.split(" ")
+      if (cmd !== "zfs" || !line.includes("/images/") || line.includes("@")) return
+      const d = line.split(" ").at(-1)!
+      if (op === "create") host.missing.delete(d)
+      if (op === "destroy" && !host.failing?.test(line)) host.missing.add(d)
+    }
+  })
+  afterEach(() => {
+    host.onCommand = null
+    host.failing = null
+    host.unpackerSays = ""
+    host.slowUnpacker = false
+    host.missing.clear()
+  })
+
+  it("leaves no disk behind when its unpacker fails, and says the unpacker's error", async () => {
+    host.missing.add(disk("left:1"))
+    host.unpackerSays = "::spunto-fc:unpack:start\n::spunto-fc:unpack:error:crane export | tar -x exited with 1\n"
+    const vm = await make("lf1", "left:1")
+    expect(vm.error).toMatch(/could not unpack left:1: crane export/)
+    expect(life("left:1")).toEqual(["zfs create", "mkfs.ext4", "zfs destroy"])
+    expect(registry().images[_test.imageIdOf("left:1")]).toBeUndefined()
+  })
+
+  it("nor when its filesystem could not be made", async () => {
+    host.missing.add(disk("left:2"))
+    host.failing = /^mkfs\.ext4 /
+    expect((await make("lf2", "left:2")).error).toMatch(/mkfs\.ext4/)
+    expect(life("left:2")).toEqual(["zfs create", "mkfs.ext4", "zfs destroy"])
+  })
+
+  it("destroys nothing when the disk was not made", async () => {
+    host.missing.add(disk("left:3"))
+    host.failing = /^zfs create .*\/images\//
+    expect((await make("lf3", "left:3")).error).toMatch(/zfs create/)
+    expect(life("left:3")).toEqual(["zfs create"])
+  })
+
+  it("keeps the unpack's error when the disk cannot be destroyed, and the journal says so", async () => {
+    host.missing.add(disk("left:4"))
+    host.failing = /^(mkfs\.ext4 |zfs destroy .*\/images\/)/
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      expect((await make("lf4", "left:4")).error).toMatch(/mkfs\.ext4/)
+      expect(warn.mock.calls.map((c) => String(c[0])).filter((l) => /left:4.*could not be destroyed/.test(l))).toHaveLength(1)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it("asked again while the disk goes: shares the failure, and the next try makes its own disk, which stays", async () => {
+    const d = disk("left:5")
+    host.missing.add(d)
+    host.failing = /^mkfs\.ext4 /
+    let open = () => {}
+    host.destroyGate = { match: d, open: new Promise<void>((r) => (open = r)) }
+    try {
+      const first = make("lf5", "left:5")
+      await until(() => life("left:5").includes("zfs destroy"))
+      const second = make("lf6", "left:5")
+      await new Promise((r) => setTimeout(r, 50))
+      // One disk, one unpack: the second box waits for the first one's.
+      expect(life("left:5")).toEqual(["zfs create", "mkfs.ext4", "zfs destroy"])
+      open()
+      expect([(await first).state, (await second).state]).toEqual(["error", "error"])
+    } finally {
+      open()
+      host.destroyGate = null
+    }
+    host.failing = null
+    host.unpackerSays = "::spunto-fc:unpack:done\n"
+    expect((await make("lf7", "left:5")).state).toBe("running")
+    expect(life("left:5")).toEqual(["zfs create", "mkfs.ext4", "zfs destroy", "zfs create", "mkfs.ext4"])
+  })
+})
+
 describe("Firecracker backend — a tag that moves (`:latest` pushed again)", () => {
   const A = `sha256:${"a".repeat(64)}`
   const B = `sha256:${"b".repeat(64)}`

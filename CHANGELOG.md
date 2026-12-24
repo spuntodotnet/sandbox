@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **An image that could not be unpacked leaves no disk behind.** The disk a failed unpack had just made stayed until
+  the same image was asked for again, and the pruning, which goes by the records, never saw it. It is destroyed at
+  once now; the error is still the unpack's. One left by an earlier version stays.
+
 ## 0.6.13
 
 - **An image nothing uses goes after 30 days**, the only one of its repository too: until now the newest one stayed
