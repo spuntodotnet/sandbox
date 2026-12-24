@@ -167,7 +167,10 @@ vi.mock("node:child_process", async (orig) => {
     }
     if (cmd === "systemctl" && args[0] === "is-active") fail = !host.active.has(args[2]!)
     if (cmd === "systemctl" && args[0] === "stop") host.active.delete(args[1]!)
-    if (cmd === "zfs" && args[0] === "list" && host.missing.has(args[args.length - 1]!)) fail = true
+    if (cmd === "zfs" && args[0] === "list" && host.missing.has(args[args.length - 1]!)) {
+      fail = true
+      errOut = `cannot open '${last}': dataset does not exist`
+    }
     if (cmd === "ip" && args[0] === "link" && args[1] === "show" && args[2]?.startsWith("fcifb")) fail = !host.ifbs.has(args[2])
     if (cmd === "ip" && args[0] === "link" && args[1] === "add" && args.at(-1) === "ifb") host.ifbs.add(args[2]!)
     if (cmd === "ip" && args[0] === "netns" && args.includes("iptables") && line.includes("--dport 25")) {
@@ -2844,6 +2847,89 @@ describe("Firecracker backend — pruning the pool", () => {
       }
       expect(Object.keys(reg().images)).toEqual(["i1"])
       expect(leaving.size).toBe(0)
+    })
+
+    // As on a real host: images and builds whose disks were taken by hand, still in the registry.
+    it.each([["no date", undefined], ["2 days", 2], ["31 days", 31]])("and builds with no disk left are forgotten at once, one line each: %s", async (_, days) => {
+      const { pruneUnusedImages, pruneUnusedBuilds } = await import("../src/engine/prune")
+      const { reg } = await import("../src/engine/registry")
+      const usedAt = days === undefined ? {} : { usedAt: ago(days) }
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+      const gone = ["default/spunto/images/i1", "default/spunto/builds/bld-1", "default/spunto/builds/bld-1-ws"]
+      for (const d of gone) host.missing.add(d)
+      const both = async () => [...(await pruneUnusedImages()), ...(await pruneUnusedBuilds())]
+      try {
+        seed([img(1, usedAt), img(2, { usedAt: ago(2) })], [build(1, usedAt)])
+        host.commands.length = 0
+        process.env.SPUNTO_FC_PRUNE_DRY_RUN = "1"
+        const dry = await logged(both)
+        delete process.env.SPUNTO_FC_PRUNE_DRY_RUN
+        expect(dry.filter((l) => l.includes("no disk left"))).toEqual([
+          `[firecracker] prune: image i1 (${img(1).image}) has no disk left (dry run: would forget it)`,
+          "[firecracker] prune: build bld-1 (repo/app:latest) has no disk left (dry run: would forget it)",
+        ])
+        expect(Object.keys(reg().images)).toEqual(["i1", "i2"])
+        expect(Object.keys(reg().builds)).toEqual(["bld-1"])
+        const said = await logged(both)
+        expect(said).toEqual([
+          `[firecracker] prune: image i1 (${img(1).image}) has no disk left: forgotten`,
+          "[firecracker] prune: build bld-1 (repo/app:latest) has no disk left: forgotten",
+        ])
+        expect(Object.keys(reg().images)).toEqual(["i2"])
+        expect(Object.keys(reg().builds)).toEqual([])
+        expect(await logged(both)).toEqual([])
+        expect(warn).not.toHaveBeenCalled()
+        expect(destroyed()).toEqual([])
+      } finally {
+        delete process.env.SPUNTO_FC_PRUNE_DRY_RUN
+        for (const d of gone) host.missing.delete(d)
+        warn.mockRestore()
+      }
+    })
+
+    it("with no disk left stay while something works on them, or asks for them meanwhile", async () => {
+      const { pruneUnusedImages, pruneUnusedBuilds } = await import("../src/engine/prune")
+      const { imageJobs } = await import("../src/engine/images")
+      const { buildRuns } = await import("../src/engine/builds")
+      const { reg } = await import("../src/engine/registry")
+      const gone = ["default/spunto/images/i1", "default/spunto/images/i2", "default/spunto/builds/bld-1", "default/spunto/builds/bld-1-ws"]
+      for (const d of gone) host.missing.add(d)
+      try {
+        seed([img(1), img(2)], [build(1)])
+        imageJobs.set("i1", Promise.resolve("i1"))
+        const images = pruneUnusedImages()
+        const builds = pruneUnusedBuilds()
+        // Both have asked ZFS already: a build starts, a create marks its use.
+        buildRuns.set("bld-1", Promise.resolve())
+        reg().images.i2!.usedAt = new Date().toISOString()
+        expect(await images).toEqual([])
+        expect(await builds).toEqual([])
+      } finally {
+        imageJobs.delete("i1")
+        buildRuns.delete("bld-1")
+        for (const d of gone) host.missing.delete(d)
+      }
+      expect(Object.keys(reg().images)).toEqual(["i1", "i2"])
+      expect(Object.keys(reg().builds)).toEqual(["bld-1"])
+    })
+
+    it("are never forgotten because zfs failed for another reason", async () => {
+      const { pruneImages, pruneUnusedImages, pruneUnusedBuilds } = await import("../src/engine/prune")
+      const { reg } = await import("../src/engine/registry")
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+      seed([1, 2, 3, 4].map((n) => img(n, { usedAt: ago(31) })), [build(1, { usedAt: ago(31) })])
+      host.commands.length = 0
+      host.failing = /zfs list/
+      try {
+        expect([...(await pruneImages()), ...(await pruneUnusedImages()), ...(await pruneUnusedBuilds())]).toEqual([])
+        expect(warn).toHaveBeenCalled()
+      } finally {
+        host.failing = null
+        warn.mockRestore()
+      }
+      expect(Object.keys(reg().images)).toHaveLength(4)
+      expect(Object.keys(reg().builds)).toHaveLength(1)
+      expect(destroyed()).toEqual([])
     })
 
     it("are listed by a dry run, those to come with their day, and none goes", async () => {

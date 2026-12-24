@@ -17,13 +17,30 @@ const hasClones = async (dataset: string) =>
 /** `host:5000/x:tag@sha256:…` → `host:5000/x`: the digests of one repository are one group. */
 export const repoOf = (image: string) => repositoryOf(image.split("@")[0]!)
 
+/**
+ * Whether a disk is not there, as ZFS says it. Any other failure of `zfs list` throws: a record is forgotten on this
+ * answer, and one whose disk is still there would leave it to nobody.
+ */
+async function isGone(dataset: string): Promise<boolean> {
+  try {
+    await run("zfs", ["list", "-H", "-o", "name", dataset])
+    return false
+  } catch (err) {
+    if (/dataset does not exist/.test(err instanceof Error ? err.message : String(err))) return true
+    throw err
+  }
+}
+
 /** Destroy `datasets` unless any has clones, or `still` says no at the last moment; true when they went (or would, in a dry run). */
 async function destroyUnlessCloned(datasets: string[], what: string, still = () => true): Promise<boolean> {
   const there: string[] = []
-  for (const d of datasets) if (await exists(d)) there.push(d)
-  if (!there.length) console.log(`[firecracker] prune: ${what} has no disk left${PRUNE_DRY_RUN() ? " (dry run: would forget it)" : ": forgotten"}`)
+  for (const d of datasets) if (!(await isGone(d))) there.push(d)
   for (const d of there) if (await hasClones(d)) return false
   if (!still()) return false
+  if (!there.length) {
+    console.log(`[firecracker] prune: ${what} has no disk left${PRUNE_DRY_RUN() ? " (dry run: would forget it)" : ": forgotten"}`)
+    return true
+  }
   if (PRUNE_DRY_RUN()) {
     console.log(`[firecracker] prune (dry run): would destroy ${what}`)
     return true
@@ -110,7 +127,8 @@ type Unused = {
 /**
  * Destroys `u` once nothing has used it for `days`; true when it went (or would, in a dry run). Never with clones: a
  * clone is a use, so the days count from the last one gone. One whose last use is not known (from before it was kept)
- * counts from the first look, not from its creation. `leave` is called right before the destroy, nothing awaited between.
+ * counts from the first look, not from its creation. One whose disk is not there any more (taken by hand, a pool made
+ * again) is forgotten at once: no box can be made from it. `leave` is called right before the destroy, nothing awaited between.
  */
 async function pruneUnused(u: Unused, days: number, leave?: () => void): Promise<boolean> {
   // Read before the first await: a box made from it meanwhile writes another.
@@ -119,7 +137,17 @@ async function pruneUnused(u: Unused, days: number, leave?: () => void): Promise
   const age = Date.now() - used
   // Used within a day: nothing to ask ZFS, this runs every ten minutes.
   if (age < DAY) return false
+  const still = () => {
+    if (u.rec.usedAt !== seen || !u.here()) return false
+    leave?.()
+    return true
+  }
   try {
+    if (await isGone(u.datasets[0])) {
+      if (!(await destroyUnlessCloned(u.datasets, u.what, still))) return false
+      if (!PRUNE_DRY_RUN()) u.forget()
+      return true
+    }
     // Written in a dry run too: a date is no destruction, and the days must count for it to say anything.
     if (Number.isNaN(used) || (await hasClones(u.datasets[0]))) {
       u.rec.usedAt = new Date().toISOString()
@@ -129,11 +157,6 @@ async function pruneUnused(u: Unused, days: number, leave?: () => void): Promise
     if (age < days * DAY) {
       if (PRUNE_DRY_RUN()) console.log(`[firecracker] prune (dry run): ${u.what} would go on ${new Date(used + days * DAY).toISOString().slice(0, 10)}, unless used before`)
       return false
-    }
-    const still = () => {
-      if (u.rec.usedAt !== seen || !u.here()) return false
-      leave?.()
-      return true
     }
     if (!(await destroyUnlessCloned(u.datasets, `${u.what}, not used since ${seen!.slice(0, 10)}`, still))) return false
     if (PRUNE_DRY_RUN()) return true
@@ -157,7 +180,7 @@ export async function pruneUnusedBuilds(days = KEEP_UNUSED_BUILD_DAYS): Promise<
   for (const b of Object.values(reg().builds)) {
     if (b.state !== "ready" || buildRuns.has(b.ref)) continue
     const what = `build ${b.ref} (${b.image}${sizeSaid(b.bytes)})`
-    if (await pruneUnused({ rec: b, what, datasets: [ds.build(b.ref), ds.buildWs(b.ref)], here: () => reg().builds[b.ref] === b, forget: () => forgetBuild(b.ref) }, days)) gone.push(b.ref)
+    if (await pruneUnused({ rec: b, what, datasets: [ds.build(b.ref), ds.buildWs(b.ref)], here: () => reg().builds[b.ref] === b && !buildRuns.has(b.ref), forget: () => forgetBuild(b.ref) }, days)) gone.push(b.ref)
   }
   return gone
 }
