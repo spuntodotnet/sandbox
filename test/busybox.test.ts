@@ -159,11 +159,11 @@ describe("the boxes' busybox: who gets it", () => {
 
 /**
  * The preamble for real, in a directory of its own. The busybox there is a script: `nc` answers as MMDS does, the other
- * applets are the machine's. `cut`: everything killed at the nth applet it runs, before (or after) it did its work.
+ * applets are the machine's, but `fsync`: a real one took over 5 s on a busy CI disk. `cut`: everything killed at the nth applet it runs, before (or after) it did its work.
  */
 describe("the boxes' busybox: in the box", () => {
   const NEW = `#!/bin/sh\n# the new one\nexec "$@"\n`
-  const boxed = ({ served = NEW, want = sha(NEW), fsync = "sync" } = {}) => {
+  const boxed = ({ served = NEW, want = sha(NEW), fsync = "true" } = {}) => {
     const d = mkdtempSync(join(tmpdir(), "bb-"))
     mkdirSync(join(d, "s"))
     mkdirSync(join(d, "run"))
