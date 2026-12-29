@@ -62,7 +62,10 @@ function sayOnce(line: string) {
   if (line && line !== said) console.error(`[firecracker] ${line}`)
   said = line
 }
-/** Read at each cold boot: no restart of the daemon to change it. No file: nobody. */
+/**
+ * Read at each cold boot: no restart of the daemon to change it. No file: nobody. To be written beside and renamed: half
+ * a list, `*` without the `!<id>` after it, is a valid one.
+ */
 export function getsBusybox(vm: Known): boolean {
   if (!guestBusyboxOn() || !existsSync(GUEST_BUSYBOX_LIST)) return false
   let text: string
