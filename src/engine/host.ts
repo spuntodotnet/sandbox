@@ -55,6 +55,8 @@ export async function ensureKernel() {
   // Read by jailed VMMs under uids of their own, through a bind (`makeJail`): a bind keeps the
   // file's mode, and the kernels fetched before the jailer were 600. Nothing secret in it.
   await run("chmod", ["644", KERNEL])
+  // At every start: what tells whoever set SPUNTO_FC_KERNEL_VERSION that it was read.
+  console.log(`[firecracker] boxes boot on guest kernel ${KERNEL === PINNED_KERNEL && !process.env.SPUNTO_FC_KERNEL ? GUEST_KERNEL.version : KERNEL} (${kernelId})`)
 }
 
 export async function fetchKernel() {

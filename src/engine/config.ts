@@ -14,10 +14,24 @@ export const SLICE = process.env.SPUNTO_FC_SLICE ?? "vms.slice"
  * own sha256. The daemon fetches it at host setup, checks it, and boots every new box with it.
  * `SPUNTO_FC_KERNEL` points at another file instead (a test, a local build).
  */
-export const GUEST_KERNEL = {
-  version: "6.18.55-s2",
+export const GUEST_KERNELS = [
   /** = kernel/vmlinux.sha256 (a test checks it), the blob's digest on ghcr.io. */
-  sha256: "88b4dfab5be8f97bf34c41b5083c3009a65debb6e4afdf6b8c2c96f0c7c44ecc",
+  { version: "6.18.71-s1", sha256: "3ebe74f9b49a2c1965d5e699e52b98f12f4b912e3381e7b96e4470f10aa8a93c" },
+  /** The one before it, for a machine that is to stay on it, or to go back to it. */
+  { version: "6.18.55-s2", sha256: "88b4dfab5be8f97bf34c41b5083c3009a65debb6e4afdf6b8c2c96f0c7c44ecc" },
+]
+/**
+ * `SPUNTO_FC_KERNEL_VERSION=6.18.55-s2`: the previous kernel rather than this one, fetched and checked the same way. A
+ * version this engine does not know is the previous one too, and said: whoever wrote it wanted to stay off the new one.
+ */
+export function pickKernel(wanted = process.env.SPUNTO_FC_KERNEL_VERSION) {
+  const v = wanted?.trim()
+  const known = v ? GUEST_KERNELS.find((k) => k.version === v) : GUEST_KERNELS[0]
+  if (!known) console.warn(`[firecracker] SPUNTO_FC_KERNEL_VERSION=${v}: unknown (${GUEST_KERNELS.map((k) => k.version).join(" or ")}), using ${GUEST_KERNELS[1]!.version}`)
+  return known ?? GUEST_KERNELS[1]!
+}
+export const GUEST_KERNEL = {
+  ...pickKernel(),
   repository: "spuntodotnet/spunto-fc-kernel",
   /** Where it was published first: the same blob, asked for when the repository cannot give it. */
   fallbacks: ["coderhammer/spunto-fc-kernel"],

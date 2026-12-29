@@ -10,6 +10,10 @@
   a box's next cold boot, whole or not at all, and the old one stays beside as `busybox.old`; a box resumed from its
   memory keeps its own. Whatever goes wrong, the box boots with the one it has. No image is unpacked again.
   `SPUNTO_FC_GUEST_BUSYBOX=0` turns it off.
+- **The guest kernel is Linux 6.18.71** (6.18.55 until now), the same configuration. A box gets it at its next cold
+  boot. One paused with its memory under the old kernel is loaded, shut down cleanly and booted on the new one at its
+  next start: its disk is intact, its programs start over, once. `SPUNTO_FC_KERNEL_VERSION=6.18.55-s2` keeps a machine
+  on the old one.
 - **An image that could not be unpacked leaves no disk behind.** The disk a failed unpack had just made stayed until
   the same image was asked for again, and the pruning, which goes by the records, never saw it. It is destroyed at
   once now; the error is still the unpack's. One left by an earlier version stays.
