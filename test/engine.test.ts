@@ -2,10 +2,10 @@ import { execFileSync } from "node:child_process"
 import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { unreachableRegistry } from "../src/engine/images"
 import { ZVOL_RULE } from "../src/engine/host"
-import { BALLOON, BuildLog, rootSizeFor, sizeOf, ConsoleTail, GUEST_INIT, GUEST_KERNEL, IMAGE_REF, UNPACK_INIT, _test, checkRegistryAuth, dockerConfigOf, refusalOf, registryOf, scrub, admitMibFor, buildRefOf, droppableCache, kernelArgs, memoryRoom, netOf, repositoryOf, uplinkAddresses } from "../src/engine"
+import { BALLOON, BuildLog, rootSizeFor, sizeOf, ConsoleTail, GUEST_INIT, GUEST_KERNEL, GUEST_KERNELS, pickKernel, IMAGE_REF, UNPACK_INIT, _test, checkRegistryAuth, dockerConfigOf, refusalOf, registryOf, scrub, admitMibFor, buildRefOf, droppableCache, kernelArgs, memoryRoom, netOf, repositoryOf, uplinkAddresses } from "../src/engine"
 
 describe("Firecracker backend", () => {
   it("gives every box its own /30, and never the same interface twice", () => {
@@ -245,6 +245,18 @@ describe("the guest kernel", () => {
     const v = (k: string) => new RegExp(`^${k}=(.*)$`, "m").exec(version)![1]
     expect(GUEST_KERNEL.version).toBe(`${v("LINUX_VERSION")}-${v("SPUNTO_REVISION")}`)
     expect(readFileSync(join(dir, "vmlinux.sha256"), "utf8").split(/\s+/)[0]).toBe(GUEST_KERNEL.sha256)
+  })
+
+  it("is the previous one with SPUNTO_FC_KERNEL_VERSION, and with a version it does not know", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const [now, before] = GUEST_KERNELS
+    for (const none of [undefined, "", " ", now!.version]) expect(pickKernel(none)).toBe(now)
+    expect(pickKernel(` ${before!.version} `)).toBe(before)
+    expect(warn).not.toHaveBeenCalled()
+    for (const typo of ["6.18.55", "0", "off"]) expect(pickKernel(typo)).toBe(before)
+    expect(warn).toHaveBeenCalledTimes(3)
+    expect(new Set(GUEST_KERNELS.map((k) => k.sha256)).size).toBe(GUEST_KERNELS.length)
+    warn.mockRestore()
   })
 })
 
