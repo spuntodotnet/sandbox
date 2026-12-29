@@ -1,0 +1,69 @@
+name: Guest busybox
+
+# The boxes' busybox (busybox/), built reproducibly: every build must give exactly the sha256 of
+# busybox/busybox.sha256, the one the engine pins and checks (GUEST_BUSYBOX). On main, published on ghcr.io as an OCI
+# blob addressed by that sha256 (public package spuntodotnet/spunto-fc-busybox), with its source beside it: GPL-2.0.
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - busybox/**
+      - .github/workflows/busybox.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build (reproducible)
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: busybox/build.sh "$RUNNER_TEMP/out" "$RUNNER_TEMP/archives"
+      - name: Same bytes as the pinned sha256
+        run: |
+          if ! diff -u busybox/busybox.sha256 "$RUNNER_TEMP/out/busybox.sha256"; then
+            echo "::error::the busybox built here is not the pinned one: a change needs a new SPUNTO_REVISION and busybox.sha256 (and GUEST_BUSYBOX in src/engine/busybox.ts), or the build is not reproducible"
+            exit 1
+          fi
+      - name: Together for the publication
+        run: |
+          . busybox/VERSION
+          mkdir "$RUNNER_TEMP/publish"
+          cp "$RUNNER_TEMP/out/busybox" "$RUNNER_TEMP/archives/busybox-$BUSYBOX_VERSION.tar.bz2" \
+            busybox/LICENSE busybox/VERSION busybox/build.sh busybox/config busybox/signature-algorithms.patch "$RUNNER_TEMP/publish/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: busybox, path: "${{ runner.temp }}/publish", retention-days: 7 }
+
+  # Apart: the job that runs a downloaded toolchain holds no right to publish.
+  publish:
+    name: Publish to ghcr.io
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions: { contents: read, packages: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: busybox, path: publish }
+      - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1.2.4
+      - name: Publish
+        # The token through the environment, not spliced into the script by the expression.
+        env: { REGISTRY_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          . busybox/VERSION
+          printf '%s' "$REGISTRY_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          cd publish
+          sha256sum -c ../busybox/busybox.sha256
+          # The binary as is: its blob digest is its sha256, the one the daemon fetches and checks.
+          oras push "ghcr.io/spuntodotnet/spunto-fc-busybox:${BUSYBOX_VERSION}-${SPUNTO_REVISION}" \
+            --artifact-type application/vnd.spunto.fc-busybox \
+            --annotation "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --annotation "org.opencontainers.image.licenses=GPL-2.0-only" \
+            busybox:application/vnd.spunto.fc-busybox.binary \
+            "busybox-$BUSYBOX_VERSION.tar.bz2:application/x-bzip2" \
+            signature-algorithms.patch:text/plain config:text/plain build.sh:text/plain VERSION:text/plain LICENSE:text/plain

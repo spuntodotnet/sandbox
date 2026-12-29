@@ -3,8 +3,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameS
 import { join } from "node:path"
 import { SandboxError } from "./types"
 import { watchPool } from "./panic"
+import { ensureGuestBusybox } from "./busybox"
 import { builderOf, startBuild } from "./builds"
 import { BIN, DATASET, DRIVE_ROOT, DRIVE_WS, GUEST_KERNEL, JAIL_BASE, KVM, OPT, PINNED_KERNEL, RUN, STATE, SYSFS_NET, UDEV_RULES, sizeOf, specOf } from "./config"
+import { ghcrBlob } from "./ghcr"
 import { ms, ok, run,  } from "./host-commands"
 import { cpuLimits, ensureJailer, jailIdOf, unjail } from "./jail"
 import { removeVm, sweepDestroying } from "./lifecycle"
@@ -60,20 +62,9 @@ export async function fetchKernel() {
   if (!existsSync(KERNEL) || sha256Of(KERNEL) !== GUEST_KERNEL.sha256) {
     const t0 = performance.now()
     const { sha256 } = GUEST_KERNEL
-    let body: Buffer | null = null
-    const failed: string[] = []
-    for (const repository of [GUEST_KERNEL.repository, ...GUEST_KERNEL.fallbacks]) {
-      try {
-        const auth = (await (await fetch(`https://ghcr.io/token?scope=repository:${repository}:pull`, { signal: AbortSignal.timeout(30_000) })).json()) as { token?: string }
-        const res = await fetch(`https://ghcr.io/v2/${repository}/blobs/sha256:${sha256}`, { headers: auth.token ? { Authorization: `Bearer ${auth.token}` } : {}, signal: AbortSignal.timeout(5 * 60_000) })
-        if (!res.ok) throw new Error(`answered ${res.status}`)
-        body = Buffer.from(await res.arrayBuffer())
-        break
-      } catch (err) {
-        failed.push(`${repository}: ${err instanceof Error ? err.message : err}`)
-      }
-    }
-    if (!body) throw new SandboxError(`guest kernel ${GUEST_KERNEL.version}: ghcr.io could not give it (${failed.join("; ")})`)
+    const body = await ghcrBlob([GUEST_KERNEL.repository, ...GUEST_KERNEL.fallbacks], sha256, 5 * 60_000).catch((err: Error) => {
+      throw new SandboxError(`guest kernel ${GUEST_KERNEL.version}: ${err.message}`)
+    })
     const got = createHash("sha256").update(body).digest("hex")
     if (got !== sha256) throw new SandboxError(`guest kernel ${GUEST_KERNEL.version}: sha256 ${got}, expected ${sha256} — not installed`)
     mkdirSync(join(KERNEL, ".."), { recursive: true })
@@ -157,6 +148,8 @@ function setUpHost(): Promise<void> {
       if (!existsSync(BIN(b))) throw new SandboxError(`${BIN(b)} is missing — see docs/sandboxes.md § Mode natif`)
     }
     await ensureKernel()
+    // Not waited for: a box that would get it before it is here boots with its own.
+    void detached(() => ensureGuestBusybox())
     if (!existsSync(KVM)) throw new SandboxError(`${KVM} is missing: this machine cannot run microVMs`)
     for (const d of [DATASET, `${DATASET}/images`, `${DATASET}/vms`, `${DATASET}/ws`, `${DATASET}/templates`, `${DATASET}/builds`]) {
       // volmode=dev: no partition of a guest's on the host (inherited by every zvol below). A machine

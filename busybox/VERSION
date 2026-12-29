@@ -1,0 +1,6 @@
+# The boxes' busybox (busybox/build.sh, GUEST_BUSYBOX in src/engine/busybox.ts).
+BUSYBOX_VERSION=1.35.0
+SPUNTO_REVISION=s1
+BUSYBOX_SHA256=faeeb244c35a348a334f4a59e44626ee870fb07b6884d68c10ae8bc19f83a694
+TOOLCHAIN=x86-64--musl--stable-2024.05-1
+TOOLCHAIN_SHA256=f3cf417d28e7df95bdab632ff837de66ac03145bd0e1dd78cc89aadfa6e31526

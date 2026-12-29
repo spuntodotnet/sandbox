@@ -2,3 +2,5 @@ Spunto Sandbox
 Copyright 2026 Mathieu Marteau
 
 The engine was first written for Spunto (https://spunto.net), where it runs Spunto Cloud.
+
+busybox/ holds what the boxes' busybox is built from, under the GNU General Public License, version 2 (busybox/LICENSE).
