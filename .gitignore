@@ -5,3 +5,4 @@ guest/bin/
 *.tgz
 .DS_Store
 .serve/
+busybox/out/

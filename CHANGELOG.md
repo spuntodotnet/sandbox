@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A box's own busybox can be brought up to date.** The one in `/.spunto/busybox` is what `wget https://…` is in an image
+  without a wget of its own, and servers that no longer sign with SHA-1 (Go's TLS) refused it. The new one is the same
+  busybox 1.35.0 with that one thing fixed (`busybox/`, built reproducibly, published with its source). Nobody gets it
+  unless `/var/lib/spunto-fc/guest-busybox` says so: a handle or an id per line, `*` for every box, `!<id>` for never. A
+  mistake in the list, or a `!<id>` that is no box here, refuses all of it, and the journal says why. It is swapped in at
+  a box's next cold boot, whole or not at all, and the old one stays beside as `busybox.old`; a box resumed from its
+  memory keeps its own. Whatever goes wrong, the box boots with the one it has. No image is unpacked again.
+  `SPUNTO_FC_GUEST_BUSYBOX=0` turns it off.
 - **An image that could not be unpacked leaves no disk behind.** The disk a failed unpack had just made stayed until
   the same image was asked for again, and the pruning, which goes by the records, never saw it. It is destroyed at
   once now; the error is still the unpack's. One left by an earlier version stays.

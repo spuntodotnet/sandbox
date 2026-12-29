@@ -20,6 +20,8 @@ const host = vi.hoisted(() => {
   process.env.SPUNTO_FC_UPLINK = "eth0"
   // Moving old memory files in is tested on its own: elsewhere a test's files stay where it put them.
   process.env.SPUNTO_FC_MEM_MIGRATE = "0"
+  // The boxes' busybox has its tests (busybox.test.ts): nothing asked of ghcr.io here.
+  process.env.SPUNTO_FC_GUEST_BUSYBOX = "0"
   // The pool's watch is tested on its own: no look of its own in the middle of a test.
   process.env.SPUNTO_FC_PANIC_WATCH_SEC = "3600"
   return {

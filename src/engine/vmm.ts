@@ -12,6 +12,7 @@ import { ensureNet, netOf } from "./network"
 import { Snapshot, Vm, reg, save } from "./registry"
 import { dev, ds } from "./zfs"
 import { devicesOf, drivesOf, preambleOf } from "./volumes"
+import { busyboxFor } from "./busybox"
 import { clockSyncOf } from "./clock"
 import { idleReclaimOf } from "./reclaim"
 import { stopReasonOf, type StopReason } from "./oom"
@@ -189,7 +190,11 @@ export function mmdsData(vm: Vm, opts: { resume?: boolean; reidentify?: boolean 
   const env = Object.entries(vm.env)
     .map(([k, v]) => `${k}=${q(v)}`)
     .join("\n")
-  const extra = guestData?.(opts.resume === undefined && !opts.reidentify ? "boot" : "load", vm.handle)
+  const boot = opts.resume === undefined && !opts.reidentify
+  const extra = guestData?.(boot ? "boot" : "load", vm.handle)
+  const bootstrap = clockSyncOf() + preambleOf(vm) + idleReclaimOf() + vm.bootstrap
+  // At a cold boot only: a load finds its programs running, and its bootstrap is not started again.
+  const busybox = boot ? busyboxFor(vm, JSON.stringify([extra, env, bootstrap]).length * 1.4) : undefined
   return {
     ...(extra ? { sandbox: extra } : {}),
     spunto: {
@@ -197,7 +202,8 @@ export function mmdsData(vm: Vm, opts: { resume?: boolean; reidentify?: boolean 
       now: String(Math.floor(Date.now() / 1000)),
       hostname: vm.name.toLowerCase().replace(/[^a-z0-9-]/g, "-").slice(0, 63) || "sandbox",
       env: Buffer.from(`${env}\n`).toString("base64"),
-      bootstrap: Buffer.from(clockSyncOf() + preambleOf(vm) + idleReclaimOf() + vm.bootstrap).toString("base64"),
+      bootstrap: Buffer.from((busybox?.preamble ?? "") + bootstrap).toString("base64"),
+      ...(busybox ? { busybox: busybox.data } : {}),
       ...(opts.reidentify ? { resume: "reidentify" } : opts.resume ? { resume: "reconnect" } : {}),
     },
   }

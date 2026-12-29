@@ -1,0 +1,44 @@
+wget/ssl_client: announce signature_algorithms in the TLS 1.2 ClientHello.
+
+Without the extension a server must assume SHA-1 signatures (RFC 5246, 7.4.1.4.1); servers that no
+longer sign with SHA-1 (Go's crypto/tls, so Traefik and Caddy) close with handshake_failure.
+
+--- a/networking/tls.c
++++ b/networking/tls.c
+@@ -1545,6 +1545,18 @@
+ #endif
+ 		//0x00,0x1e, //curve_x448 (RFC 7748)
+ 	};
++	static const uint8_t sig_algs[] = {
++		0x00,0x0d, //extension_type: "signature_algorithms"
++		0x00,0x12, //ext len
++		0x00,0x10, //list len
++		0x04,0x01, //rsa_pkcs1_sha256
++		0x04,0x03, //ecdsa_secp256r1_sha256
++		0x08,0x04, //rsa_pss_rsae_sha256
++		0x05,0x01, //rsa_pkcs1_sha384
++		0x05,0x03, //ecdsa_secp384r1_sha384
++		0x08,0x05, //rsa_pss_rsae_sha384
++		0x06,0x01, 0x08,0x06, //rsa_pkcs1_sha512, rsa_pss_rsae_sha512
++	};
+ 	//static const uint8_t signature_algorithms[] = {
+ 	//	000d
+ 	//	0020
+@@ -1593,6 +1605,7 @@
+ 	ext_len = 0;
+ 	/* is.gd responds with "handshake failure" to our hello if there's no supported_groups element */
+ 	ext_len += sizeof(supported_groups);
++	ext_len += sizeof(sig_algs);
+ 	if (sni_len)
+ 		ext_len += 9 + sni_len;
+ 
+@@ -1626,7 +1639,8 @@
+ 		ptr[8] = sni_len;         //name len
+ 		ptr = mempcpy(&ptr[9], sni, sni_len);
+ 	}
+-	memcpy(ptr, supported_groups, sizeof(supported_groups));
++	ptr = mempcpy(ptr, supported_groups, sizeof(supported_groups));
++	memcpy(ptr, sig_algs, sizeof(sig_algs));
+ 
+ 	tls->hsd = xzalloc(sizeof(*tls->hsd));
+ 	/* HANDSHAKE HASH: ^^^ + len if need to save saved_client_hello */
