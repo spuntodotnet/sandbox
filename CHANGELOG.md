@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.2
 
 - **A box being paused keeps its processes when the daemon restarts at that moment.** Its memory was saved, but the
   registry said so only once its VMM had gone: a daemon stopped in between left a box that booted from its disk. It is
