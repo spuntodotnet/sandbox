@@ -13,6 +13,7 @@ import { Snapshot, Vm, reg, save } from "./registry"
 import { dev, ds } from "./zfs"
 import { devicesOf, drivesOf, preambleOf } from "./volumes"
 import { busyboxFor } from "./busybox"
+import { growfsOf } from "./growfs"
 import { clockSyncOf } from "./clock"
 import { idleReclaimOf } from "./reclaim"
 import { stopReasonOf, type StopReason } from "./oom"
@@ -192,7 +193,7 @@ export function mmdsData(vm: Vm, opts: { resume?: boolean; reidentify?: boolean 
     .join("\n")
   const boot = opts.resume === undefined && !opts.reidentify
   const extra = guestData?.(boot ? "boot" : "load", vm.handle)
-  const bootstrap = clockSyncOf() + preambleOf(vm) + idleReclaimOf() + vm.bootstrap
+  const bootstrap = clockSyncOf() + preambleOf(vm) + growfsOf() + idleReclaimOf() + vm.bootstrap
   // At a cold boot only: a load finds its programs running, and its bootstrap is not started again.
   const busybox = boot ? busyboxFor(vm, JSON.stringify([extra, env, bootstrap]).length * 1.4) : undefined
   return {

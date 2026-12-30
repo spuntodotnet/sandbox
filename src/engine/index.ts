@@ -60,6 +60,7 @@ export { IMAGE_REF, ConsoleTail, repositoryOf, registryOf, checkRegistryAuth, do
 export { BALLOON, kernelArgs, deathOf, setGuestData, pageReportingOrder, DEFAULT_PAGE_REPORTING_ORDER } from "./vmm"
 export { idleReclaimOf, RECLAIM_LINE, idleReclaimEvery, idleReclaimFloorMib, idleReclaimCooldown } from "./reclaim"
 export { GUEST_BUSYBOX, GUEST_BUSYBOX_FILE, GUEST_BUSYBOX_LIST, busyboxPreamble, ensureGuestBusybox, getsBusybox, readBusyboxList, resetGuestBusybox } from "./busybox"
+export { GROWFS, growfsOf, growfsOn, checkGrowfs } from "./growfs"
 export { clockSyncOf, clockSyncEvery, CLOCK_PERL } from "./clock"
 export { memoryNow, admitMibFor, memoryRoom, droppableCache, overcommitRatio, announcedFits } from "./admission"
 export { scratchProblem, inMem, vmmPath } from "./memory"
