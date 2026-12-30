@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.16
 
 - **A busy box answers as soon as it is resumed.** The guest scheduler's clock was moved over the time a box had been
   paused, and programs busy at the pause could keep all the others from running: no agent, no network, for several
