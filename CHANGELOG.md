@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **A box that has used all of its RAM and writes a lot to its disk is no longer killed.** The host's cache of its
+  writes counts in the limit of its unit (its RAM and 256 MB), and there was nothing below that limit to slow it down.
+  A `MemoryHigh` 128 MB lower now makes it wait for its disk. The pause of such a box could end the same way, and lose
+  its processes: its RAM is a file the VMM writes. Boxes get the limit at their next start. Above 8 GB of RAM both
+  limits also grow a little, for the page tables.
+- The message of a killed box says which limit was reached: its own, or the one of `vms.slice`. It always blamed the
+  second.
+
 ## 0.8.2
 
 - **A box being paused keeps its processes when the daemon restarts at that moment.** Its memory was saved, but the
