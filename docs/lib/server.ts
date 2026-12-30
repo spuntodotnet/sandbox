@@ -36,13 +36,15 @@ server.get('/o2/config', (c) => {
 
 // /o2/rum/v1/<org>/<stream> → https://<SPUNTO_RUM_SITE>/rum/v1/<org>/<stream>, the gate: the only paths its SDK writes
 // to (not an open relay). The browser's Origin goes through as it is: the gate takes the token only from the service's
-// addresses (sandbox.spunto.net, its *.cloud.spunto.net host). No cookie, no visitor's address.
+// addresses (sandbox.spunto.net, its *.cloud.spunto.net host). X-Client-IP too, the visitor's address: Spunto Cloud's proxy
+// writes it over whatever the visitor sent. Never X-Forwarded-For, which a visitor can write, nor a cookie; without
+// X-Client-IP nothing stands in for it.
 server.post('/o2/rum/v1/:org{[a-z0-9_-]+}/:stream{[a-z]+}', async (c) => {
   const r = rum()
   if (!r) return c.notFound()
   const body = await c.req.arrayBuffer()
   if (body.byteLength > 5 << 20) return c.body(null, 413)
-  const keep = ['content-type', 'content-encoding', 'user-agent', 'accept-language', 'origin', 'referer']
+  const keep = ['content-type', 'content-encoding', 'user-agent', 'accept-language', 'origin', 'referer', 'x-client-ip']
   const headers = Object.fromEntries(keep.flatMap((k) => (c.req.header(k) ? [[k, c.req.header(k)!]] : [])))
   const url = new URL(c.req.url)
   try {
