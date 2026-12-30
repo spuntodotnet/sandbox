@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.4
 
 - **The host's journal keeps its history on a machine with many sandboxes.** Each sandbox runs as a user of its own, so
   journald opened a file for each and, past its limit of 100, deleted everything older than the last rotation. The
