@@ -68,6 +68,7 @@ components:
         kind: { type: string, enum: [memory, disks], description: "memory: a sandbox from it resumes with every process; disks: it boots" }
         state: { type: string, enum: [pending, ready, error] }
         detail: { type: string }
+        synced: { type: boolean, description: "disks: false when what the box wrote in the last seconds may be missing" }
         createdAt: { type: string, format: date-time }
     Size:
       type: object

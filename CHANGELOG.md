@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A snapshot of the disks alone has what the box just wrote.** With `sandboxd`, a file written some seconds before
+  could be there, empty: it was still in the guest's memory. The guest now runs `sync` first, 10 s at most. One that
+  does not answer is copied all the same, and the answer says so (`synced: false`).
+
 ## 0.6.16
 
 - **A busy box answers as soon as it is resumed.** The guest scheduler's clock was moved over the time a box had been

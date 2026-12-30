@@ -263,7 +263,7 @@ async function main() {
     case "snapshot": {
       const box = await get(args[0])
       const s = await box.snapshot({ name: a.flags.name as string | undefined, memory: !a.flags["disks-only"] })
-      return print(s, () => console.log(`${bold(s.name ?? s.id)} ${dim(`(${s.kind}, ${s.state})`)}\n  sbx run --from ${s.name ?? s.id}`))
+      return print(s, () => console.log(`${bold(s.name ?? s.id)} ${dim(`(${s.kind}, ${s.state})`)}\n  sbx run --from ${s.name ?? s.id}${s.synced === false ? `\n  ${box.name} did not answer a sync: what it wrote in the last seconds may be missing` : ""}`))
     }
 
     case "snapshots": {

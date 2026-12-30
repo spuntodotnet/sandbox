@@ -13,6 +13,8 @@ import { BOOTSTRAP } from "./guest"
 import { db, newId, persist, tokenOf, type SandboxRecord, type SnapshotRecord } from "./store"
 
 export const handleOf = (id: string) => `sbx-${id}`
+/** What a snapshot of the disks waits for the guest's `sync`, at most. */
+const SYNC_TIMEOUT_MS = 10_000
 const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/
 
 export type SandboxView = SandboxRecord & Description & { handle: string }
@@ -172,13 +174,24 @@ export async function fork(idOrName: string, req: { name?: string; wait?: boolea
   return { ...v, pauseMs: f.pauseMs }
 }
 
+/** Has the guest write its page cache to its disks; false when it did not say so in time (its agent may be stuck: not waited for). */
+async function guestSync(id: string): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), SYNC_TIMEOUT_MS)))
+  const done = exec(id, { cmd: ["/.spunto/busybox", "sync"], cwd: "/" }).then((r) => r.exitCode === 0, () => false)
+  return Promise.race([done, late]).finally(() => clearTimeout(timer))
+}
+
 export async function snapshot(idOrName: string, req: { name?: string; memory?: boolean; /** Disks-only snapshot: which volumes to keep (all by default). */ disks?: string[] } = {}): Promise<SnapshotView> {
   const src = find(idOrName)
   if (req.name && Object.values(db().snapshots).some((s) => s.name === req.name)) throw new SandboxError(`a snapshot is already named ${req.name}`, "invalid")
   const memory = req.memory !== false
+  // The disks alone, without what the guest still holds in memory: a file written seconds ago would be there, empty.
+  // One that does not answer is copied all the same, and the answer says so.
+  const synced = memory ? undefined : await guestSync(src.id)
   // A model (`fork({ model })`): kept for many copies, each taking its own identity in place.
   const made = memory ? await engine.fork({ handle: handleOf(src.id), model: true }) : await engine.snapshotDisks({ handle: handleOf(src.id), ...(req.disks ? { disks: req.disks } : {}) })
-  const s: SnapshotRecord = { id: newId("snap-"), ref: made.ref, sandboxId: src.id, ...(req.name ? { name: req.name } : {}), image: src.image, size: src.size, env: src.env, kind: memory ? "memory" : "disks", createdAt: new Date().toISOString() }
+  const s: SnapshotRecord = { id: newId("snap-"), ref: made.ref, sandboxId: src.id, ...(req.name ? { name: req.name } : {}), image: src.image, size: src.size, env: src.env, kind: memory ? "memory" : "disks", ...(synced === undefined ? {} : { synced }), createdAt: new Date().toISOString() }
   db().snapshots[s.id] = s
   persist()
   return snapshotView(s)
