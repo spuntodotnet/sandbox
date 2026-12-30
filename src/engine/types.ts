@@ -237,6 +237,14 @@ export type Engine = {
    * caller that repairs something, and does not mean to delete the data, must say `keepVolumes`.
    */
   destroy(input: HandleInput): Promise<void>
+  /**
+   * A shell script this box runs at each cold boot **beside** its `bootstrap`, from its next one on (a start after a
+   * `stop`; a resume runs neither). For a platform that takes over a box it did not make. As root, with the box's env,
+   * in the background: the bootstrap never waits for it, whatever it does, and how long it may take is its own
+   * business. 4096 bytes at most, no secret in it (it is kept in the registry). An empty `script` takes it away. It
+   * goes with the box, and a copy of the box does not have it. Nothing is started or stopped here.
+   */
+  setBootExtra(input: HandleInput & { script: string }): Promise<{ /** Of the script kept, 0 when there is none. */ bytes: number }>
   describe(input: HandleInput): Promise<Description>
   /** Run a recipe in a builder microVM: its disk becomes what `create({ from: ref })` boots. */
   build(input: BuildInput): Promise<{ ref: string; steps?: BuildSteps } & AsyncTrace>

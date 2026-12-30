@@ -4521,6 +4521,34 @@ describe("Firecracker backend — volumes (BAC-393)", () => {
     })
   })
 
+  it("setBootExtra: kept with the box, in its next cold boot's bootstrap, taken away by an empty script, gone with the box", async () => {
+    seed()
+    await make("b1", { volumes: [] })
+    const before = host.api.length
+    expect(await fc.setBootExtra({ handle: "sbx-b1", script: "echo more" })).toEqual({ bytes: 9 })
+    // The box running is not touched.
+    expect(host.api.length).toBe(before)
+    expect(registry().vms["sbx-b1"]).toMatchObject({ bootExtra: "echo more", bootstrap: "echo hi", state: "running" })
+    const again = async () => {
+      await fc.stop({ handle: "sbx-b1" })
+      await until(() => registry().vms["sbx-b1"].state === "stopped")
+      _test.restart()
+      await fc.start({ handle: "sbx-b1" })
+      return bootstrapOf()
+    }
+    expect(await again()).toMatch(/^# spunto boot extra\n[\s\S]*\necho hi$/)
+    await expect(fc.setBootExtra({ handle: "sbx-b1", script: "x".repeat(4097) })).rejects.toMatchObject({ code: "invalid" })
+    expect(registry().vms["sbx-b1"].bootExtra).toBe("echo more")
+    expect(await fc.setBootExtra({ handle: "sbx-b1", script: "" })).toEqual({ bytes: 0 })
+    expect(registry().vms["sbx-b1"]).not.toHaveProperty("bootExtra")
+    expect(await again()).toBe("echo hi")
+    await fc.setBootExtra({ handle: "sbx-b1", script: "echo more" })
+    await fc.destroy({ handle: "sbx-b1" })
+    await until(() => !registry().vms["sbx-b1"])
+    await expect(fc.setBootExtra({ handle: "sbx-b1", script: "echo more" })).rejects.toMatchObject({ code: "not_found" })
+    expect(await make("b1", { volumes: [] })).not.toHaveProperty("bootExtra")
+  })
+
   it("refuses what is not a volume: names, sizes, mounts, duplicates, a template — invalid, nothing made", async () => {
     seed()
     const bad: unknown[] = [

@@ -13,6 +13,7 @@ import { Snapshot, Vm, reg, save } from "./registry"
 import { dev, ds } from "./zfs"
 import { devicesOf, drivesOf, preambleOf } from "./volumes"
 import { busyboxFor } from "./busybox"
+import { bootExtraFor, checkBootExtra } from "./boot-extra"
 import { growfsFor } from "./growfs"
 import { clockSyncOf } from "./clock"
 import { idleReclaimOf } from "./reclaim"
@@ -194,7 +195,8 @@ export function mmdsData(vm: Vm, opts: { resume?: boolean; reidentify?: boolean 
   const boot = opts.resume === undefined && !opts.reidentify
   const extra = guestData?.(boot ? "boot" : "load", vm.handle)
   const before = clockSyncOf() + preambleOf(vm)
-  const after = idleReclaimOf() + vm.bootstrap
+  const own = idleReclaimOf() + vm.bootstrap
+  const after = bootExtraFor(vm.handle, vm.bootExtra, before + own) + own
   const growfs = growfsFor(vm.handle, before + after, JSON.stringify([extra, env, before, after]).length * 1.4)
   const bootstrap = before + (growfs?.preamble ?? "") + after
   // At a cold boot only: a load finds its programs running, and its bootstrap is not started again.
@@ -213,6 +215,9 @@ export function mmdsData(vm: Vm, opts: { resume?: boolean; reidentify?: boolean 
     },
   }
 }
+
+/** A script for `setBootExtra`, checked against the bootstrap this box has. */
+export const bootExtraOf = (vm: Vm, script: unknown) => checkBootExtra(script, clockSyncOf() + preambleOf(vm) + idleReclaimOf() + vm.bootstrap)
 
 export function kernelArgs(opts: { init?: string; readOnly?: boolean; args?: string[] } = {}) {
   return [

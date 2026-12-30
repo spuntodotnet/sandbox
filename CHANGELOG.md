@@ -6,6 +6,10 @@
   the box keeping its volumes, then makes it again. When that create was refused (the pool full), a later `destroy`
   found no box, answered done, and the volumes stayed on the machine with nothing to find them. A `destroy` with
   `sandboxId` and without `keepVolumes` now takes them. A caller that only repairs something must say `keepVolumes`.
+- **A box can be given a script to run at each cold boot, beside its own bootstrap** (`setBootExtra`, in the engine
+  only). For a platform that takes over boxes another one made: their bootstrap is the one of their create, for good.
+  It runs in the background, once a boot, and never holds the bootstrap back. 4096 bytes at most; an empty one takes it
+  away. A box made again, or a copy, does not have it.
 
 ## 0.7.0
 
