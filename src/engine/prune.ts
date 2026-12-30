@@ -4,7 +4,7 @@ import { buildDir, buildLogs, buildRuns } from "./builds"
 import { run } from "./host-commands"
 import { imageJobs, leaving, repositoryOf } from "./images"
 import { reg, save, type Build, type Image } from "./registry"
-import { poolFree, poolReserve, poolSize, ds, exists } from "./zfs"
+import { poolFree, poolReserve, poolSize, ds, exists, held } from "./zfs"
 
 // ── Pruning ─────────────────────────────────────────────────────────────────
 // The pool filled up twice (2026-12-13/14) for want of this: every image a new digest unpacked, and
@@ -21,15 +21,7 @@ export const repoOf = (image: string) => repositoryOf(image.split("@")[0]!)
  * Whether a disk is not there, as ZFS says it. Any other failure of `zfs list` throws: a record is forgotten on this
  * answer, and one whose disk is still there would leave it to nobody.
  */
-async function isGone(dataset: string): Promise<boolean> {
-  try {
-    await run("zfs", ["list", "-H", "-o", "name", dataset])
-    return false
-  } catch (err) {
-    if (/dataset does not exist/.test(err instanceof Error ? err.message : String(err))) return true
-    throw err
-  }
-}
+const isGone = async (dataset: string) => !(await held(dataset))
 
 /** Destroy `datasets` unless any has clones, or `still` says no at the last moment; true when they went (or would, in a dry run). */
 async function destroyUnlessCloned(datasets: string[], what: string, still = () => true): Promise<boolean> {

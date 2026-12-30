@@ -123,7 +123,7 @@ paths:
                     diskGb: { type: integer, example: 60, description: "the system disk (/), GiB; never shrinks" }
                 volumes:
                   type: array
-                  description: "Data disks. Absent: the implicit /workspace (20 GB) as ever. `[]`: the system disk alone. Otherwise exactly these, mounted by the box's bootstrap. Not with `from`."
+                  description: "Data disks. Absent or `[]`: the system disk alone. Otherwise exactly these, mounted by the box's bootstrap. Not with `from`."
                   items:
                     type: object
                     required: [name, size, mount]
@@ -230,9 +230,9 @@ paths:
   /v1/sandboxes/{id}/grow:
     parameters: [{ $ref: "#/components/parameters/id" }]
     post:
-      summary: Grow its disks (never shrink), running or not
-      requestBody: { content: { application/json: { schema: { type: object, properties: { rootGb: { type: integer }, workspaceGb: { type: integer }, disk: { type: string, description: "one disk by name (root, or a volume) ... with gb" }, gb: { type: integer } } } } } }
-      responses: { "200": { description: ok } }
+      summary: Grow one of its disks (never shrink), running or not; without `disk`, only says the sizes
+      requestBody: { content: { application/json: { schema: { type: object, properties: { disk: { type: string, description: "`root` (the system disk), or a volume's name; with `gb`" }, gb: { type: integer } } } } } }
+      responses: { "200": { description: ok, content: { application/json: { schema: { type: object, properties: { disks: { type: object, additionalProperties: { type: integer }, description: "every disk's size in GB, by name" }, changed: { type: boolean }, running: { type: boolean } } } } } } }
   /v1/sandboxes/{id}/logs:
     parameters: [{ $ref: "#/components/parameters/id" }, { name: lines, in: query, schema: { type: integer, default: 200 } }]
     get: { summary: "Its serial console: the kernel, the init, the bootstrap", responses: { "200": { description: ok, content: { text/plain: {} } } } }

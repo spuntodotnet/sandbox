@@ -80,7 +80,7 @@ export type CreateOptions = {
   size?: string
   /** Replaces the size's CPU, memory, system disk (GiB), field by field, within the machine's `limits` (`GET /v1/sizes`). */
   resources?: { cpus?: number; memoryMib?: number; diskGb?: number }
-  /** Data disks, mounted by the box's bootstrap. Absent: the implicit `/workspace`; `[]`: the system disk alone. */
+  /** Data disks, mounted by the box's bootstrap. Absent or `[]`: the system disk alone. */
   volumes?: { name: string; size: number; mount: string; persist?: "box" | "keep" }[]
   env?: Record<string, string>
   labels?: Record<string, string>
@@ -98,7 +98,7 @@ export type RegistryAuth = { registry?: string; username: string; password: stri
 
 export type ExecOptions = {
   env?: Record<string, string>
-  /** `/workspace` by default (the box's persistent volume). */
+  /** `/workspace` by default. */
   cwd?: string
   /** A user of the box's /etc/passwd; root by default. */
   user?: string
@@ -407,8 +407,8 @@ export class Sandbox {
   async snapshot(opts: { name?: string; memory?: boolean; /** Disks only: which volumes to keep (all by default). */ disks?: string[] } = {}): Promise<SnapshotInfo> {
     return this.c.call<SnapshotInfo>("POST", path(this.id, "/snapshots"), opts)
   }
-  /** Grow its disks (never shrink), running or not. */
-  async grow(opts: { rootGb?: number; workspaceGb?: number; /** One disk by name (`root`, or a volume's) to `gb`. */ disk?: string; gb?: number }) {
+  /** Grow one disk — `root`, or a volume's name — to `gb`, running or not (never shrink). `grow()` only says the sizes. */
+  async grow(opts: { disk?: string; gb?: number } = {}): Promise<{ disks: Record<string, number>; changed: boolean; running: boolean }> {
     return this.c.call("POST", path(this.id, "/grow"), opts)
   }
   /** Its serial console: the kernel, the init, the bootstrap. */
