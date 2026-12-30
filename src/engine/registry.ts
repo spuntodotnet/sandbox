@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { SandboxError } from "./types"
 import { STATE } from "./config"
@@ -184,7 +184,7 @@ export function reg(): Registry {
   } catch (err) {
     // Never the parser's own words: they quote the file, which holds the boxes' env.
     const code = (err as NodeJS.ErrnoException).code
-    if (code !== "ENOENT") throw new SandboxError(`the registry ${registryFile()} cannot be read (${code ?? "not a registry"}): nothing is done until it is repaired`)
+    if (code !== "ENOENT") throw new SandboxError(`the registry ${registryFile()} cannot be read (${code ?? "not a registry"}): nothing is done until it is repaired (the one before it: ${registryFile()}.prev)`)
     read = { vms: {}, templates: {}, images: {}, builds: {} }
   }
   read.templates ??= {}
@@ -198,6 +198,14 @@ export function save() {
     mkdirSync(STATE, { recursive: true, mode: 0o700 })
     const tmp = `${registryFile()}.tmp`
     writeFileSync(tmp, JSON.stringify(reg(), null, 2), { mode: 0o600 })
+    // The one before stays beside, to repair from (a link: the registry itself is there at every moment). Never read here.
+    const prev = `${registryFile()}.prev`
+    try {
+      rmSync(prev, { force: true })
+      linkSync(registryFile(), prev)
+    } catch {
+      // The first save of a new machine, or no room for a name: the save goes on.
+    }
     renameSync(tmp, registryFile())
   })
 }
