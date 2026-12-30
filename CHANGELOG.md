@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.15
 
 - **A box's system disk gives all of its size, whatever the image.** An image's disk is made at 10 GB and grown to the
   box's size; the filesystem on it followed with the image's perl, python3 or resize2fs, so an image with none of them
