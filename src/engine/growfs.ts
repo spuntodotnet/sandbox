@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import { gunzipSync } from "node:zlib"
+import { FC_ARGS } from "./config"
 import { GROWFS_GZ_B64 } from "./growfs.bin"
 
 /**
@@ -32,18 +33,43 @@ export function checkGrowfs(b64 = GROWFS_GZ_B64, sha256 = GROWFS.sha256): string
 let checked: { why?: string } | undefined
 
 /**
- * The preamble, `""` when it is off. In the background, whatever happens in it: no boot waits for it nor fails with it.
- * The binary goes to /run/spunto (a tmpfs: nothing on the box's disk), its sum checked again there, and logs to the
- * bootstrap's log and the console: a line when it grew something or could not, with both sizes. One a box (a lock of
- * its own): a bootstrap started again finds it running.
+ * The init hands the whole bootstrap to `sh -c` as one argument, and Linux takes 131 071 bytes of one (MAX_ARG_STRLEN):
+ * past it, no bootstrap at all. What is left under it is for the busybox's preamble, which comes on top.
  */
-export function growfsOf(): string {
-  if (!growfsOn()) return ""
+const BOOTSTRAP_MAX = 120_000
+/** `--mmds-size-limit`: a store over it is refused, and the boot with it. */
+const MMDS_LIMIT = Number(FC_ARGS[FC_ARGS.indexOf("--mmds-size-limit") + 1])
+
+/**
+ * What a box gets of it: the preamble, before the caller's bootstrap, and the binary, at `/spunto/growfs` in MMDS (not
+ * in the script, which has the limit above). `bootstrap`: the script it joins; `size`: what the store holds without it.
+ * undefined: nothing to add. It never keeps a box from booting: no room in either, the box goes without, and it is said.
+ */
+export function growfsFor(handle: string, bootstrap: string, size: number): { preamble: string; data: string } | undefined {
+  if (!growfsOn()) return undefined
   if (!checked) {
     checked = { why: checkGrowfs() }
     if (checked.why) console.error(`[firecracker] growfs is not what was built, boxes boot without it: ${checked.why}`)
   }
-  if (checked.why) return ""
+  if (checked.why) return undefined
+  const preamble = growfsPreamble()
+  const data = GROWFS_GZ_B64.trim()
+  const full =
+    Buffer.byteLength(preamble + bootstrap) > BOOTSTRAP_MAX ? "its bootstrap"
+    : size + (data.length + preamble.length) * 1.4 + 65_536 > MMDS_LIMIT ? "its MMDS"
+    : undefined
+  if (!full) return { preamble, data }
+  console.error(`[firecracker] ${handle}: boots without growfs, no room for it in ${full}`)
+  return undefined
+}
+
+/**
+ * In the background, whatever happens in it: no boot waits for it nor fails with it. The binary goes to /run/spunto (a
+ * tmpfs: nothing on the box's disk), its sum checked again there, and logs to the bootstrap's log and the console: a
+ * line when it grew something or could not, with both sizes. One a box (a lock of its own): a bootstrap started again
+ * finds it running.
+ */
+export function growfsPreamble(sha256 = GROWFS.sha256): string {
   return [
     "# spunto growfs",
     "(",
@@ -51,13 +77,16 @@ export function growfsOf(): string {
     "D=/run/spunto",
     "F=$D/growfs",
     "$B mkdir -p $D",
-    `is() { [ "$($B sha256sum $1 2>/dev/null | $B cut -d' ' -f1)" = ${GROWFS.sha256} ]; }`,
-    "if ! is $F; then",
-    "  $B base64 -d << 'EOF_GROWFS' | $B gunzip > $F.new",
-    GROWFS_GZ_B64.trim(),
-    "EOF_GROWFS",
-    "  is $F.new && $B chmod 700 $F.new && $B mv -f $F.new $F || { echo \"[spunto-growfs] not started: it did not arrive whole\" | $B tee /dev/console; exit 0; }",
-    "fi",
+    `is() { [ "$($B sha256sum $1 2>/dev/null | $B cut -d' ' -f1)" = ${sha256} ]; }`,
+    "body() { $B tr -d '\\r' | $B sed '1,/^$/d'; }",
+    "for i in 1 2 3; do",
+    "  is $F && break",
+    "  t=$(printf 'PUT /latest/api/token HTTP/1.0\\r\\nX-metadata-token-ttl-seconds: 60\\r\\n\\r\\n' | $B timeout 2 $B nc 169.254.169.254 80 | body)",
+    "  printf 'GET /spunto/growfs HTTP/1.0\\r\\nX-metadata-token: %s\\r\\n\\r\\n' \"$t\" | $B timeout 10 $B nc 169.254.169.254 80 | body | $B base64 -d | $B gunzip > $F.new",
+    "  is $F.new && $B chmod 700 $F.new && $B mv -f $F.new $F && break",
+    "  $B sleep 1",
+    "done",
+    'is $F || { echo "[spunto-growfs] not started: it did not arrive whole" | $B tee /dev/console; exit 0; }',
     "exec $F watch",
     ") < /dev/null >> /var/log/spunto-bootstrap.log 2>&1 &",
     "",

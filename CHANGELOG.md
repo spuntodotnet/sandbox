@@ -8,8 +8,9 @@
   built reproducibly, carried by the engine) now asks the guest's kernel for it, at the boot and each time a disk is
   resized: the system disk and every volume, while they are mounted, never down. The boxes there are get it at their
   next cold boot; one resumed from its memory, at the cold boot after. It holds no boot back: a line of the box's
-  console says what it grew, or could not, with both sizes. `SPUNTO_FC_GUEST_GROWFS=0` turns it off. No image is
-  unpacked again.
+  console says what it grew, or could not, with both sizes. `SPUNTO_FC_GUEST_GROWFS=0` turns it off. A box whose
+  own bootstrap is close to the longest the guest can start (over about 118 kB) goes without, with a line in the
+  journal. No image is unpacked again.
 - **Destroying a box left out of the busybox list no longer stops the others from getting it.** A `!<id>` in
   `/var/lib/spunto-fc/guest-busybox` that is no box here is ignored, with a `WARNING` in the journal; it refused the
   whole list. A typo there leaves nobody out, so read the journal after changing the list. A line that is not an id
