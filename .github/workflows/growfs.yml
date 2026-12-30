@@ -1,0 +1,29 @@
+name: Guest growfs
+
+# The boxes' growfs (growfs/), built reproducibly: every build must give exactly the sha256 of growfs/growfs.sha256 and
+# the bytes the engine carries (src/engine/growfs.bin.ts). Nothing is published: it is in the engine.
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - growfs/**
+      - src/engine/growfs.bin.ts
+      - .github/workflows/growfs.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build (reproducible)
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: growfs/build.sh "$RUNNER_TEMP/out"
+      - name: Same bytes as the pinned sha256, and as the engine's
+        run: |
+          diff -u growfs/growfs.sha256 "$RUNNER_TEMP/out/growfs.sha256"
+          sed -n '/`$/,/^`$/p' src/engine/growfs.bin.ts | sed '1d;$d' | base64 -d | gunzip | cmp - "$RUNNER_TEMP/out/growfs"

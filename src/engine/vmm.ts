@@ -13,6 +13,7 @@ import { Snapshot, Vm, reg, save } from "./registry"
 import { dev, ds } from "./zfs"
 import { devicesOf, drivesOf, preambleOf } from "./volumes"
 import { busyboxFor } from "./busybox"
+import { growfsFor } from "./growfs"
 import { clockSyncOf } from "./clock"
 import { idleReclaimOf } from "./reclaim"
 import { stopReasonOf, type StopReason } from "./oom"
@@ -192,9 +193,12 @@ export function mmdsData(vm: Vm, opts: { resume?: boolean; reidentify?: boolean 
     .join("\n")
   const boot = opts.resume === undefined && !opts.reidentify
   const extra = guestData?.(boot ? "boot" : "load", vm.handle)
-  const bootstrap = clockSyncOf() + preambleOf(vm) + idleReclaimOf() + vm.bootstrap
+  const before = clockSyncOf() + preambleOf(vm)
+  const after = idleReclaimOf() + vm.bootstrap
+  const growfs = growfsFor(vm.handle, before + after, JSON.stringify([extra, env, before, after]).length * 1.4)
+  const bootstrap = before + (growfs?.preamble ?? "") + after
   // At a cold boot only: a load finds its programs running, and its bootstrap is not started again.
-  const busybox = boot ? busyboxFor(vm, JSON.stringify([extra, env, bootstrap]).length * 1.4) : undefined
+  const busybox = boot ? busyboxFor(vm, JSON.stringify([extra, env, bootstrap, growfs?.data]).length * 1.4) : undefined
   return {
     ...(extra ? { sandbox: extra } : {}),
     spunto: {
@@ -204,6 +208,7 @@ export function mmdsData(vm: Vm, opts: { resume?: boolean; reidentify?: boolean 
       env: Buffer.from(`${env}\n`).toString("base64"),
       bootstrap: Buffer.from((busybox?.preamble ?? "") + bootstrap).toString("base64"),
       ...(busybox ? { busybox: busybox.data } : {}),
+      ...(growfs ? { growfs: growfs.data } : {}),
       ...(opts.reidentify ? { resume: "reidentify" } : opts.resume ? { resume: "reconnect" } : {}),
     },
   }
