@@ -418,6 +418,55 @@ describe("Firecracker backend â€” pause keeps the RAM, stop drops it (RFC 0039 Â
     host.api.length = 0
   }
 
+  it("a pause cut by the end of the daemon, wherever it was, is finished by the next one: the RAM is loaded, never lost", async () => {
+    running()
+    host.active.add(unit)
+    // What each command of the pause finds: the registry on the disk, and whether the VMM is there.
+    const cuts: { line: string; registry: string; active: boolean }[] = []
+    const cut = (line: string) => cuts.push({ line, registry: readFileSync(join(STATE, "registry.json"), "utf8"), active: host.active.has(unit) })
+    host.onCommand = cut
+    await fc.pause({ handle })
+    await until(async () => registry().vms[handle].state === "stopped")
+    host.onCommand = null
+    const pausing = cuts.filter((c) => JSON.parse(c.registry).vms[handle].state === "stopping")
+    const gone = pausing.filter((c) => c.line.includes(`systemctl stop ${unit}`))
+    expect(gone.length).toBeGreaterThan(0)
+    // The same, once the VMM has gone.
+    for (const c of [...pausing, ...gone.map((c) => ({ ...c, active: false }))]) {
+      writeFileSync(join(STATE, "registry.json"), c.registry)
+      if (c.active) host.active.add(unit)
+      else host.active.delete(unit)
+      _test.restart()
+      host.api.length = 0
+      await fc.start({ handle })
+      expect([loads(), boots()], `${c.line} (VMM ${c.active ? "there" : "gone"})`).toEqual([1, 0])
+      expect(registry().vms[handle].snapshot.loadable).toBe(false)
+    }
+  })
+
+  it("a destroy that keeps the volumes, after a pause saved but not finished, never leaves that RAM loadable while the box runs", async () => {
+    running()
+    host.active.add(unit)
+    let saved = ""
+    host.onCommand = (line) => { if (line.includes(`systemctl stop ${unit}`)) saved ||= readFileSync(join(STATE, "registry.json"), "utf8") }
+    await fc.pause({ handle })
+    await until(async () => registry().vms[handle].state === "stopped")
+    expect(JSON.parse(saved).vms[handle].snapshot.loadable).toBe(true)
+    const cut = JSON.parse(saved)
+    Object.assign(cut.vms[handle], { state: "destroying", keepVolumes: true })
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify(cut))
+    host.active.add(unit)
+    _test.restart()
+    const seen: boolean[] = []
+    host.onApi = (_vmm, path) => { if (path === "/actions") seen.push(registry().vms[handle]?.snapshot?.loadable); return undefined }
+    // The host is set up at the first operation: the destroy is taken up then.
+    await fc.start({ handle }).catch(() => {})
+    await until(async () => !registry().vms[handle])
+    host.onApi = null
+    host.onCommand = null
+    expect(seen).toEqual([false])
+  })
+
   it("a stop shuts the guest down cleanly and keeps no RAM: the next start boots", async () => {
     running()
     host.active.add(unit)

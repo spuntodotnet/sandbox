@@ -255,6 +255,11 @@ export const cleanShutdown = stepOf("vmm.clean_shutdown", (vm: Vm) => ({ "sandbo
       return
     }
   }
+  // It runs again below, and its disk moves past the RAM a pause may just have saved (`saveRam`).
+  if (canLoad(vm.snapshot)) {
+    vm.snapshot!.loadable = false
+    save()
+  }
   try {
     // One the pool panic holds too (it is no longer `running`: the panic lets go of it): a paused guest cannot shut down.
     await fc(vm.handle, "PATCH", "/vm", { state: "Resumed" }).catch(() => {})
@@ -514,8 +519,11 @@ export const saveRam = stepOf("vmm.save_ram", (vm: Vm) => ({ "sandbox.handle": v
   renameSync(`${vmstate}.new`, vmstate)
   // On disk before it is called loadable.
   await commitMem()
-  await stopVmm(vm.handle)
+  // And said so in the registry before the VMM goes: a daemon that stopped right after it left a box with no VMM and no
+  // word of its RAM, which then booted from the disk, its processes lost (BUG-133). `finishStop` ends such a pause.
   vm.snapshot = { vmstate, mem, own: true, loadable: true, kernel: vm.kernel, at: new Date().toISOString() }
+  save()
+  await stopVmm(vm.handle)
   vm.timings = { ...vm.timings, pauseMs: tPause, stopRamMs: ramMs, [`stop${kind}Ms`]: ms(t0) }
   console.log(`[firecracker] ${vm.handle}: ${kind} snapshot in ${ms(t0)} ms (RAM written in ${ramMs} ms)`)
 })
@@ -542,8 +550,10 @@ export async function finishStop(vm: Vm) {
     return
   }
   try {
+    // Its RAM is saved, whole: a daemon before this one said so, and stopped before the end. Never said of a box that runs.
+    if (canLoad(vm.snapshot)) await stopVmm(vm.handle)
     // A VMM already gone (OOM, crash): nothing to save, and its last RAM no longer matches the disk.
-    if (await unitActive(vm.handle)) await saveRam(vm)
+    else if (await unitActive(vm.handle)) await saveRam(vm)
   } catch (err) {
     // The RAM is not kept (no room for it, a failed write or merge): a clean shutdown, so that the
     // disk has what the guest's page cache held — powered off, never a box whose disk lost writes.
