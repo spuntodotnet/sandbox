@@ -177,6 +177,19 @@ if [ -n "$V" ]; then
   printf '# Spunto Sandbox: no nested virtualization on a host of microVMs.\noptions %s nested=0\n' $M > /etc/modprobe.d/spunto-kvm-nested.conf
 fi
 
+# ── The journal: a sandbox's console goes there, and each one runs as a user of its own ──
+# journald then opens a file per sandbox, and keeps 100 files at most, those in use included: past some
+# 100 sandboxes, everything older than the last rotation was deleted. One file for all, and more of them
+# (SystemMaxUse still bounds the disk they take). Remove the file and restart systemd-journald to undo.
+JD=/etc/systemd/journald.conf.d/50-spunto-sandbox.conf
+JC='[Journal]
+SplitMode=none
+SystemMaxFiles=1000'
+if [ "$(cat "$JD" 2>/dev/null)" != "$JC" ]; then
+  mkdir -p "${JD%/*}" && printf '%s\n' "$JC" > "$JD"
+  systemctl restart systemd-journald.service || true
+fi
+
 # ── Who may use it: root, and the spunto-sandbox group ───────────────────────
 getent group spunto-sandbox >/dev/null 2>&1 || groupadd --system spunto-sandbox
 [ -z "${SUDO_USER:-}" ] || [ "$SUDO_USER" = root ] || usermod -aG spunto-sandbox "$SUDO_USER"

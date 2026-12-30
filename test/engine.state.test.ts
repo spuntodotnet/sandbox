@@ -63,6 +63,7 @@ const host = vi.hoisted(() => {
     /** zvol sizes in bytes (`zfs set volsize`), 10 GiB for one never set (an image's clone). */
     volsizes: new Map<string, number>(),
     /** What the pool has left, in bytes — or what `zfs get` answers instead of a number. */
+    systemd: 255,
     poolFree: (500 * 1024 ** 3) as number | string,
     /** What the pool holds (`used`): 0 is not known, only the fixed reserve applies. */
     poolUsed: 0,
@@ -242,6 +243,7 @@ vi.mock("node:child_process", async (orig) => {
     if (cmd === "zfs" && args[0] === "list" && args.includes("createtxg")) out = host.snapClones.get(last) ?? ""
     if (cmd === "zfs" && args[0] === "list" && args.includes("snapshot") && args.includes("name") && !args.includes("createtxg")) out = host.snapNames.get(last) ?? ""
     if (cmd === "zfs" && args[0] === "set" && args[1]!.startsWith("volsize=")) host.volsizes.set(args[2]!, Number(args[1]!.slice(8)))
+    if (cmd === "systemctl" && args[0] === "--version") out = `systemd ${host.systemd} (${host.systemd}.4-1ubuntu8)\n+PAM\n`
     if (cmd === "systemctl" && args[0] === "show" && args[1] === "vms.slice") out = `MemoryMax=${host.slice.max}\nMemoryCurrent=${host.slice.current}\nControlGroup=/vms.slice\n`
     if (cmd === "systemctl" && args[0] === "show" && args.includes("ControlGroup") && args[1] !== "vms.slice") {
       out = args.filter((a) => a.endsWith(".service")).map((u) => `Id=${u}\n${host.active.has(u.replace(/\.service$/, "")) ? `ControlGroup=/vms.slice/${u}\n` : "ControlGroup=\n"}`).join("\n")
@@ -1414,6 +1416,27 @@ describe("Firecracker backend — memory (RFC 0039 § 15)", () => {
     const spawn = host.commands.find((c) => c.startsWith("systemd-run") && c.includes(`--unit=spunto-fc-${h}`))!
     expect(spawn).toContain(`ExecStopPost=${STATE}/exited.sh ${process.env.SPUNTO_FC_RUN}/${h}.exit`)
     expect(readFileSync(join(STATE, "exited.sh"), "utf8")).toContain("$SERVICE_RESULT")
+  })
+
+  it("keeps the init's empty line about vdb out of the journal, where systemd knows how to (253)", async () => {
+    const { forgetSystemdVersion } = await import("../src/engine/vmm")
+    const h = "sbx-lf"
+    try {
+      for (const [version, filtered] of [[255, true], [253, true], [252, false]] as const) {
+        host.systemd = version
+        forgetSystemdVersion()
+        writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: { [h]: vm(h, 22) }, templates: {}, images: {} }))
+        _test.restart()
+        host.commands.length = 0
+        host.active.delete(`spunto-fc-${h}`)
+        await fc.start({ handle: h })
+        const spawn = host.commands.find((c) => c.startsWith("systemd-run") && c.includes(`--unit=spunto-fc-${h}`))!
+        expect(spawn.includes("-p LogFilterPatterns=~can't open /sys/class/block/vdb/size: no such file")).toBe(filtered)
+      }
+    } finally {
+      host.systemd = 255
+      forgetSystemdVersion()
+    }
   })
 
   it("a manual kill -9 is an error without a reason; a stop, a pause or a destroy asked for never says oom_killed, even when systemd ends the VMM by SIGKILL", async () => {
