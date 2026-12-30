@@ -50,13 +50,13 @@ done
 echo; echo "## Disk space given back to the pool (discard + fstrim)"
 name=e2e-disk; sbx rm "$name" >/dev/null 2>&1
 sbx run ubuntu:24.04 --name "$name" -- true >/dev/null 2>&1
-id=$(idof "$name"); ws="default/spunto/ws/$id"
-used() { zfs get -Hp -o value referenced "$ws" 2>/dev/null | awk '{printf "%d", $1/1048576}'; }
-echo "discard_max_bytes in the guest: $(sbx exec "$name" -- cat /sys/block/vdb/queue/discard_max_bytes 2>/dev/null)"
+id=$(idof "$name"); root="default/spunto/vms/sbx-$id-root"
+used() { zfs get -Hp -o value referenced "$root" 2>/dev/null | awk '{printf "%d", $1/1048576}'; }
+echo "discard_max_bytes in the guest: $(sbx exec "$name" -- cat /sys/block/vda/queue/discard_max_bytes 2>/dev/null)"
 a=$(used)
-sbx exec "$name" -- sh -c 'dd if=/dev/urandom of=/workspace/big bs=1M count=2048 2>/dev/null; sync'; b=$(used)
-sbx exec "$name" -- sh -c 'rm /workspace/big; sync; fstrim -v /workspace'; sleep 5; c=$(used)
-echo "| zvol referenced | empty | after 2 GB written | after rm + fstrim |"; echo "|---|---|---|---|"; echo "| $ws | ${a} MB | ${b} MB | ${c} MB |"
+sbx exec "$name" -- sh -c 'dd if=/dev/urandom of=/root/big bs=1M count=2048 2>/dev/null; sync'; b=$(used)
+sbx exec "$name" -- sh -c 'rm /root/big; sync; fstrim -v /'; sleep 5; c=$(used)
+echo "| zvol referenced | empty | after 2 GB written | after rm + fstrim |"; echo "|---|---|---|---|"; echo "| $root | ${a} MB | ${b} MB | ${c} MB |"
 sbx rm "$name" >/dev/null 2>&1
 
 # Idle reclaim of the page cache (SPUNTO_FC_IDLE_RECLAIM). Only meaningful when the daemon of THIS machine runs with

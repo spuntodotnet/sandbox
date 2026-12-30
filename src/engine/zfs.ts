@@ -27,6 +27,15 @@ export function scratchOf(handle: string) {
 }
 export const dev = (dataset: string) => `${ZVOL}/${dataset}`
 export const exists = (dataset: string) => ok(run("zfs", ["list", "-H", "-o", "name", dataset]))
+/** `exists`, but a `zfs` that could not answer throws: for a caller that would take "no" for "there is no data here". */
+export const held = (dataset: string) =>
+  run("zfs", ["list", "-H", "-o", "name", dataset]).then(
+    () => true,
+    (err: Error) => {
+      if (/dataset does not exist/.test(err.message)) return false
+      throw err
+    },
+  )
 export const volsizeOf = async (dataset: string) => Number((await run("zfs", ["get", "-Hp", "-o", "value", "volsize", dataset])).trim()) || 0
 
 /**

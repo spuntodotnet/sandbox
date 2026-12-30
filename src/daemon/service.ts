@@ -75,7 +75,7 @@ export type CreateRequest = {
   size?: string
   /** Overrides of the size's CPU, memory and system disk, within the machine's `limits` (`GET /v1/sizes`). */
   resources?: Resources
-  /** Data disks: `[{ name, size (GiB), mount, persist? }]`; absent: the implicit /workspace, `[]`: the system disk alone. */
+  /** Data disks: `[{ name, size (GiB), mount, persist? }]`; absent or `[]`: the system disk alone. */
   volumes?: VolumeInput[]
   env?: Record<string, string>
   labels?: Record<string, string>
