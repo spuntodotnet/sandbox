@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.3
 
 - **A box that has used all of its RAM and writes a lot to its disk is no longer killed.** The host's cache of its
   writes counts in the limit of its unit (its RAM and 256 MB), and there was nothing below that limit to slow it down.
