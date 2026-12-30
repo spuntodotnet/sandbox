@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { beforeEach, expect, it, vi } from "vitest"
 
 const dir = vi.hoisted(() => (process.env.SPUNTO_FC_STATE = `${process.env.TMPDIR ?? "/tmp"}/sbx-registry-${process.pid}`))
@@ -49,4 +49,14 @@ it("keeps the registry of the save before beside it, readable by root alone", ()
   expect(at(registryFile())).toEqual(["sbx-a", "sbx-b"])
   expect(at(`${registryFile()}.prev`)).toEqual(["sbx-a"])
   expect(statSync(`${registryFile()}.prev`).mode & 0o777).toBe(0o600)
+})
+
+it("a registry that has gone, its .prev still there, is no new machine", () => {
+  save()
+  save()
+  rmSync(registryFile())
+  resetRegistry()
+  expect(reg).toThrow(/cannot be read \(ENOENT\).*registry\.json\.prev/)
+  expect(save).toThrow(/cannot be read/)
+  expect(existsSync(registryFile())).toBe(false)
 })
