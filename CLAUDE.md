@@ -86,7 +86,8 @@ service `sandbox-docs`, `env` always `production`. Nothing in the code: the cons
 service, which `docs/lib/server.ts` reads. The page fetches `GET /o2/config` (the token and the application; 204 without the variables:
 locally, on a worker, under `vite dev`, nothing is sent), then writes to `/o2/rum/v1/<org>/<stream>` on the site
 itself, relayed to `https://<SPUNTO_RUM_SITE>/rum/…` by `docs/lib/server.ts` with the browser's `Origin`: the gate takes the token only from the service's addresses
-(sandbox.spunto.net, its `*.cloud.spunto.net` host), 403 otherwise. No geolocation (no visitor's address is sent).
+(sandbox.spunto.net, its `*.cloud.spunto.net` host), 403 otherwise. The visitor's address goes with it (`X-Client-IP`, written by Spunto Cloud's proxy; never
+`X-Forwarded-For`, which a visitor can write, nor a cookie), kept as it is, to place the visits.
 
 ## Releases
 
