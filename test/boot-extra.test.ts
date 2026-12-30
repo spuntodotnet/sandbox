@@ -16,7 +16,7 @@ describe("a box's boot extra", () => {
     const src = bootExtraPreamble(script).replaceAll("/.spunto/busybox", `${dir}/bb`).replaceAll("/run/spunto", `${dir}/run`)
       .replaceAll("/dev/console", `${dir}/console`).replaceAll("/var/log/spunto-bootstrap.log", `${dir}/log`)
       .replaceAll(`> ${dir}/console`, `>> ${dir}/console`)
-    const run = () => execFileSync("sh", ["-c", `${src}echo bootstrap`], { encoding: "utf8", timeout: 10_000, env: { ...process.env, OUT: join(dir, "out") } })
+    const run = () => execFileSync("sh", ["-c", `${src}echo bootstrap`], { encoding: "utf8", timeout: 10_000, env: { ...process.env, B: "box", D: "box", S: "box", OUT: join(dir, "out") } })
     const read = (f: string) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), "utf8") : "")
     const until = async (fn: () => boolean) => { for (let i = 0; i < 200 && !fn(); i++) await new Promise((r) => setTimeout(r, 10)); expect(fn()).toBe(true) }
     return { run, read, until, exited: () => until(() => read("console").includes("exited")) }
@@ -34,6 +34,13 @@ describe("a box's boot extra", () => {
     expect(b.run()).toBe("bootstrap\n")
     await new Promise((r) => setTimeout(r, 200))
     expect(b.read("log")).toBe("said\n")
+  })
+
+  it("gives the script the box's own env, whatever its names", async () => {
+    const b = box('echo "$B $D $S" > "$OUT"')
+    b.run()
+    await b.exited()
+    expect(b.read("out")).toBe("box box box\n")
   })
 
   it("never holds the bootstrap back: a script that does not parse, one that does not end", async () => {

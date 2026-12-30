@@ -52,6 +52,8 @@ export type Vm = {
   bootstrap: string
   /** `setBootExtra`: a script run beside `bootstrap` at each cold boot. */
   bootExtra?: string
+  /** Its RAM was started with some of its env in the bootstrap rather than in the env file (guest-env.ts). */
+  envMoved?: boolean
   /** Set while the pool panic holds the box paused (`panic.ts`): survives a restart of the daemon, so the box is resumed. */
   frozenAt?: string
   /** `destroying` stays in the registry until the disks are gone: a failure is seen, and retried at the next start. */

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **A box whose env has a variable named `B` or `SH` starts.** The guest's init has variables of these names, and the
+  box's took their place: it was `running` with its bootstrap never started. `AGENTPID`, `AGENTSIG` and `RESUMED` sent
+  the agent's files elsewhere, and an `IFS` with a `/` kept an image without a shell from starting. Programs in the box
+  get the values as given (but `IFS`, which no shell takes from its environment). The init is not changed: no image is
+  unpacked again, and a box already there is fixed at its next cold boot (not at a resume from a pause).
+- What launches the guest agent (`sandboxd`) and the script of `setBootExtra` no longer changes a variable of the box's
+  env that has the name of one of its own (`B`, `D`, `S`, `v`…). For `sandboxd`, in the boxes made from now on.
+
 ## 0.8.0
 
 - **A box deleted for good takes its volumes with it, even when the box itself is gone already.** A rebuild destroys
