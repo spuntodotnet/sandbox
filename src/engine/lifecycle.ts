@@ -206,6 +206,9 @@ export async function createInBackground(vm: Vm, input: CreateInput) {
     vm.error = err instanceof Error ? err.message : String(err)
     save()
     console.error(`[firecracker] create ${vm.handle} failed:`, err)
+    // What it started goes now, not at the box's next create: nothing will use it. Its network stays its own, in the
+    // registry, until `removeVm`.
+    if (vm.state === "error") await stopVmm(vm.handle).catch(() => {})
   }
 }
 

@@ -15,6 +15,12 @@
   says the sizes, now on a full pool too.
 - **A create is refused when ZFS cannot say whether the box's `/workspace` is on the machine**, rather than made
   without it.
+- **Two creates of one box at once make one box.** Both passed the check that the box is not there; the second took
+  the first's place, failed on its disk (`dataset is busy`), and left the first's VMM running, known to nobody, on a
+  network the engine then gave to another box, whose create failed. The same create twice now has one answer, that box.
+  One that asks for another image is refused, while that box is made and after: it used to be answered as done. The
+  same goes for two builds of one recipe.
+- **A create that fails stops what it started** at once, rather than at the next create or destroy of the box.
 
 ## 0.6.16
 

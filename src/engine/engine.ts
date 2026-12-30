@@ -41,6 +41,19 @@ const resourceAttrs = (r: unknown) => {
   return { ...(x.cpus != null ? { "sandbox.cpus": Number(x.cpus) } : {}), ...(x.memoryMib != null ? { "sandbox.memory_mib": Number(x.memoryMib) } : {}), ...(x.diskGb != null ? { "sandbox.disk_gb": Number(x.diskGb) } : {}) }
 }
 
+/**
+ * The same create again (the platform retries one whose answer it did not get: a daemon restarting, a call out of
+ * time): true, the box is made or being made. Another one under the same handle is refused: answered as done, its
+ * caller would take the box there is for the image it asked.
+ */
+function madeAlready(handle: string, input: { image: string; previousHandle?: string }): boolean {
+  const vm = reg().vms[handle]
+  if (!vm || vm.state === "error" || vm.state === "destroying") return false
+  if (input.previousHandle) throw new SandboxError(`${handle} already exists`, "invalid")
+  if (vm.image !== input.image) throw new SandboxError(`${handle} already exists, made from ${vm.image}: destroy it first`, "invalid")
+  return true
+}
+
 /** What `volumes` asks of a create: checked, and not with a template (its disks are its own). */
 async function volumesFor(input: { sandboxId: string; volumes?: unknown; from?: string }) {
   const { from } = input
@@ -85,14 +98,10 @@ export const engine: Engine = {
     const about = { "sandbox.id": input.sandboxId, "sandbox.handle": handle, "sandbox.image": input.image, ...(input.size ? { "sandbox.size": input.size } : {}), ...resourceAttrs(input.resources), ...(Array.isArray(input.volumes) ? { "sandbox.volumes": input.volumes.length } : {}), ...(input.from ? { "sandbox.from": input.from } : {}) }
     return op("create", about, async (span) => {
       await ensureHost()
-      const existing = reg().vms[handle]
-      // The same create again (the platform retries one whose answer it did not get — a daemon
-      // restarting, a call out of time): the box it already made.
-      if (existing && existing.state !== "error" && existing.state !== "destroying" && !input.previousHandle) {
+      if (madeAlready(handle, input)) {
         span.setAttribute("sandbox.create.repeated", true)
         return { handle }
       }
-      if (existing && existing.state !== "error" && existing.state !== "destroying") throw new SandboxError(`${handle} already exists`, "invalid")
       // Checked now, the caller's mistake its answer; used in the background, kept nowhere (not in `vm`).
       const registryAuth = checkRegistryAuth(input.image, input.registryAuth)
       const size = sizeOf(input.size).id
@@ -102,6 +111,14 @@ export const engine: Engine = {
       await assertPoolRoom({ reuse: await hasDisksHere(input.sandboxId, volumes) })
       // A copy takes the size of what it is a copy of.
       await assertMemoryRoom((input.from && reg().templates[input.from]?.size) || size, handle, memoryOf(resources, input.from))
+      // Again, after all that was awaited: another create of this box may have come through meanwhile. Two in the
+      // registry's one place left the first's VMM running, known to nobody, on the disk the second wanted ("dataset is
+      // busy") and on a network then given to another box (2026-12-30). Nothing is awaited from here to `save()`.
+      if (madeAlready(handle, input)) {
+        span.setAttribute("sandbox.create.repeated", true)
+        return { handle }
+      }
+      const existing = reg().vms[handle]
       if (existing?.state === "error") detached(() => void removeVm(existing, true).catch(() => {}))
       // Behind a destroy still running (a rebuild): `serial` below waits for it, disks and network.
       const vm: Vm = {
@@ -282,6 +299,9 @@ export const engine: Engine = {
         // A builder is a box too: refused now, not failed in the background with the pool a little fuller.
         await assertPoolRoom()
         await assertMemoryRoom(sizeOf(input.size).id, ref)
+      }
+      // Asked again after what was awaited, as a create: the same build may have come twice at once.
+      if (!reg().builds[ref]) {
         const b: Build = {
           ref,
           buildId: input.buildId,

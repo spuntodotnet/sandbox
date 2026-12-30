@@ -212,7 +212,13 @@ export type AsyncTrace = { asyncTraceId?: string }
  * a trace of its own (`AsyncTrace`) — the « Traces » page of the docs (Spunto CMS, « Doc Sandbox »).
  */
 export type Engine = {
-  /** Make a box: answers at once, `describe` says `creating` (and the step) until it runs. */
+  /**
+   * Make a box: answers at once, `describe` says `creating` (and the step) until it runs.
+   *
+   * Asked again for the same `sandboxId` and image, it answers the box already there, **as the first call
+   * made it**: the `env` and the `bootstrap` of the second are not applied. A caller that puts a new token in
+   * `env` at each call must keep the first one valid, or `destroy` the box before. Another image is refused (`invalid`).
+   */
   create(input: CreateInput): Promise<{ handle: string; ignoredFrom?: string } & AsyncTrace>
   /**
    * What `create` would answer about room (the pool's, the memory's), without making anything: `{ ok: true }`
