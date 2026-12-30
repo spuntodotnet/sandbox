@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Destroying a box left out of the busybox list no longer stops the others from getting it.** A `!<id>` in
+  `/var/lib/spunto-fc/guest-busybox` that is no box here is ignored, with a `WARNING` in the journal; it refused the
+  whole list. A typo there leaves nobody out, so read the journal after changing the list. A line that is not an id
+  still refuses all of it.
+
 ## 0.6.14
 
 - **A box's own busybox can be brought up to date.** The one in `/.spunto/busybox` is what `wget https://…` is in an image

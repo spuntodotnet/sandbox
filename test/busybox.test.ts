@@ -22,7 +22,7 @@ const box = (id: string) => ({ handle: `sbx-${id}`, sandboxId: id, name: id, siz
 const [a, b, c] = [box("one"), box("two"), box("three")]
 
 describe("the boxes' busybox: who gets it", () => {
-  const who = (text: string) => { const l = readBusyboxList(text, [a, b, c]); return { gets: [a, b, c].filter(l.gets).map((v) => v.sandboxId), error: l.error, unknown: l.unknown } }
+  const who = (text: string) => { const l = readBusyboxList(text, [a, b, c]); return { gets: [a, b, c].filter(l.gets).map((v) => v.sandboxId), error: l.error, unknown: l.unknown, out: l.unknownOut } }
 
   it("pins what busybox/ builds: its version and its sha256", () => {
     const dir = join(__dirname, "../busybox")
@@ -32,7 +32,7 @@ describe("the boxes' busybox: who gets it", () => {
   })
 
   it("is those named, or all but those left out", () => {
-    expect(who("")).toEqual({ gets: [], error: undefined, unknown: [] })
+    expect(who("")).toEqual({ gets: [], error: undefined, unknown: [], out: [] })
     expect(who("# nobody yet\n\n")).toMatchObject({ gets: [], error: undefined })
     expect(who("one\nsbx-three # by its handle\r\n")).toMatchObject({ gets: ["one", "three"], error: undefined })
     expect(who("*")).toMatchObject({ gets: ["one", "two", "three"] })
@@ -41,13 +41,20 @@ describe("the boxes' busybox: who gets it", () => {
     expect(who("one\nfour")).toMatchObject({ gets: ["one"], unknown: ["four"] })
   })
 
+  it("goes on without a `!<id>` no box answers to, and says which: a box left out may be destroyed", () => {
+    expect(who("*\n!two\n!gone")).toEqual({ gets: ["one", "three"], error: undefined, unknown: [], out: ["gone"] })
+    expect(who("one\nfour\n!gone")).toEqual({ gets: ["one"], error: undefined, unknown: ["four"], out: ["gone"] })
+    expect(who("*\n!TWO")).toMatchObject({ gets: ["one", "two", "three"], out: ["TWO"] })
+    expect(who("*\n!gone\n!!two")).toMatchObject({ gets: [], out: [] }) // a mistake still refuses it all
+  })
+
   it("is nobody when the list has a mistake, `*` or not", () => {
-    for (const bad of ["*\n!tow", "one\n!tow", "*\n! two", "*\n!", "*\n!!two", "*\n-two", "*\n!two !three", "*, !two", "* !two", "**", "all\n!*", "*\nnot two", "!two,!three\n*", "*\n!TWO", "*\n\u0000", "*\n!two\ufffd"]) {
+    for (const bad of ["*\n! two", "*\n!", "*\n!!two", "*\n-two", "*\n!two !three", "*, !two", "* !two", "**", "all\n!*", "*\nnot two", "!two,!three\n*", "*\n\u0000", "*\n!two\ufffd"]) {
       const l = who(bad)
       expect(l.gets, bad).toEqual([])
       expect(l.error, bad).toBeTruthy()
     }
-    expect(who("*\n!tow").error).toContain('"tow"')
+    expect(who("*\nnot two").error).toContain('line 2 is not a box\'s id')
   })
 
   describe("on the host", () => {
@@ -88,10 +95,20 @@ describe("the boxes' busybox: who gets it", () => {
       expect(errors).toHaveLength(1)
       expect(errors[0]).toContain("cannot be read, no box gets a new busybox")
       rmSync(GUEST_BUSYBOX_LIST, { recursive: true })
-      list("*\n!tow\n")
+      list("*\n!!two\n")
       expect([getsBusybox(a), getsBusybox(b), getsBusybox(c)]).toEqual([false, false, false])
       expect(errors).toHaveLength(2)
-      expect(errors[1]).toMatch(/is refused, no box gets a new busybox: no box here is "tow"/)
+      expect(errors[1]).toMatch(/is refused, no box gets a new busybox: line 2 is not a box's id/)
+      list("*\n!two\n!gone\nfour\n")
+      expect([getsBusybox(a), getsBusybox(b), getsBusybox(c)]).toEqual([true, false, true])
+      expect(errors).toHaveLength(3)
+      expect(errors[2]).toMatch(/WARNING .* leaves out "gone", no box here: ignored .*; .*no box here is "four"/)
+      // The box left out goes: the others still get it, and that is said.
+      delete reg().vms[b.handle]
+      expect([getsBusybox(a), getsBusybox(c)]).toEqual([true, true])
+      expect(errors).toHaveLength(4)
+      expect(errors[3]).toContain('leaves out "two", "gone"')
+      reg().vms[b.handle] = b
       list("*\n!two\n")
       expect([getsBusybox(a), getsBusybox(b), getsBusybox(c)]).toEqual([true, false, true])
       process.env.SPUNTO_FC_GUEST_BUSYBOX = "0"

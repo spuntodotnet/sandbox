@@ -32,11 +32,12 @@ export const guestBusyboxOn = () => process.env.SPUNTO_FC_GUEST_BUSYBOX !== "0"
 type Known = Pick<Vm, "handle" | "sandboxId">
 /**
  * Who gets it, from the list: a handle or a sandbox id per line, `*` for every box, `!<id>` for never (it wins over the
- * rest), `#` for a comment. Strict: a line that is none of these, or a `!<id>` no box here answers to (a typo would
- * let through the very box it was to protect), refuses the whole list. An id alone that no box answers to is only said.
+ * rest), `#` for a comment. Strict: a line that is none of these refuses the whole list. An id no box here answers to
+ * is only said, `!<id>` too: refusing for one would take the new busybox from every new box the day a box left out is
+ * destroyed. The price is that a typo in a `!<id>` leaves nobody out, so what is said names it apart.
  */
-export function readBusyboxList(text: string, known: Known[]): { gets: (vm: Known) => boolean; error?: string; unknown: string[] } {
-  const nobody = (error: string) => ({ gets: () => false, error, unknown: [] })
+export function readBusyboxList(text: string, known: Known[]): { gets: (vm: Known) => boolean; error?: string; unknown: string[]; unknownOut: string[] } {
+  const nobody = (error: string) => ({ gets: () => false, error, unknown: [], unknownOut: [] })
   const is = (id: string) => (vm: Known) => vm.handle === id || vm.sandboxId === id
   const yes: string[] = []
   const no: string[] = []
@@ -48,11 +49,11 @@ export function readBusyboxList(text: string, known: Known[]): { gets: (vm: Know
     else if (/^!?[A-Za-z0-9][A-Za-z0-9_-]*$/.test(line)) (line[0] === "!" ? no : yes).push(line.replace("!", ""))
     else return nobody(`line ${i + 1} is not a box's id, "!" and an id, or "*": ${JSON.stringify(line.slice(0, 80))}`)
   }
-  const missing = no.filter((id) => !known.some(is(id)))
-  if (missing.length) return nobody(`no box here is ${missing.map((id) => `"${id}"`).join(", ")}, which it leaves out (a typo? a box destroyed since?)`)
+  const strangers = (ids: string[]) => ids.filter((id) => !known.some(is(id)))
   return {
     gets: (vm) => !no.some((id) => is(id)(vm)) && (all || yes.some((id) => is(id)(vm))),
-    unknown: yes.filter((id) => !known.some(is(id))),
+    unknown: strangers(yes),
+    unknownOut: strangers(no),
   }
 }
 
@@ -76,10 +77,14 @@ export function getsBusybox(vm: Known): boolean {
     return false
   }
   const list = readBusyboxList(text, Object.values(reg().vms))
+  const quoted = (ids: string[]) => ids.map((id) => `"${id}"`).join(", ")
   sayOnce(
-    list.error ? `${GUEST_BUSYBOX_LIST} is refused, no box gets a new busybox: ${list.error}`
-    : list.unknown.length ? `${GUEST_BUSYBOX_LIST}: no box here is ${list.unknown.map((id) => `"${id}"`).join(", ")}`
-    : "",
+    list.error
+      ? `${GUEST_BUSYBOX_LIST} is refused, no box gets a new busybox: ${list.error}`
+      : [
+          list.unknownOut.length && `WARNING ${GUEST_BUSYBOX_LIST} leaves out ${quoted(list.unknownOut)}, no box here: ignored (a box destroyed since, or a typo that protects nobody)`,
+          list.unknown.length && `${GUEST_BUSYBOX_LIST}: no box here is ${quoted(list.unknown)}`,
+        ].filter(Boolean).join("; "),
   )
   return list.gets(vm)
 }
