@@ -18,7 +18,8 @@ import { AGENT_ADDR, AGENT_FILE, AGENT_PORT } from "./config"
  * The box's main process, run by the guest's init (`sh -c`, with the box's env) and restarted if it
  * exits. The agent comes from MMDS (`/sandbox/agent`, gzip, base64 in lines) when this disk does not
  * have its version yet, and is kept on the disk: a box loaded from a snapshot made under an older
- * daemon still finds one. Its argument `agent.mjs` is for the init, which signals the process whose
+ * daemon still finds one. Checked at every start, and on the disk before it takes its name: a host that lost its power
+ * a few seconds after it was written left the name with nothing in it, and the box never answered again. Its argument `agent.mjs` is for the init, which signals the process whose
  * command line says so (it was written for Spunto's own agent).
  */
 export const BOOTSTRAP = String.raw`B=/.spunto/busybox
@@ -32,15 +33,16 @@ get() {
   body < $D/mmds.http
 }
 v=$(get version) || v=
-if [ -n "$v" ] && [ ! -x $D/agent-$v ]; then
-  sum=$(get sha256) || sum=
-  get agent > $D/agent.b64 && $B base64 -d < $D/agent.b64 | $B gunzip > $D/agent-$v.new &&
-    [ "$($B sha256sum $D/agent-$v.new | $B cut -d' ' -f1)" = "$sum" ] &&
-    $B chmod 755 $D/agent-$v.new && $B mv $D/agent-$v.new $D/agent-$v ||
-    echo "sbx: the agent $v from MMDS did not check out"
-  $B rm -f $D/agent.b64 $D/agent-$v.new $D/mmds.http
-fi
+sum=$(get sha256) || sum=
 a=$D/agent-$v
+whole() { [ -x "$1" ] && [ "$($B sha256sum "$1" | $B cut -d' ' -f1)" = "$sum" ]; }
+if [ -n "$v" ] && ! whole "$a"; then
+  get agent > $D/agent.b64 && $B base64 -d < $D/agent.b64 | $B gunzip > "$a.new" &&
+    $B chmod 755 "$a.new" && whole "$a.new" && $B fsync "$a.new" && $B mv -f "$a.new" "$a" ||
+    echo "sbx: the agent $v from MMDS did not check out"
+  $B rm -f $D/agent.b64 "$a.new"
+fi
+$B rm -f $D/mmds.http
 [ -n "$v" ] && [ -x "$a" ] || a=$($B ls -t $D/agent-* 2>/dev/null | $B head -1)
 if [ ! -x "$a" ]; then echo "sbx: no agent here (none in MMDS, none on this disk)"; exec $B sleep 5; fi
 exec "$a" serve agent.mjs
