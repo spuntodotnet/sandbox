@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A snapshot of the disks alone has what the box just wrote.** With `sandboxd`, a file written some seconds before
+  could be there, empty: it was still in the guest's memory. The guest now runs `sync` first, 10 s at most. One that
+  does not answer is copied all the same, and the answer says so (`synced: false`).
 - **Breaking: a box has one disk unless it asks for more.** A create with no `volumes` used to add a 20 GB disk on
   `/workspace`. It now makes the system disk alone, and `/workspace` is a folder on it: it goes with the box. For a
   disk that outlives a rebuild, ask for a volume with `persist: "keep"`. The boxes there are keep their disks, and so

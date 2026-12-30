@@ -70,7 +70,7 @@ export type SandboxInfo = {
   pauseMs?: number
 }
 
-export type SnapshotInfo = { id: string; name?: string; sandboxId: string; image: string; size: string; kind: "memory" | "disks"; state: "pending" | "ready" | "error"; detail?: string; createdAt: string }
+export type SnapshotInfo = { id: string; name?: string; sandboxId: string; image: string; size: string; kind: "memory" | "disks"; state: "pending" | "ready" | "error"; detail?: string; /** Disks only: false when what the box wrote in the last seconds may be missing. */ synced?: boolean; createdAt: string }
 
 export type CreateOptions = {
   /** Any OCI image: `ubuntu:24.04`, `node:24`, `ghcr.io/you/image@sha256:…`. Not needed with `from`. */

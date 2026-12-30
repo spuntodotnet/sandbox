@@ -34,6 +34,8 @@ export type SnapshotRecord = {
   env: Record<string, string>
   /** `memory`: RAM and disks — a sandbox from it resumes, processes and all. `disks`: it boots. */
   kind: "memory" | "disks"
+  /** `disks`: false when the guest did not write its page cache down first (its last seconds of writes may be missing). */
+  synced?: boolean
   createdAt: string
 }
 
