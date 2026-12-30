@@ -7,7 +7,7 @@ import { SandboxError } from "./types"
 
 import { BIN, DRIVE_ROOT, DRIVE_WS, FC_ARGS, GUEST_IP, GUEST_MAC, GW_IP, JAILED, JAILER_BIN, JAIL_BASE, MEM_ROOT, NETNS_DIR, RUN, SLICE, STATE, WAKE_PORT, specOf } from "./config"
 import { ok, q, run } from "./host-commands"
-import { cpuLimits, ensureJailer, jailIdOf, jailSockOf, kernelPathOf, makeJail, plainSockOf, sockOf, uidOf, unjail, withVmmPaths } from "./jail"
+import { cpuLimits, ensureJailer, jailIdOf, jailSockOf, kernelPathOf, makeJail, memoryLimits, plainSockOf, sockOf, uidOf, unjail, withVmmPaths } from "./jail"
 import { ensureNet, netOf } from "./network"
 import { Snapshot, Vm, reg, save } from "./registry"
 import { dev, ds } from "./zfs"
@@ -87,12 +87,15 @@ exec ip netns exec "$1" unshare --mount --propagation private sh -ec '
  * How a VMM's unit ended, as systemd tells its `ExecStopPost` (`$SERVICE_RESULT`: `success`,
  * `oom-kill`, `signal`, `exit-code`…): written next to its socket, read when a box the registry
  * says is running has no process any more. The unit itself is collected (`--collect`): its result
- * would be gone with it.
+ * would be gone with it. Then its cgroup's `oom_kill` and `oom` (`-` when it cannot be read): the
+ * second counts the times the unit reached a limit of ITS OWN with nothing left to reclaim. The
+ * slice's ceiling is counted at the slice, so 0 with a kill means the slice was full.
  */
 export const EXITED = `#!/bin/sh
 cg=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)
 oom=$(sed -n 's/^oom_kill //p' "/sys/fs/cgroup$cg/memory.events" 2>/dev/null)
-printf '%s %s %s %s\\n' "$SERVICE_RESULT" "$EXIT_CODE" "$EXIT_STATUS" "\${oom:-0}" > "$1"
+own=$(sed -n 's/^oom //p' "/sys/fs/cgroup$cg/memory.events" 2>/dev/null)
+printf '%s %s %s %s %s\\n' "$SERVICE_RESULT" "$EXIT_CODE" "$EXIT_STATUS" "\${oom:-0}" "\${own:--}" > "$1"
 `
 export const exitFileOf = (handle: string) => `${RUN}/${handle}.exit`
 
@@ -139,8 +142,7 @@ export const spawn = stepOf("vmm.spawn", (l: Launch) => ({ "sandbox.handle": l.h
     "--collect",
     "--quiet",
     `--description=${l.description}`,
-    // The guest's RAM plus the VMM's own: a box that touches all of its memory still fits.
-    `-p`, `MemoryMax=${l.memMib + 256}M`,
+    ...memoryLimits(l.memMib).flatMap((p) => ["-p", p]),
     `-p`, "MemorySwapMax=0",
     ...cpuLimits(l.cores).flatMap((p) => ["-p", p]),
     `-p`, `ExecStopPost=${STATE}/exited.sh ${exitFileOf(l.handle)}`,
@@ -438,6 +440,13 @@ export const stopVmm = stepOf("vmm.stop", (handle: string) => ({ "sandbox.handle
   rmSync(exitFileOf(handle), { force: true })
 })
 
+/** Which limit the kernel's OOM killer enforced, from the unit cgroup's `oom` counter: its own, the slice's, or not known. */
+export function oomDetailOf(own: string) {
+  if (!/^\d+$/.test(own)) return "start it again once there is room, or on another machine"
+  if (Number(own) > 0) return "the sandbox reached its own limit (its RAM, plus a margin for its microVM and the host's cache of its disk writes) — start it again"
+  return `the memory this machine gives its sandboxes (${SLICE}) was full — start it again once there is room, or on another machine`
+}
+
 /**
  * Why a box's VMM is gone when nobody stopped it, from its unit's `ExecStopPost` (`EXITED`) — or
  * undefined: no record (a host reboot, an older daemon's unit), or a clean exit.
@@ -452,8 +461,8 @@ export function deathOf(handle: string): { result: string; detail: string; reaso
   } catch {
     return undefined
   }
-  // The fourth field (the unit cgroup's `oom_kill`) is absent from a record of an older daemon's script.
-  const [result = "", code = "", status = "", oom = ""] = line.split(/\s+/)
+  // The fourth and fifth fields (the unit cgroup's `oom_kill` and `oom`) are absent from the record of an older daemon's script.
+  const [result = "", code = "", status = "", oom = "", own = ""] = line.split(/\s+/)
   if (!result || result === "success") return undefined
   const reason = stopReasonOf({ result, code, status, oomKills: Number(oom) || 0 })
   if (reason === "oom_killed") {
@@ -461,7 +470,7 @@ export function deathOf(handle: string): { result: string; detail: string; reaso
       result,
       reason,
       at,
-      detail: `killed for lack of memory (OOM): the memory this machine gives its sandboxes (${SLICE}) was full — start it again once there is room, or on another machine`,
+      detail: `killed for lack of memory (OOM): ${oomDetailOf(own)}`,
     }
   }
   return { result, at, detail: `the microVM ended on its own (${result}${code ? `, ${code}${status ? ` ${status}` : ""}` : ""}) — journalctl -u ${unitOf(handle)}` }

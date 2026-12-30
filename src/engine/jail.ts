@@ -169,6 +169,19 @@ export function cpuLimits(cores: number): string[] {
   return [`CPUQuota=${Math.round((cores + margin * Math.min(cores, 1)) * 100)}%`, `CPUWeight=${Math.min(10_000, Math.max(1, weight))}`]
 }
 
+/**
+ * The memory limits of a VMM's unit, as systemd properties: the guest's RAM and a margin. The host's
+ * cache of what the guest writes to its disks counts in it too, and pages on their way to the disk
+ * cannot be dropped: with `MemoryMax` alone, a box that had touched all of its RAM and wrote fast was
+ * killed; so was one being paused, its RAM a file the VMM writes. `MemoryHigh`, below it, makes the box wait for its disk instead. It must stay above what a
+ * box holds for good (its RAM, the page tables — RAM/256 — and Firecracker), or a full box would be
+ * slowed all the time: hence the part that grows, above 8 GB.
+ */
+export function memoryLimits(memMib: number): string[] {
+  const tables = Math.max(0, Math.ceil((memMib - 8192) / 256))
+  return [`MemoryHigh=${memMib + 128 + tables}M`, `MemoryMax=${memMib + 256 + tables}M`]
+}
+
 export let jailerReady: Promise<void> | null = null
 /**
  * The pinned jailer at `bin/jailer`: the release's tarball fetched from GitHub when it is missing or

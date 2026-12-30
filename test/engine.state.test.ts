@@ -316,7 +316,7 @@ vi.mock("node:http", async (orig) => {
   return { ...actual, default: { ...(actual as unknown as { default: object }).default, request }, request }
 })
 
-const { engine: fc, ensureHost, _test, deathOf, bytesOf, vmmPath, scratchProblem, blockDeviceOf, cpuLimits, jailIdOf, tapOwnerOf, uidOf, netShaping, netClassOf, redirectsTo, smtpOpen, unitCgroups, objsetStats, maxDiskGb } = await import("../src/engine")
+const { engine: fc, ensureHost, _test, deathOf, bytesOf, vmmPath, scratchProblem, blockDeviceOf, cpuLimits, memoryLimits, jailIdOf, tapOwnerOf, uidOf, netShaping, netClassOf, redirectsTo, smtpOpen, unitCgroups, objsetStats, maxDiskGb } = await import("../src/engine")
 const { createHash } = await import("node:crypto")
 /** The test kernel is an empty file: what the host computes as its id. */
 const KERNEL_ID = createHash("sha256").update("").digest("hex").slice(0, 16)
@@ -1480,6 +1480,12 @@ describe("Firecracker backend — memory (RFC 0039 § 15)", () => {
     }
   })
 
+  it("a box waits for its disk before it reaches the limit that kills, with room for its RAM and page tables", () => {
+    expect(memoryLimits(2048)).toEqual(["MemoryHigh=2176M", "MemoryMax=2304M"])
+    expect(memoryLimits(8192)).toEqual(["MemoryHigh=8320M", "MemoryMax=8448M"])
+    expect(memoryLimits(32768)).toEqual(["MemoryHigh=32992M", "MemoryMax=33120M"])
+  })
+
   it("a box the OOM killer took is an error that says so — and a start brings it back", async () => {
     const h = "sbx-m2"
     writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: { [h]: vm(h, 21) }, templates: {}, images: {} }))
@@ -1488,7 +1494,7 @@ describe("Firecracker backend — memory (RFC 0039 § 15)", () => {
     expect((await fc.describe({ handle: h })).state).toBe("running")
 
     // What systemd's ExecStopPost writes when the kernel kills the VMM.
-    writeFileSync(join(process.env.SPUNTO_FC_RUN!, `${h}.exit`), "oom-kill killed KILL\n")
+    writeFileSync(join(process.env.SPUNTO_FC_RUN!, `${h}.exit`), "oom-kill killed KILL 1 0\n")
     host.active.delete(`spunto-fc-${h}`)
     const d = await fc.describe({ handle: h })
     expect(d).toMatchObject({ state: "error", exit: "oom-kill", reason: "oom_killed" })
@@ -1515,6 +1521,16 @@ describe("Firecracker backend — memory (RFC 0039 § 15)", () => {
     // systemd missed it, the unit cgroup's counter did not (fourth field)
     writeFileSync(join(process.env.SPUNTO_FC_RUN!, `${h}.exit`), "signal killed KILL 1\n")
     expect(deathOf(h)?.reason).toBe("oom_killed")
+    // Its own limit, not the slice's (fifth field: the unit cgroup's `oom`): the message does not accuse the slice.
+    writeFileSync(join(process.env.SPUNTO_FC_RUN!, `${h}.exit`), "oom-kill killed KILL 1 1\n")
+    expect(deathOf(h)).toMatchObject({ reason: "oom_killed", detail: expect.stringMatching(/lack of memory.*its own limit/) })
+    expect(deathOf(h)?.detail).not.toMatch(/vms\.slice/)
+    // Not known (an older daemon's record, a counter that could not be read): neither is accused.
+    for (const line of ["oom-kill killed KILL 1\n", "oom-kill killed KILL 1 -\n"]) {
+      writeFileSync(join(process.env.SPUNTO_FC_RUN!, `${h}.exit`), line)
+      expect(deathOf(h)?.detail).toMatch(/lack of memory/)
+      expect(deathOf(h)?.detail).not.toMatch(/vms\.slice|its own limit/)
+    }
     writeFileSync(join(process.env.SPUNTO_FC_RUN!, `${h}.exit`), "success exited 0\n")
     expect(deathOf(h)).toBeUndefined()
 
@@ -4281,7 +4297,7 @@ describe("Firecracker backend — resources override the size (BAC-393)", () => 
     expect(registry().vms["sbx-r1"]).toMatchObject({ state: "running", size: "small", resources: { cpus: 3, memoryMib: 3072, diskGb: 80 } })
     expect(host.api.find((c) => c.path === "/machine-config")!.body).toMatchObject({ vcpu_count: 3, mem_size_mib: 3072 })
     expect(host.commands).toContain(`zfs set volsize=${80 * 1024 ** 3} default/spunto/vms/sbx-r1-root`)
-    expect(host.commands.find((c) => c.includes("--unit=spunto-fc-sbx-r1"))).toContain("MemoryMax=3328M")
+    expect(host.commands.find((c) => c.includes("--unit=spunto-fc-sbx-r1"))).toContain("MemoryHigh=3200M -p MemoryMax=3328M")
     await fc.destroy({ handle: "sbx-r1" })
   })
 
