@@ -19,7 +19,7 @@ import { Build, Vm, reg, save, serial, vmOf } from "./registry"
 import { canLoad, cleanShutdown, finishStop, freezeDisks, freezeTemplate, sameKernel } from "./snapshots"
 import { asyncTrace, background, detached, op, type Outcome } from "./trace"
 import { boxUsage } from "./usage"
-import { coldBoot, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive } from "./vmm"
+import { bootExtraOf, coldBoot, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive } from "./vmm"
 import { checkVolumes, singleDisk, singleDiskDefault, workspaceOnly, growable, tplPart, volDataset, volParent } from "./volumes"
 import { assertPoolRoom, destroyDataset, ds, exists, growTo, held, volsizeOf } from "./zfs"
 
@@ -258,6 +258,20 @@ export const engine: Engine = {
         span.setAttribute("engine.destroy.pending", true)
         removal.catch((err) => console.error(`[firecracker] destroy ${handle} failed after answering:`, err))
       }
+    })
+  },
+
+  setBootExtra({ handle, script }) {
+    return op("setBootExtra", { "sandbox.handle": handle }, async () => {
+      const vm = vmOf(handle)
+      if (vm.state === "destroying") throw new SandboxError("being destroyed", "invalid")
+      const extra = bootExtraOf(vm, script)
+      if (extra) vm.bootExtra = extra
+      else delete vm.bootExtra
+      save()
+      const bytes = Buffer.byteLength(extra ?? "")
+      console.log(`[firecracker] ${handle}: ${extra ? `boot extra set (${bytes} bytes), run from its next cold boot on` : "no boot extra any more"}`)
+      return { bytes }
     })
   },
 

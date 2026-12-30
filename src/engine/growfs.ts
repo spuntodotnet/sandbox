@@ -36,7 +36,7 @@ let checked: { why?: string } | undefined
  * The init hands the whole bootstrap to `sh -c` as one argument, and Linux takes 131 071 bytes of one (MAX_ARG_STRLEN):
  * past it, no bootstrap at all. What is left under it is for the busybox's preamble, which comes on top.
  */
-const BOOTSTRAP_MAX = 120_000
+export const BOOTSTRAP_MAX = 120_000
 /** `--mmds-size-limit`: a store over it is refused, and the boot with it. */
 const MMDS_LIMIT = Number(FC_ARGS[FC_ARGS.indexOf("--mmds-size-limit") + 1])
 

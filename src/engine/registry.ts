@@ -50,6 +50,8 @@ export type Vm = {
   /** The platform's labels for the box (`CreateInput.labels`): shown by `ctl list`; `cloud.kind` says its tier in a pool panic (`tierOf`). */
   labels?: Record<string, string>
   bootstrap: string
+  /** `setBootExtra`: a script run beside `bootstrap` at each cold boot. */
+  bootExtra?: string
   /** Set while the pool panic holds the box paused (`panic.ts`): survives a restart of the daemon, so the box is resumed. */
   frozenAt?: string
   /** `destroying` stays in the registry until the disks are gone: a failure is seen, and retried at the next start. */
