@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **The host's journal keeps its history on a machine with many sandboxes.** Each sandbox runs as a user of its own, so
+  journald opened a file for each and, past its limit of 100, deleted everything older than the last rotation. The
+  installer now sets `SplitMode=none` and `SystemMaxFiles=1000` (`journald.conf.d/50-spunto-sandbox.conf`) and restarts
+  journald; sandboxes keep running. A user of the host without the `adm` or `systemd-journal` group no longer reads
+  their own lines with `journalctl`.
+- A box with one disk no longer writes `can't open /sys/class/block/vdb/size` to the journal every second (systemd 253
+  and later; from the box's next start).
+
 ## 0.8.3
 
 - **A box that has used all of its RAM and writes a lot to its disk is no longer killed.** The host's cache of its

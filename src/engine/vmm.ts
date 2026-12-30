@@ -122,6 +122,21 @@ export type Launch = {
 }
 
 /**
+ * What a box's console says for nothing, kept out of the host's journal. The guest's init looks at the
+ * size of `vdb` every second: on a box with one disk the shell says each time that there is none (its
+ * `2>/dev/null` comes after the `<` that fails), which was nearly all the journal of a machine held.
+ * Said here, not in the init: that one is in every image, and a change to it unpacks them all again.
+ * systemd 253 and later; an older one refuses a property it does not know, so it is not told.
+ */
+export const LOG_FILTER = "~can't open /sys/class/block/vdb/size: no such file"
+let systemdVersion: Promise<number> | undefined
+export function logFilter(): Promise<string[]> {
+  systemdVersion ??= run("systemctl", ["--version"]).then((out) => Number(/^systemd (\d+)/.exec(out)?.[1]) || 0, () => 0)
+  return systemdVersion.then((v) => (v >= 253 ? ["-p", `LogFilterPatterns=${LOG_FILTER}`] : []))
+}
+export const forgetSystemdVersion = () => void (systemdVersion = undefined)
+
+/**
  * The VMM's unit: the jailer (or `launch.sh` without it) in `vms.slice`, its memory and CPU bounded
  * (`cpuLimits`). The jailer chroots into `jailOf(handle)`, joins the box's netns, drops to the box's
  * uid and every capability, and execs Firecracker — the unit's main process from then on, so systemd
@@ -145,6 +160,7 @@ export const spawn = stepOf("vmm.spawn", (l: Launch) => ({ "sandbox.handle": l.h
     ...memoryLimits(l.memMib).flatMap((p) => ["-p", p]),
     `-p`, "MemorySwapMax=0",
     ...cpuLimits(l.cores).flatMap((p) => ["-p", p]),
+    ...(await logFilter()),
     `-p`, `ExecStopPost=${STATE}/exited.sh ${exitFileOf(l.handle)}`,
     ...(l.console ? ["-p", `StandardOutput=append:${l.console}`, "-p", "StandardError=journal"] : []),
     ...(JAILED
