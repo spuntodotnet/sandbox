@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A box being paused keeps its processes when the daemon restarts at that moment.** Its memory was saved, but the
+  registry said so only once its VMM had gone: a daemon stopped in between left a box that booted from its disk. It is
+  now written before, and the next daemon finishes the pause.
+
 ## 0.8.1
 
 - **A box whose env has a variable named `B` or `SH` starts.** The guest's init has variables of these names, and the
