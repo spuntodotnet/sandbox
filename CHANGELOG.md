@@ -19,6 +19,11 @@
   could be left empty by a host that lost its power, and `sbx start` waited for ever. The agent is written for good
   before it is used, and checked at every start: a damaged one is taken again from the host. For the boxes made from
   now on.
+- **A registry that cannot be read is an error, not an empty machine.** On any error reading
+  `/var/lib/spunto-fc/registry.json`, the engine went on as if it had no box: each was `missing`, a destroy answered
+  yes, and the next write replaced the file. Every operation now fails and says so until the file is repaired; the
+  boxes that run go on. The registry of the write before is kept beside it, as `registry.json.prev`. No file at all is
+  still a new machine.
 
 ## 0.6.14
 
