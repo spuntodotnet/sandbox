@@ -15,6 +15,10 @@
   `/var/lib/spunto-fc/guest-busybox` that is no box here is ignored, with a `WARNING` in the journal; it refused the
   whole list. A typo there leaves nobody out, so read the journal after changing the list. A line that is not an id
   still refuses all of it.
+- **A box cut short just after it was made answers again at its next start** (`sandboxd`). Its agent, kept on its disk,
+  could be left empty by a host that lost its power, and `sbx start` waited for ever. The agent is written for good
+  before it is used, and checked at every start: a damaged one is taken again from the host. For the boxes made from
+  now on.
 
 ## 0.6.14
 
