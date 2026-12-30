@@ -370,8 +370,9 @@ export const loadSnapshot = stepOf("vmm.load", (vm: Vm, snap: Snapshot, opts: { 
       mem_backend: { backend_type: "File", backend_path: mem },
       track_dirty_pages: true,
       resume_vm: false,
-      // kvmclock jumps over the time the box was stopped, instead of resuming in the past.
-      clock_realtime: true,
+      // Not `clock_realtime`: it moves kvmclock over the time the box was stopped, which is the guest scheduler's clock.
+      // Programs busy at the pause could then keep all the others from running for minutes (2026-12-30: no agent, no
+      // network). The guest's date is the init's to set, from `now` in MMDS.
     }),
   )
   // Consumed before the box runs again: from here on, its disk moves past this RAM.

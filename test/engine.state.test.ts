@@ -1023,6 +1023,8 @@ describe("Firecracker backend — fork: a copy of a running box, its processes i
     expect(host.commands.some((c) => c.startsWith("cp ") && c.includes("sbx-fc1"))).toBe(false)
     const load = host.api.find((c) => c.path === "/snapshot/load")!
     expect(load.body.mem_backend.backend_path).toBe(join(STATE, "mem", "sbx-fc1", "mem"))
+    // The guest scheduler's clock stays where it was: moved over the pause, a busy box kept its agent waiting for minutes.
+    expect(load.body.clock_realtime ?? false).toBe(false)
     expect(readFileSync(join(STATE, "mem", "sbx-fc1", "vmstate"), "utf8")).toBe("x")
     const mmds = host.api.filter((c) => c.path === "/mmds").at(-1)!.body.spunto
     expect(mmds.resume).toBe("reidentify")

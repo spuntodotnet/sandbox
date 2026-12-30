@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A busy box answers as soon as it is resumed.** The guest scheduler's clock was moved over the time a box had been
+  paused, and programs busy at the pause could keep all the others from running: no agent, no network, for several
+  minutes at times. That clock now goes on from where it was. The box's date is still set right at the resume.
+
 ## 0.6.15
 
 - **A box's system disk gives all of its size, whatever the image.** An image's disk is made at 10 GB and grown to the
