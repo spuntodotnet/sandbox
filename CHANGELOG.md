@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Breaking: a box has one disk unless it asks for more.** A create with no `volumes` used to add a 20 GB disk on
+  `/workspace`. It now makes the system disk alone, and `/workspace` is a folder on it: it goes with the box. For a
+  disk that outlives a rebuild, ask for a volume with `persist: "keep"`. The boxes there are keep their disks, and so
+  does a box created again with a `/workspace` still on the machine. `SPUNTO_FC_SINGLE_DISK_DEFAULT=0` brings the
+  former default back, per machine.
+- **Breaking: `grow` takes one disk by its name, `{ disk, gb }`.** `rootGb` and `workspaceGb` are refused, with what to
+  write instead, and gone from the answer: read `disks.root` and `disks.workspace`. `grow` with neither still only
+  says the sizes, now on a full pool too.
+- **A create is refused when ZFS cannot say whether the box's `/workspace` is on the machine**, rather than made
+  without it.
 - **Two creates of one box at once make one box.** Both passed the check that the box is not there; the second took
   the first's place, failed on its disk (`dataset is busy`), and left the first's VMM running, known to nobody, on a
   network the engine then gave to another box, whose create failed. The same create twice now has one answer, that box.

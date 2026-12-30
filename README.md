@@ -34,8 +34,8 @@ your machine without the rest of Spunto.
   a uid of its own, no capability.
 - **Made from any OCI image**, pulled and unpacked inside a throwaway microVM (an image is an archive
   from anywhere: the host never untars it).
-- **Two disks**: `/` (a copy-on-write clone of the image) and `/workspace` (kept across rebuilds). ZFS
-  underneath: a clone costs nothing, a box only takes what it writes.
+- **One disk**, `/`, a copy-on-write clone of the image, and the **volumes** you ask for, each at the path you choose.
+  ZFS underneath: a clone costs nothing, a box only takes what it writes.
 - **Out to the internet only**: no box reaches the host, another box, a private network or a cloud's
   metadata server, nor send from an address not its own; outgoing port 25 is closed. Nothing comes in: the host reaches the box from its
   namespace, and `sbx port-forward` / `box.connect(port)` are how you reach a port.

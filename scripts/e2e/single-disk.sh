@@ -18,7 +18,7 @@ echo "written: $(used $P/vms/sbx-$ID-root)"
 sbx exec one1 -- sh -c 'rm /root/big; sync; fstrim -v / 2>&1'
 sleep 3; echo "trimmed: $(used $P/vms/sbx-$ID-root)"
 echo "== 3. grow root to 60 GB (the small size has 40)"
-post '{"rootGb":60}' POST /v1/sandboxes/one1/grow
+post '{"disk":"root","gb":60}' POST /v1/sandboxes/one1/grow
 sbx exec one1 -- sh -c 'df -h / | tail -1'
 echo "== 4. pause / resume"
 sbx exec one1 -- sh -c 'echo kept > /root/m; nohup sleep 1000 >/dev/null 2>&1 </dev/null &'

@@ -21,7 +21,7 @@ import { asyncTrace, background, detached, op, type Outcome } from "./trace"
 import { boxUsage } from "./usage"
 import { coldBoot, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive } from "./vmm"
 import { checkVolumes, singleDisk, singleDiskDefault, workspaceOnly, growable, tplPart, volDataset, volParent } from "./volumes"
-import { assertPoolRoom, destroyDataset, ds, exists, growTo, volsizeOf } from "./zfs"
+import { assertPoolRoom, destroyDataset, ds, exists, growTo, held, volsizeOf } from "./zfs"
 
 /**
  * `resources` checked against the machine's bounds, and against what the box loads: a RAM (a template
@@ -55,16 +55,15 @@ function madeAlready(handle: string, input: { image: string; previousHandle?: st
 }
 
 /** What `volumes` asks of a create: checked, and not with a template (its disks are its own). */
-async function volumesFor(input: { sandboxId: string; volumes?: unknown; from?: string; previousHandle?: string }) {
+async function volumesFor(input: { sandboxId: string; volumes?: unknown; from?: string }) {
   const { from } = input
   const volumes = checkVolumes(input.volumes)
   const copy = !!from && (!!reg().templates[from] || from.startsWith("frk-"))
   if (volumes && copy) throw new SandboxError("volumes cannot be combined with a template or a fork (`from`): their disks are their own", "invalid")
   if (volumes || input.volumes !== undefined) return volumes
-  // `volumes` absent. The machine's default (`SPUNTO_FC_SINGLE_DISK_DEFAULT=1`): the system disk alone —
-  // for a box that is new. Never one that takes back a /workspace this machine holds (a rebuild, a
-  // rollback: a service's volume) nor a copy (its template says what it has): those stay as they were.
-  if (singleDiskDefault() && !copy && !input.previousHandle && !(await exists(ds.ws(input.sandboxId)))) return []
+  // `volumes` absent: the system disk alone. But a /workspace this machine holds for this box (a rebuild, a rollback:
+  // a service's volume) is taken back, and a copy has the disks its template says.
+  if (singleDiskDefault() && !copy && !(await held(ds.ws(input.sandboxId)))) return []
   return undefined
 }
 /** A create that takes back a data disk already on this machine (a rollback, a rebuild) is no new allocation. */
@@ -408,44 +407,36 @@ export const engine: Engine = {
   },
 
   /**
-   * Grow a box's disks, running or not (§ 4.12): the zvol (`volsize`), then — running — Firecracker
+   * Grow one of a box's disks, running or not (§ 4.12): the zvol (`volsize`), then — running — Firecracker
    * re-reads its size and the guest sees it at once. Its filesystem is grown from inside: the
    * platform runs that through the agent (`resizeInGuest`), or the init does at the next boot. Never
-   * a shrink.
+   * a shrink. Without `disk`, nothing grows: the answer says every disk's size.
    */
-  grow({ handle, rootGb, workspaceGb, disk, gb }) {
-    return op("grow", { "sandbox.handle": handle, ...(disk != null ? { "sandbox.disk.name": disk } : {}), ...(rootGb != null ? { "sandbox.disk.root_gb": rootGb } : {}), ...(workspaceGb != null ? { "sandbox.disk.workspace_gb": workspaceGb } : {}) }, async () => {
+  grow(input) {
+    const { handle, disk, gb } = input
+    return op("grow", { "sandbox.handle": handle, ...(disk != null ? { "sandbox.disk.name": disk } : {}), ...(gb != null ? { "sandbox.disk.gb": gb } : {}) }, async () => {
+      // The form from before 0.7: refused, not ignored — its caller would believe the disk grown.
+      const old = input as { rootGb?: unknown; workspaceGb?: unknown }
+      if (old.rootGb != null || old.workspaceGb != null) throw new SandboxError('rootGb and workspaceGb are gone: name one disk and its size, { disk: "root", gb } or { disk: "workspace", gb }', "invalid")
+      if ((disk == null) !== (gb == null)) throw new SandboxError("`disk` and `gb` go together: the disk's name and its new size", "invalid")
       await ensureHost()
       return serial(handle, async () => {
         const vm = vmOf(handle)
         if (!["running", "stopped", "stopping"].includes(vm.state)) throw new SandboxError(`cannot grow a sandbox that is ${vm.state}`, "invalid")
-        if (workspaceGb != null && vm.volumes && !vm.volumes.some((v) => v.name === "workspace")) throw new SandboxError("this sandbox has no workspace volume: name the disk to grow (`disk`, `gb`)", "invalid")
-        if ((disk == null) !== (gb == null)) throw new SandboxError("`disk` and `gb` go together: the disk's name and its new size", "invalid")
-        const max = maxDiskGb()
-        const want: [string, number | undefined, number][] = [
-          [ds.root(handle), rootGb, max.root],
-          ...(vm.volumes && !vm.volumes.some((v) => v.name === "workspace") ? [] : ([[ds.ws(vm.sandboxId), workspaceGb, max.ws]] as [string, number | undefined, number][])),
-        ]
-        // One disk by name: `root`, or a volume's.
-        if (disk != null) {
-          const dataset = growable(vm, disk)
+        // Everything checked first (the size, never a shrink, the pool), then grown.
+        let dataset: string | undefined
+        if (disk != null && gb != null) {
+          dataset = growable(vm, disk)
           if (!dataset) throw new SandboxError(`no disk named ${disk} on this sandbox (root${(vm.volumes ?? [{ name: "workspace" }]).map((v) => `, ${v.name}`).join("")})`, "invalid")
-          want.push([dataset, gb, dataset === ds.root(handle) ? max.root : max.ws])
-        }
-        // Everything checked first — sizes, never a shrink, the pool — then grown: a refusal must not
-        // leave one disk grown and the guest never told.
-        const todo: [string, number][] = []
-        for (const [dataset, gb, max] of want) {
-          if (gb == null) continue
+          const max = disk === "root" ? maxDiskGb().root : maxDiskGb().ws
           if (!Number.isInteger(gb) || gb < 1 || gb > max) throw new SandboxError(`a disk of ${gb} GB: between 1 and ${max} GB`, "invalid")
-          if ((await volsizeOf(dataset)) > gb * GIB) throw new SandboxError(`${dataset.split("/").pop()} is larger than ${gb} GB already: disks only grow`, "invalid")
-          todo.push([dataset, gb])
+          if ((await volsizeOf(dataset)) > gb * GIB) throw new SandboxError(`${disk} is larger than ${gb} GB already: disks only grow`, "invalid")
         }
-        await assertPoolRoom({ grow: true })
+        if (dataset) await assertPoolRoom({ grow: true })
         const running = vm.state === "running" && (await unitActive(handle))
         let changed = false
         try {
-          for (const [dataset, gb] of todo) changed = (await growTo(dataset, `${gb}G`)) || changed
+          if (dataset) changed = await growTo(dataset, `${gb}G`)
         } finally {
           // A running guest is told, even if a later step failed — and even when nothing changed now: a
           // grow a previous call made may never have reached it (the call is safe to repeat).
@@ -454,7 +445,7 @@ export const engine: Engine = {
         const gbOf = async (d: string) => Math.round((await volsizeOf(d)) / GIB)
         const disks: Record<string, number> = { root: await gbOf(ds.root(handle)) }
         for (const v of vm.volumes ?? [{ name: "workspace" }]) disks[v.name] = await gbOf(volDataset(vm.sandboxId, v.name))
-        return { rootGb: disks.root!, workspaceGb: disks.workspace ?? 0, disks, changed, running, resizeInGuest: running }
+        return { disks, changed, running, resizeInGuest: running }
       })
     })
   },

@@ -1238,30 +1238,33 @@ describe("Firecracker backend — a system disk the size of the box, grown under
     _test.restart()
     host.active.add("spunto-fc-sbx-g2")
     host.api.length = 0
-    const r = await fc.grow({ handle: "sbx-g2", rootGb: 50, workspaceGb: 30 })
-    expect(r).toMatchObject({ rootGb: 50, workspaceGb: 30, changed: true, running: true, resizeInGuest: true })
+    await fc.grow({ handle: "sbx-g2", disk: "workspace", gb: 30 })
+    host.api.length = 0
+    const r = await fc.grow({ handle: "sbx-g2", disk: "root", gb: 50 })
+    expect(r).toEqual({ disks: { root: 50, workspace: 30 }, changed: true, running: true, resizeInGuest: true })
     expect(host.api.filter((c) => c.method === "PATCH" && c.path.startsWith("/drives/")).map((c) => c.body.drive_id)).toEqual(["root", "ws"])
 
     host.api.length = 0
-    const s = await fc.grow({ handle: "sbx-g3", rootGb: 50 })
-    expect(s).toMatchObject({ rootGb: 50, changed: true, running: false, resizeInGuest: false })
+    const s = await fc.grow({ handle: "sbx-g3", disk: "root", gb: 50 })
+    expect(s).toMatchObject({ disks: { root: 50 }, changed: true, running: false, resizeInGuest: false })
     expect(host.api).toHaveLength(0)
 
-    await expect(fc.grow({ handle: "sbx-g2", rootGb: 20 })).rejects.toThrow(/only grow/)
-    await expect(fc.grow({ handle: "sbx-g2", rootGb: 9999 })).rejects.toThrow(/between 1 and 200/)
+    await expect(fc.grow({ handle: "sbx-g2", disk: "root", gb: 20 })).rejects.toThrow(/only grow/)
+    await expect(fc.grow({ handle: "sbx-g2", disk: "root", gb: 9999 })).rejects.toThrow(/between 1 and 200/)
     // The same size again: nothing grows, but the running guest is told again — a grow a previous
     // call made may never have reached it — and the platform grows the filesystems again.
     host.api.length = 0
-    expect(await fc.grow({ handle: "sbx-g2", rootGb: 50 })).toMatchObject({ changed: false, resizeInGuest: true })
+    expect(await fc.grow({ handle: "sbx-g2", disk: "root", gb: 50 })).toMatchObject({ changed: false, resizeInGuest: true })
     expect(host.api.filter((c) => c.path.startsWith("/drives/"))).toHaveLength(2)
 
-    // A refusal on the second disk grows neither: everything is checked before anything grows.
+    // The form from before is refused, not ignored; a full pool refuses a grow, not the question of the sizes.
     host.commands.length = 0
-    await expect(fc.grow({ handle: "sbx-g2", rootGb: 80, workspaceGb: 10 })).rejects.toThrow(/only grow/)
-    expect(host.commands.some((c) => c.startsWith("zfs set volsize"))).toBe(false)
-    // So does a full pool.
+    for (const old of [{ rootGb: 80 }, { workspaceGb: 80 }, { rootGb: 80, disk: "root", gb: 80 }]) {
+      await expect(fc.grow({ handle: "sbx-g2", ...old } as never)).rejects.toMatchObject({ code: "invalid", message: expect.stringMatching(/are gone.*disk: "root", gb/) })
+    }
     host.poolFree = 2 * GIB
-    await expect(fc.grow({ handle: "sbx-g2", rootGb: 80 })).rejects.toThrow(/nearly full/)
+    await expect(fc.grow({ handle: "sbx-g2", disk: "root", gb: 80 })).rejects.toThrow(/nearly full/)
+    expect(await fc.grow({ handle: "sbx-g2" })).toMatchObject({ disks: { root: 50, workspace: 30 }, changed: false })
     expect(host.commands.some((c) => c.startsWith("zfs set volsize"))).toBe(false)
     host.poolFree = 500 * GIB
   })
@@ -2464,9 +2467,10 @@ describe("Firecracker backend — the network, the disks and the host's measures
     process.env.SPUNTO_FC_MAX_WS_GB = "40"
     try {
       expect(maxDiskGb()).toEqual({ root: 80, ws: 40 })
-      await expect(fc.grow({ handle: h, rootGb: 81 })).rejects.toThrow(/between 1 and 80/)
-      await expect(fc.grow({ handle: h, workspaceGb: 41 })).rejects.toThrow(/between 1 and 40/)
-      expect(await fc.grow({ handle: h, rootGb: 80, workspaceGb: 40 })).toMatchObject({ rootGb: 80, workspaceGb: 40 })
+      await expect(fc.grow({ handle: h, disk: "root", gb: 81 })).rejects.toThrow(/between 1 and 80/)
+      await expect(fc.grow({ handle: h, disk: "workspace", gb: 41 })).rejects.toThrow(/between 1 and 40/)
+      await fc.grow({ handle: h, disk: "root", gb: 80 })
+      expect(await fc.grow({ handle: h, disk: "workspace", gb: 40 })).toMatchObject({ disks: { root: 80, workspace: 40 } })
     } finally {
       delete process.env.SPUNTO_FC_MAX_ROOT_GB
       delete process.env.SPUNTO_FC_MAX_WS_GB
@@ -4040,7 +4044,7 @@ describe("Firecracker backend — pool panic", () => {
       host.poolFree = 0
       for (const way of ways) await expect(assertPoolRoom(way)).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("nearly full (0.0 GB left)") })
       await expect(fc.fork({ handle: "sbx-a" })).rejects.toThrow("nearly full")
-      await expect(fc.grow({ handle: "sbx-a", rootGb: 80 })).rejects.toThrow("nearly full")
+      await expect(fc.grow({ handle: "sbx-a", disk: "root", gb: 80 })).rejects.toThrow("nearly full")
       await expect(fc.create({ sandboxId: "full", name: "full", image: "img:g", bootstrap: "true", env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" } })).rejects.toThrow("nearly full")
       expect(states()).toEqual([])
       for (const said of UNKNOWN) {
@@ -4294,13 +4298,22 @@ describe("Firecracker backend — volumes (BAC-393)", () => {
     await until(() => registry().vms[`sbx-${id}`].state !== "creating")
     return registry().vms[`sbx-${id}`]
   }
+  /** A box as they were made before 0.7: `volumes` absent, the implicit /workspace. */
+  const makeOld = async (id: string) => {
+    process.env.SPUNTO_FC_SINGLE_DISK_DEFAULT = "0"
+    try {
+      return await make(id)
+    } finally {
+      delete process.env.SPUNTO_FC_SINGLE_DISK_DEFAULT
+    }
+  }
   const bootstrapOf = () => Buffer.from(host.api.filter((c) => c.path === "/mmds").at(-1)!.body.spunto.bootstrap, "base64").toString()
   const driveIds = () => host.api.filter((c) => c.method === "PUT" && c.path.startsWith("/drives/")).map((c) => c.body.drive_id)
 
-  it("volumes absent: the implicit workspace, as ever — ws/<id>, drive ws, bootstrap untouched, nothing recorded", async () => {
+  it("a box with the implicit workspace of before 0.7 — ws/<id>, drive ws, bootstrap untouched, nothing recorded", async () => {
     seed()
     host.missing.add(`${P}/ws/v0`)
-    const vm = await make("v0")
+    const vm = await makeOld("v0")
     expect(vm.state).toBe("running")
     expect(vm).not.toHaveProperty("volumes")
     expect(host.commands).toContain(`zfs create -p -s -V 20G -o volblocksize=16k ${P}/ws/v0`)
@@ -4385,7 +4398,7 @@ describe("Firecracker backend — volumes (BAC-393)", () => {
 
   it("what Spunto Cloud sends with every create — volumes: [{ name: workspace, path: /workspace }], no size — is the implicit workspace as ever", async () => {
     const cloud = [{ name: "workspace", path: "/workspace" }]
-    for (const single of [undefined, "1"]) {
+    for (const single of [undefined, "0"]) {
       if (single) process.env.SPUNTO_FC_SINGLE_DISK_DEFAULT = single
       try {
         seed()
@@ -4459,15 +4472,15 @@ describe("Firecracker backend — volumes (BAC-393)", () => {
     for (const call of [() => fc.snapshot({ handle: "sbx-v6" }), () => fc.fork({ handle: "sbx-v6" }), () => fc.archive({ handle: "sbx-v6", targets: { root: { url: "http://x/r" } } })]) {
       await expect(call()).rejects.toMatchObject({ code: "invalid", message: expect.stringMatching(/volumes/) })
     }
-    await expect(fc.grow({ handle: "sbx-v6", workspaceGb: 30 })).rejects.toMatchObject({ code: "invalid" })
+    await expect(fc.grow({ handle: "sbx-v6", disk: "workspace", gb: 30 })).rejects.toMatchObject({ code: "invalid" })
     await fc.destroy({ handle: "sbx-v6" })
   })
 
   it("volumes: [] — grow takes the root, the workspace is refused", async () => {
     seed()
     await make("v7", { volumes: [] })
-    await expect(fc.grow({ handle: "sbx-v7", workspaceGb: 30 })).rejects.toMatchObject({ code: "invalid" })
-    expect(await fc.grow({ handle: "sbx-v7", rootGb: 50 })).toMatchObject({ rootGb: 50, workspaceGb: 0 })
+    await expect(fc.grow({ handle: "sbx-v7", disk: "workspace", gb: 30 })).rejects.toMatchObject({ code: "invalid" })
+    expect(await fc.grow({ handle: "sbx-v7", disk: "root", gb: 50 })).toMatchObject({ disks: { root: 50 } })
     await fc.destroy({ handle: "sbx-v7" })
   })
 
@@ -4517,7 +4530,7 @@ describe("Firecracker backend — volumes (BAC-393)", () => {
   it("a box with a workspace: an archive without its target is refused before anything is sent", async () => {
     seed()
     host.missing.add(`${P}/ws/vb`)
-    await make("vb")
+    await makeOld("vb")
     await fc.stop({ handle: "sbx-vb" })
     await until(() => registry().vms["sbx-vb"].state === "stopped")
     host.commands.length = 0
@@ -4590,7 +4603,7 @@ describe("Firecracker backend — volumes (BAC-393)", () => {
   it("a template of a box with two disks stays a two-disk box: volumes: [] with it is refused, not converted", async () => {
     seed()
     host.missing.add(`${P}/ws/v9`)
-    await make("v9")
+    await makeOld("v9")
     host.active.add("spunto-fc-sbx-v9")
     const { ref } = await fc.snapshotDisks({ handle: "sbx-v9" })
     await expect(fc.create(input("v9b", { from: ref, volumes: [] }))).rejects.toMatchObject({ code: "invalid", message: expect.stringMatching(/template/) })
@@ -4622,7 +4635,7 @@ describe("Firecracker backend — grow and snapshotDisks per disk (BAC-393)", ()
     host.volsizes.set(`${P}/vol/gv1/cache`, 2 * GIB)
     host.volsizes.set(`${P}/ws/gv1`, 5 * GIB)
     const r = await fc.grow({ handle: "sbx-gv1", disk: "data", gb: 10 })
-    expect(r).toMatchObject({ changed: true, running: true, disks: { root: 10, workspace: 5, data: 10, cache: 2 }, workspaceGb: 5 })
+    expect(r).toMatchObject({ changed: true, running: true, disks: { root: 10, workspace: 5, data: 10, cache: 2 } })
     expect(host.commands).toContain(`zfs set volsize=${10 * GIB} ${P}/vol/gv1/data`)
     expect(host.commands.some((c) => c.startsWith("zfs set volsize") && c.includes("/cache"))).toBe(false)
     // The guest is told of every drive (Firecracker re-reads their size): root, ws, vol0 (data), vol1.
@@ -4631,10 +4644,9 @@ describe("Firecracker backend — grow and snapshotDisks per disk (BAC-393)", ()
     await expect(fc.grow({ handle: "sbx-gv1", disk: "nope", gb: 40 })).rejects.toMatchObject({ code: "invalid" })
     await expect(fc.grow({ handle: "sbx-gv1", disk: "data" })).rejects.toMatchObject({ code: "invalid" })
     await expect(fc.grow({ handle: "sbx-gv1", disk: "data", gb: 501 })).rejects.toMatchObject({ code: "invalid" })
-    expect(await fc.grow({ handle: "sbx-gv1", disk: "root", gb: 60 })).toMatchObject({ disks: { root: 60 }, rootGb: 60 })
-    // A box from before volumes: `workspace` is its /workspace, the old arguments are unchanged.
-    expect(await fc.grow({ handle: "sbx-gv2", disk: "workspace", gb: 30 })).toMatchObject({ workspaceGb: 30, disks: { workspace: 30 } })
-    expect(await fc.grow({ handle: "sbx-gv2", rootGb: 50, workspaceGb: 30 })).toMatchObject({ rootGb: 50, workspaceGb: 30 })
+    expect(await fc.grow({ handle: "sbx-gv1", disk: "root", gb: 60 })).toMatchObject({ disks: { root: 60 } })
+    // A box from before volumes: `workspace` is its /workspace.
+    expect(await fc.grow({ handle: "sbx-gv2", disk: "workspace", gb: 30 })).toMatchObject({ disks: { workspace: 30 } })
   })
 
   it("snapshotDisks without argument takes every disk at one instant; a box from it has the same volumes, cloned", async () => {
@@ -4713,7 +4725,8 @@ describe("Firecracker backend — SPUNTO_FC_SINGLE_DISK_DEFAULT (BAC-393)", () =
   const drives = () => host.api.filter((c) => c.method === "PUT" && c.path.startsWith("/drives/")).map((c) => c.body.drive_id)
   afterEach(() => void delete process.env.SPUNTO_FC_SINGLE_DISK_DEFAULT)
 
-  it("off (the default): volumes absent is the implicit workspace, as ever", async () => {
+  it("=0: volumes absent is the implicit workspace, as before 0.7", async () => {
+    process.env.SPUNTO_FC_SINGLE_DISK_DEFAULT = "0"
     seed()
     host.missing.add(`${P}/ws/sd0`)
     const vm = await make("sd0")
@@ -4721,8 +4734,7 @@ describe("Firecracker backend — SPUNTO_FC_SINGLE_DISK_DEFAULT (BAC-393)", () =
     expect(drives()).toEqual(["root", "ws"])
   })
 
-  it("on: volumes absent gives one disk; explicit volumes and volumes: [] are as asked", async () => {
-    process.env.SPUNTO_FC_SINGLE_DISK_DEFAULT = "1"
+  it("the default: volumes absent gives one disk; explicit volumes are as asked", async () => {
     seed()
     host.missing.add(`${P}/ws/sd1`)
     expect((await make("sd1")).volumes).toEqual([])
@@ -4735,8 +4747,7 @@ describe("Firecracker backend — SPUNTO_FC_SINGLE_DISK_DEFAULT (BAC-393)", () =
     expect(drives()).toEqual(["root", "ws"])
   })
 
-  it("on: a create that takes back a /workspace already here, or says previousHandle, keeps it — a service's rebuild is untouched", async () => {
-    process.env.SPUNTO_FC_SINGLE_DISK_DEFAULT = "1"
+  it("a create that takes back a /workspace already here keeps it, a service's rebuild; with none here, previousHandle adds no empty disk", async () => {
     seed()
     // ws/sd3 is on the machine (not "missing"): the box is a rebuild's.
     host.missing.clear()
@@ -4744,12 +4755,21 @@ describe("Firecracker backend — SPUNTO_FC_SINGLE_DISK_DEFAULT (BAC-393)", () =
     expect(registry().vms["sbx-sd3"]).not.toHaveProperty("volumes")
     seed()
     host.missing.add(`${P}/ws/sd4`)
-    const vm = await make("sd4", { previousHandle: "sbx-sd4" })
-    expect(vm).not.toHaveProperty("volumes")
+    expect((await make("sd4", { previousHandle: "sbx-sd4" })).volumes).toEqual([])
   })
 
-  it("on: a copy keeps what its template has (a box from before: its workspace)", async () => {
-    process.env.SPUNTO_FC_SINGLE_DISK_DEFAULT = "1"
+  it("a zfs that cannot say whether a /workspace is here: the create is refused, not made without it", async () => {
+    seed()
+    host.failing = /^zfs list -H -o name \S+\/ws\/sd6$/
+    try {
+      await expect(fc.create(input("sd6"))).rejects.toThrow(/zfs list/)
+      expect(registry().vms["sbx-sd6"]).toBeUndefined()
+    } finally {
+      host.failing = null
+    }
+  })
+
+  it("a copy keeps what its template has (a box from before: its workspace)", async () => {
     seed({ "tpl-sd": { ref: "tpl-sd", handle: "sbx-src", size: "small", kind: "disks", state: "ready", vmstate: "", mem: "", kernel: KERNEL_ID, createdAt: "t" } })
     host.missing.add(`${P}/ws/sd5`)
     const vm = await make("sd5", { from: "tpl-sd" })
