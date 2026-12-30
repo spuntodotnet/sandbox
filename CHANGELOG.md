@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.1
 
 - **A box whose env has a variable named `B` or `SH` starts.** The guest's init has variables of these names, and the
   box's took their place: it was `running` with its bootstrap never started. `AGENTPID`, `AGENTSIG` and `RESUMED` sent
