@@ -44,6 +44,8 @@ const host = vi.hoisted(() => {
     commands: [] as string[],
     /** Datasets `zfs list` does not find. */
     missing: new Set<string>(),
+    /** Per dataset, the volumes under it (`zfs list -t volume -r`), one per line. */
+    volumesUnder: new Map<string, string>(),
     /** Unpackers stay up (and say "done" when they go) instead of exiting at once with nothing. */
     slowUnpacker: false,
     /** What the registry says a reference points at (`crane digest`); one it does not have, it cannot say. */
@@ -235,6 +237,7 @@ vi.mock("node:child_process", async (orig) => {
     if (cmd === "zfs" && args[0] === "get" && args.includes("available")) out = `${host.poolFree}\n`
     if (cmd === "zfs" && args[0] === "get" && args.includes("property,value")) out = host.memProps
     if (cmd === "zfs" && args[0] === "get" && args.includes("mounted")) out = "yes\n"
+    if (cmd === "zfs" && args[0] === "list" && args.includes("volume") && args.includes("-r")) out = host.volumesUnder.get(last) ?? ""
     if (cmd === "zfs" && args[0] === "list" && args.includes("clones") && !args.includes("createtxg")) out = host.snapClones.get(last) ?? ""
     if (cmd === "zfs" && args[0] === "list" && args.includes("createtxg")) out = host.snapClones.get(last) ?? ""
     if (cmd === "zfs" && args[0] === "list" && args.includes("snapshot") && args.includes("name") && !args.includes("createtxg")) out = host.snapNames.get(last) ?? ""
@@ -4446,6 +4449,76 @@ describe("Firecracker backend — volumes (BAC-393)", () => {
     await fc.destroy({ handle: "sbx-v5" })
     await until(() => !registry().vms["sbx-v5"])
     expect(host.commands).toContain(`zfs destroy -r ${P}/ws/v5`)
+  })
+
+  describe("a destroy for good of a box that is no longer there", () => {
+    const destroyed = () => host.commands.filter((c) => c.startsWith("zfs destroy"))
+    /** A rebuild that stopped half-way: destroyed keeping its volumes, never made again. */
+    const half = async (id: string, volumes?: object[]) => {
+      seed()
+      host.missing.add(`${P}/ws/${id}`)
+      if (volumes) for (const d of [`vol/${id}`, ...volumes.map((v) => `vol/${id}/${(v as { name: string }).name}`)]) host.missing.add(`${P}/${d}`)
+      await (volumes ? make(id, { volumes }) : makeOld(id))
+      host.missing.clear()
+      await fc.destroy({ handle: `sbx-${id}`, keepVolumes: true })
+      await until(() => !registry().vms[`sbx-${id}`])
+      host.commands.length = 0
+      host.missing.add(`${P}/${volumes ? "ws" : "vol"}/${id}`)
+    }
+
+    it("takes the /workspace its rebuild had kept, once", async () => {
+      await half("g1")
+      await fc.destroy({ handle: "sbx-g1", sandboxId: "g1" })
+      expect(destroyed()).toEqual([`zfs destroy -r ${P}/ws/g1`])
+      host.missing.add(`${P}/ws/g1`)
+      host.commands.length = 0
+      await fc.destroy({ handle: "sbx-g1", sandboxId: "g1" })
+      expect(destroyed()).toEqual([])
+    })
+
+    it("takes its other volumes, each before what holds them", async () => {
+      await half("g2", [{ name: "data", size: 1, mount: "/data", persist: "keep" }])
+      host.volumesUnder.set(`${P}/vol/g2`, `${P}/vol/g2/data\n`)
+      await fc.destroy({ handle: "sbx-g2", sandboxId: "g2" })
+      expect(destroyed()).toEqual([`zfs destroy -r ${P}/vol/g2/data`, `zfs destroy -r ${P}/vol/g2`])
+    })
+
+    it("takes nothing when told to keep, without the box's id, or with another's", async () => {
+      await half("g3")
+      await fc.destroy({ handle: "sbx-g3", sandboxId: "g3", keepVolumes: true })
+      await fc.destroy({ handle: "sbx-g3" })
+      await fc.destroy({ handle: "sbx-other", sandboxId: "g3" })
+      await fc.destroy({ handle: "sbx-", sandboxId: "" })
+      for (const id of ["g3/x", "g3@ready", "../ws/g3", "g3 x"]) await fc.destroy({ handle: `sbx-${id}`, sandboxId: id })
+      expect(host.commands.filter((c) => c.startsWith("zfs"))).toEqual([])
+    })
+
+    it("takes nothing once the box is made again, even when asked before", async () => {
+      await half("g4")
+      // The first destroy holds the box's turn; the second waits behind it, and a create comes before its turn.
+      let open = () => {}
+      host.commandGate = { match: `zfs list -H -o name ${P}/ws/g4`, open: new Promise<void>((r) => (open = r)) }
+      const first = fc.destroy({ handle: "sbx-g4", sandboxId: "g4" })
+      await until(() => host.commands.some((c) => c.includes("/ws/g4")))
+      host.commandGate = null
+      const second = fc.destroy({ handle: "sbx-g4", sandboxId: "g4" })
+      await fc.create(input("g4", { volumes: [{ name: "workspace", path: "/workspace" }] }))
+      open()
+      await Promise.all([first, second])
+      await until(() => registry().vms["sbx-g4"]?.state === "running")
+      expect(destroyed().filter((c) => c.endsWith("/ws/g4"))).toHaveLength(1)
+    })
+
+    it("fails when zfs cannot say what is left, rather than answer done", async () => {
+      await half("g5")
+      host.failing = /^zfs list -H -o name \S+\/ws\/g5$/
+      try {
+        await expect(fc.destroy({ handle: "sbx-g5", sandboxId: "g5" })).rejects.toThrow(/zfs list/)
+      } finally {
+        host.failing = null
+      }
+      expect(destroyed()).toEqual([])
+    })
   })
 
   it("refuses what is not a volume: names, sizes, mounts, duplicates, a template — invalid, nothing made", async () => {

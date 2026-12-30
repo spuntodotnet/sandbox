@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **A box deleted for good takes its volumes with it, even when the box itself is gone already.** A rebuild destroys
+  the box keeping its volumes, then makes it again. When that create was refused (the pool full), a later `destroy`
+  found no box, answered done, and the volumes stayed on the machine with nothing to find them. A `destroy` with
+  `sandboxId` and without `keepVolumes` now takes them. A caller that only repairs something must say `keepVolumes`.
+
 ## 0.7.0
 
 - **A snapshot of the disks alone has what the box just wrote.** With `sandboxd`, a file written some seconds before
