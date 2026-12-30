@@ -18,13 +18,12 @@ export function bootExtraPreamble(script: string | undefined): string {
   return [
     "# spunto boot extra",
     "(",
-    "B=/.spunto/busybox",
-    "D=/run/spunto/boot-extra",
-    "$B mkdir $D 2>/dev/null || exit 0",
-    `$B echo '${Buffer.from(script).toString("base64")}' | $B base64 -d > $D/script || exit 0`,
-    'S=sh; command -v sh >/dev/null 2>&1 || S="$B sh"',
+    // No variable of its own: one the box's env has too would reach the script with our value, not the caller's.
+    "/.spunto/busybox mkdir /run/spunto/boot-extra 2>/dev/null || exit 0",
+    `/.spunto/busybox echo '${Buffer.from(script).toString("base64")}' | /.spunto/busybox base64 -d > /run/spunto/boot-extra/script || exit 0`,
     'echo "[spunto] boot extra: started" > /dev/console',
-    "$B setsid $S $D/script",
+    "if command -v sh >/dev/null 2>&1; then /.spunto/busybox setsid sh /run/spunto/boot-extra/script",
+    "else /.spunto/busybox setsid /.spunto/busybox sh /run/spunto/boot-extra/script; fi",
     'echo "[spunto] boot extra: exited $?" > /dev/console',
     ") < /dev/null >> /var/log/spunto-bootstrap.log 2>&1 &",
     "",

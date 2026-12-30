@@ -35,7 +35,7 @@ esac
 })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
-const boot = () => spawnSync("sh", ["-c", BOOTSTRAP.replace("/.spunto/busybox", join(dir, "busybox")).replace("/var/lib/spunto-sandbox", disk)], { encoding: "utf8" }).stdout
+const boot = (env: Record<string, string> = {}) => spawnSync("sh", ["-c", `exec 2>&1\n${BOOTSTRAP.replaceAll("/.spunto/busybox", join(dir, "busybox")).replace("/var/lib/spunto-sandbox", disk)}`], { encoding: "utf8", env: { ...process.env, ...env } }).stdout
 const ran = () => readFileSync(join(dir, "ran"), "utf8").split("\n")
 const noAgentInMmds = () => rmSync(join(dir, "mmds/agent"))
 
@@ -65,4 +65,13 @@ it("runs the one there when MMDS has another it cannot give, and never keeps one
   writeFileSync(join(dir, "mmds/sha256"), "0".repeat(64))
   expect(boot()).toBe("sbx: the agent v2 from MMDS did not check out\nagent up: serve agent.mjs\n")
   expect(existsSync(join(disk, "agent-v2"))).toBe(false)
+})
+
+it("hands the agent the box's env as given, whatever the names it uses itself", () => {
+  const shows = AGENT + 'env | grep "=box\'s own$" | sort\n'
+  writeFileSync(join(dir, "mmds/sha256"), createHash("sha256").update(shows).digest("hex"))
+  writeFileSync(join(dir, "mmds/agent"), gzipSync(shows).toString("base64").replace(/.{1,76}/g, "$&\n"))
+  const names = [...new Set([...BOOTSTRAP.matchAll(/(?:^|[\s;(&|])([A-Za-z_]\w*)=/g)].map((m) => m[1]!))].sort()
+  expect(names).toEqual(expect.arrayContaining(["B", "D", "a", "sum", "tok", "v"]))
+  expect(boot(Object.fromEntries(names.map((n) => [n, "box's own"])))).toBe(`agent up: serve agent.mjs\n${names.map((n) => `${n}=box's own\n`).sort().join("")}`)
 })

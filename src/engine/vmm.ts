@@ -6,7 +6,7 @@ import http from "node:http"
 import { SandboxError } from "./types"
 
 import { BIN, DRIVE_ROOT, DRIVE_WS, FC_ARGS, GUEST_IP, GUEST_MAC, GW_IP, JAILED, JAILER_BIN, JAIL_BASE, MEM_ROOT, NETNS_DIR, RUN, SLICE, STATE, WAKE_PORT, specOf } from "./config"
-import { ok, q, run,  } from "./host-commands"
+import { ok, q, run } from "./host-commands"
 import { cpuLimits, ensureJailer, jailIdOf, jailSockOf, kernelPathOf, makeJail, plainSockOf, sockOf, uidOf, unjail, withVmmPaths } from "./jail"
 import { ensureNet, netOf } from "./network"
 import { Snapshot, Vm, reg, save } from "./registry"
@@ -16,6 +16,7 @@ import { busyboxFor } from "./busybox"
 import { bootExtraFor, checkBootExtra } from "./boot-extra"
 import { growfsFor } from "./growfs"
 import { clockSyncOf } from "./clock"
+import { guestEnvOf, movesEnv } from "./guest-env"
 import { idleReclaimOf } from "./reclaim"
 import { stopReasonOf, type StopReason } from "./oom"
 import { step, stepOf } from "./trace"
@@ -189,12 +190,10 @@ export function setGuestData(fn: typeof guestData) {
  * without the processes going (§ 4.10).
  */
 export function mmdsData(vm: Vm, opts: { resume?: boolean; reidentify?: boolean } = {}) {
-  const env = Object.entries(vm.env)
-    .map(([k, v]) => `${k}=${q(v)}`)
-    .join("\n")
+  const { file: env, preamble: envPreamble } = guestEnvOf(vm.env, opts.resume === true && !opts.reidentify && !vm.envMoved)
   const boot = opts.resume === undefined && !opts.reidentify
   const extra = guestData?.(boot ? "boot" : "load", vm.handle)
-  const before = clockSyncOf() + preambleOf(vm)
+  const before = envPreamble + clockSyncOf() + preambleOf(vm)
   const own = idleReclaimOf() + vm.bootstrap
   const after = bootExtraFor(vm.handle, vm.bootExtra, before + own) + own
   const growfs = growfsFor(vm.handle, before + after, JSON.stringify([extra, env, before, after]).length * 1.4)
@@ -216,8 +215,14 @@ export function mmdsData(vm: Vm, opts: { resume?: boolean; reidentify?: boolean 
   }
 }
 
+/** How the env this RAM holds was given: its own load gives it the same way (`guestEnvOf`). */
+function noteEnv(vm: Vm) {
+  if (movesEnv(vm.env)) vm.envMoved = true
+  else delete vm.envMoved
+}
+
 /** A script for `setBootExtra`, checked against the bootstrap this box has. */
-export const bootExtraOf = (vm: Vm, script: unknown) => checkBootExtra(script, clockSyncOf() + preambleOf(vm) + idleReclaimOf() + vm.bootstrap)
+export const bootExtraOf = (vm: Vm, script: unknown) => checkBootExtra(script, guestEnvOf(vm.env).preamble + clockSyncOf() + preambleOf(vm) + idleReclaimOf() + vm.bootstrap)
 
 export function kernelArgs(opts: { init?: string; readOnly?: boolean; args?: string[] } = {}) {
   return [
@@ -355,6 +360,7 @@ export const coldBoot = stepOf("vmm.boot", (vm: Vm) => ({ "sandbox.handle": vm.h
   await addBalloon(h)
   await fc(h, "PUT", "/mmds/config", { version: "V2", network_interfaces: ["eth0"] })
   await fc(h, "PUT", "/mmds", mmdsData(vm))
+  noteEnv(vm)
   await fc(h, "PUT", "/actions", { action_type: "InstanceStart" })
   // Booted from the disk: dirty pages tracked from the first one, so its first snapshot is a Diff
   // holding all of its memory (`Boot`).
@@ -387,6 +393,7 @@ export const loadSnapshot = stepOf("vmm.load", (vm: Vm, snap: Snapshot, opts: { 
   }
   // Not part of a snapshot: the data store starts empty after a load.
   await fc(h, "PUT", "/mmds", mmdsData(vm, opts.reidentify ? { reidentify: true } : { resume: snap.own }))
+  if (opts.reidentify || !snap.own) noteEnv(vm)
   // Its RAM knows its disks at the size they had when it was frozen: Firecracker re-reads them
   // before the resume — so before the knock, after which the init's `grow_fs` reads the size.
   await refreshDrives(h, vm)

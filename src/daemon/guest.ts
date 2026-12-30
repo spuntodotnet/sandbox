@@ -20,9 +20,11 @@ import { AGENT_ADDR, AGENT_FILE, AGENT_PORT } from "./config"
  * have its version yet, and is kept on the disk: a box loaded from a snapshot made under an older
  * daemon still finds one. Checked at every start, and on the disk before it takes its name: a host that lost its power
  * a few seconds after it was written left the name with nothing in it, and the box never answered again. Its argument `agent.mjs` is for the init, which signals the process whose
- * command line says so (it was written for Spunto's own agent).
+ * command line says so (it was written for Spunto's own agent). All of its variables stay in the `$(…)`: one the box's
+ * env has too (`B`, `D`, `v`…) would reach the box's programs with our value.
  */
-export const BOOTSTRAP = String.raw`B=/.spunto/busybox
+export const BOOTSTRAP = String.raw`set -- "$(
+B=/.spunto/busybox
 D=/var/lib/spunto-sandbox
 $B mkdir -p $D && $B chmod 700 $D
 body() { $B tr -d '\r' | $B sed '1,/^$/d'; }
@@ -39,13 +41,15 @@ whole() { [ -x "$1" ] && [ "$($B sha256sum "$1" | $B cut -d' ' -f1)" = "$sum" ];
 if [ -n "$v" ] && ! whole "$a"; then
   get agent > $D/agent.b64 && $B base64 -d < $D/agent.b64 | $B gunzip > "$a.new" &&
     $B chmod 755 "$a.new" && whole "$a.new" && $B fsync "$a.new" && $B mv -f "$a.new" "$a" ||
-    echo "sbx: the agent $v from MMDS did not check out"
+    echo "sbx: the agent $v from MMDS did not check out" >&2
   $B rm -f $D/agent.b64 "$a.new"
 fi
 $B rm -f $D/mmds.http
 [ -n "$v" ] && [ -x "$a" ] || a=$($B ls -t $D/agent-* 2>/dev/null | $B head -1)
-if [ ! -x "$a" ]; then echo "sbx: no agent here (none in MMDS, none on this disk)"; exec $B sleep 5; fi
-exec "$a" serve agent.mjs
+[ ! -x "$a" ] || echo "$a"
+)"
+if [ -z "$1" ]; then echo "sbx: no agent here (none in MMDS, none on this disk)"; exec /.spunto/busybox sleep 5; fi
+exec "$1" serve agent.mjs
 `
 
 type Agent = { version: string; sha256: string; b64: string }
