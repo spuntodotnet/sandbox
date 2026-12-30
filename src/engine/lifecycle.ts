@@ -4,14 +4,15 @@ import { SandboxError, type CreateInput } from "./types"
 import { STATE, WS_SIZE, rootSizeOf } from "./config"
 import { ms, run } from "./host-commands"
 import { ensureImage } from "./images"
+import { handleOf } from "./archive"
 import { destroyMem, inMem, memDir } from "./memory"
 import { releasing, removeNet } from "./network"
 import { Build, Snapshot, Template, Vm, reg, save, serial } from "./registry"
 import { cleanShutdown, copyIn, readyTemplateOf, sameKernel, vmDir } from "./snapshots"
 import { coldBoot, loadSnapshot, stopVmm } from "./vmm"
-import { destroyDataset, ds, exists, growTo, mkfs, waitDev } from "./zfs"
+import { destroyDataset, ds, exists, growTo, held, mkfs, waitDev } from "./zfs"
 import { annotate, mark, stepOf } from "./trace"
-import { destroyVolumes, ensureVolume, tplPart, volumesToDestroy, volDataset } from "./volumes"
+import { WORKSPACE, destroyVolumes, ensureVolume, tplPart, volumesToDestroy, volDataset, volParent } from "./volumes"
 
 // ── Creation ────────────────────────────────────────────────────────────────
 
@@ -274,5 +275,26 @@ export function removeVm(vm: Vm, keepVolumes: boolean): Promise<void> {
       releasing.delete(vm.net)
       save()
     }
+  })
+}
+
+/**
+ * The volumes of a box that is no longer here: a rebuild's destroy kept them, its create never came (refused, the pool
+ * full), and its owner now deletes it for good. Nothing else would ever find them. Behind whatever runs on that box,
+ * and nothing is touched once a box has that id again. A `zfs` that cannot answer throws: "ok" would leave them.
+ */
+export function removeLeftVolumes(sandboxId: string): Promise<void> {
+  const handle = handleOf(sandboxId)
+  return serial(handle, async () => {
+    if (!/^[\w.:-]+$/.test(sandboxId) || Object.values(reg().vms).some((vm) => vm.sandboxId === sandboxId)) return
+    const [ws, parent] = [volDataset(sandboxId, WORKSPACE), volParent(sandboxId)]
+    const left = (await held(ws)) ? [ws] : []
+    // Each volume before what holds them: a snapshot's clone may need its blocks (`destroyDataset` hands them over).
+    if (await held(parent)) left.push(...(await run("zfs", ["list", "-H", "-o", "name", "-t", "volume", "-r", parent])).split("\n").map((l) => l.trim()).filter(Boolean), parent)
+    if (!left.length) return
+    console.log(`[firecracker] ${handle}: no box any more, destroyed for good: ${left.join(", ")} go`)
+    const origins = await forkOrigins(left)
+    for (const d of left) await destroyDataset(d, { patient: true })
+    for (const o of origins) await run("zfs", ["destroy", o]).catch(() => {})
   })
 }

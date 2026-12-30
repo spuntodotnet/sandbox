@@ -12,7 +12,7 @@ import { GIB, GUEST_KERNEL, SIZES, STATE, checkResources, bytesOf, maxDiskGb, re
 import { ensureHost } from "./host"
 import { ms, run } from "./host-commands"
 import { checkRegistryAuth } from "./images"
-import { createInBackground, removeVm } from "./lifecycle"
+import { createInBackground, removeLeftVolumes, removeVm } from "./lifecycle"
 import { destroyMem } from "./memory"
 import { freeNet, netOf } from "./network"
 import { Build, Vm, reg, save, serial, vmOf } from "./registry"
@@ -245,11 +245,13 @@ export const engine: Engine = {
 
   // Within the platform's budget nearly always: its steps are in the caller's trace (those of one
   // that outlives the answer too, under a span that has ended — `engine.destroy.pending`).
-  destroy({ handle, keepVolumes }) {
+  destroy({ handle, sandboxId, keepVolumes }) {
     return op("destroy", { "sandbox.handle": handle, "sandbox.keep_volumes": keepVolumes === true }, async (span) => {
       const vm = reg().vms[handle]
-      if (!vm) return
-      const removal = removeVm(vm, keepVolumes === true)
+      // No box: what an earlier destroy kept for a rebuild that never came goes too, when the caller names its box and
+      // asks to keep nothing. Both must say the same box: a volume is never taken on a handle alone.
+      if (!vm && (keepVolumes || !sandboxId || handle !== handleOf(sandboxId))) return
+      const removal = vm ? removeVm(vm, keepVolumes === true) : removeLeftVolumes(sandboxId!)
       // Within the platform's 10 s budget, whatever the guest takes to shut down; then on its own.
       const outcome = await Promise.race([removal.then(() => "done" as const), new Promise<"pending">((r) => setTimeout(() => r("pending"), 6_000))])
       if (outcome === "pending") {

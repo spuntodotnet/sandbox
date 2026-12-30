@@ -231,7 +231,11 @@ export type Engine = {
   stop(input: HandleInput): Promise<AsyncTrace>
   /** Stop a box **keeping its RAM**: the next `start` resumes it, processes and all. Answers at once. */
   pause(input: HandleInput): Promise<AsyncTrace>
-  /** Remove a box: VMM, network, disks (`keepVolumes`: /workspace stays, for a rebuild), memory files. */
+  /**
+   * Remove a box: VMM, network, disks (`keepVolumes`: /workspace stays, for a rebuild), memory files. With `sandboxId`
+   * and without `keepVolumes`, the volumes an earlier destroy kept go too when the box itself is no longer there: a
+   * caller that repairs something, and does not mean to delete the data, must say `keepVolumes`.
+   */
   destroy(input: HandleInput): Promise<void>
   describe(input: HandleInput): Promise<Description>
   /** Run a recipe in a builder microVM: its disk becomes what `create({ from: ref })` boots. */
