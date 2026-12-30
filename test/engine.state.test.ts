@@ -974,6 +974,66 @@ describe("Firecracker backend — a build's network and a build deleted halfway"
   })
 })
 
+describe("Firecracker backend — two creates of one box at once", () => {
+  const builds = { "bld-tw": { ref: "bld-tw", buildId: "tw", image: "img:a", size: "small", net: 99, state: "ready", phase: "ready", pre: "", post: "", createdAt: "t" } }
+  const input = (image: string, extra: object = {}) => ({ sandboxId: "tw", name: "tw", image, from: "bld-tw", bootstrap: "true", env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" }, ...extra })
+  const starts = () => host.commands.filter((c) => c.startsWith("systemd-run") && c.includes("--unit=spunto-fc-sbx-tw")).length
+  const there: [string, Record<string, unknown>][] = [["none there", {}], ["one in error there", { "sbx-tw": { handle: "sbx-tw", sandboxId: "tw", name: "tw", size: "small", image: "img:old", net: 140, env: {}, bootstrap: "true", state: "error", error: "x", createdAt: "t" } }]]
+  for (const [what, vms] of there) {
+    it(`${what}: one VMM and one network; the same create is answered with that box, another one refused`, async () => {
+      for (const second of ["img:a", "img:b"]) {
+        writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms, templates: {}, images: {}, builds }))
+        _test.restart()
+        host.commands.length = 0
+        const [one, two] = await Promise.allSettled([fc.create(input("img:a")), fc.create(input(second))])
+        const net = registry().vms["sbx-tw"].net
+        expect(one).toMatchObject({ status: "fulfilled", value: { handle: "sbx-tw" } })
+        if (second === "img:a") expect(two).toMatchObject({ status: "fulfilled", value: { handle: "sbx-tw" } })
+        else expect(two).toMatchObject({ status: "rejected", reason: { code: "invalid", message: expect.stringMatching(/already exists, made from img:a/) } })
+        await until(() => registry().vms["sbx-tw"].state !== "creating")
+        await new Promise((r) => setTimeout(r, 50))
+        expect(registry().vms["sbx-tw"]).toMatchObject({ state: "running", image: "img:a", net })
+        expect(starts()).toBe(1)
+        // Later too: the same is repeated, another image refused.
+        expect(await fc.create(input("img:a"))).toEqual({ handle: "sbx-tw" })
+        await expect(fc.create(input("img:b"))).rejects.toMatchObject({ code: "invalid" })
+        await expect(fc.create(input("img:a", { previousHandle: "sbx-tw" }))).rejects.toThrow(/already exists/)
+        expect(starts()).toBe(1)
+        await fc.destroy({ handle: "sbx-tw" })
+      }
+    })
+  }
+
+  it("one that fails once its VMM is started: stopped at once, its network not given to another box before it is torn down", async () => {
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: {}, templates: {}, images: {}, builds }))
+    _test.restart()
+    host.commands.length = 0
+    host.apiFailing = /^\/actions$/
+    await fc.create(input("img:a"))
+    await until(() => host.commands.includes("systemctl stop spunto-fc-sbx-tw"))
+    host.apiFailing = null
+    const { net, state } = registry().vms["sbx-tw"]
+    expect(state).toBe("error")
+    await fc.create({ ...input("img:a"), sandboxId: "tw2", name: "tw2" })
+    expect(registry().vms["sbx-tw2"].net).not.toBe(net)
+    await until(() => registry().vms["sbx-tw2"].state === "running")
+    await fc.create(input("img:a"))
+    await until(() => registry().vms["sbx-tw"].state === "running")
+    for (const handle of ["sbx-tw", "sbx-tw2"]) await fc.destroy({ handle })
+  })
+
+  it("two builds of one recipe at once: one builder", async () => {
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: {}, templates: {}, images: {}, builds: {} }))
+    _test.restart()
+    const nets: number[] = []
+    const build = () => fc.build({ buildId: "twb", image: "img:a", steps: [] } as never).then(() => nets.push(registry().builds["bld-twb"].net))
+    await Promise.all([build(), build()])
+    expect(new Set(nets).size).toBe(1)
+    expect(Object.keys(registry().builds)).toEqual(["bld-twb"])
+    await until(() => registry().builds["bld-twb"].state !== "running")
+  })
+})
+
 describe("Firecracker backend — fork: a copy of a running box, its processes included", () => {
   const box = (h: string, net: number, extra: Record<string, unknown> = {}) => ({
     handle: h,
