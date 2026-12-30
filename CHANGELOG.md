@@ -5,6 +5,10 @@
 - **A box being paused keeps its processes when the daemon restarts at that moment.** Its memory was saved, but the
   registry said so only once its VMM had gone: a daemon stopped in between left a box that booted from its disk. It is
   now written before, and the next daemon finishes the pause.
+- **A box that was resumed late gets the right time within a minute** (`SPUNTO_FC_CLOCK_SYNC`). The guest's init sets
+  the clock at a resume to a time read before it; a busy box, whose init ran minutes later, stayed minutes late, and
+  slewing took days. The clock loop now sets it once after each resume, forward only. It needs perl in the image, and
+  is there from a box's next cold boot.
 
 ## 0.8.1
 

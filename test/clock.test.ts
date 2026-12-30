@@ -32,12 +32,13 @@ describe("a box's clock", () => {
   })
 
   // The shell alone: `perl` is a stub that records its mode and answers `code`, `sleep` returns `sleeps` times.
-  const box = ({ perl = true, code = 0, sleeps = 3 } = {}) => {
+  // `looks`: of 1800 s, in steps of 10 s. `on`: shell run at the start of a sleep, `$n` its number.
+  const box = ({ perl = true, code = 0, looks = 3, sleeps = looks * 180, on = "" }: { perl?: boolean; code?: number; looks?: number; sleeps?: number; on?: string } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "clock-"))
     const bin = (f: string, s: string) => writeFileSync(join(dir, f), `#!/bin/sh\n${s}\n`, { mode: 0o755 })
-    bin("bb", `case $1 in\n sleep) echo "$2" >> ${dir}/sleeps; [ "$(wc -l < ${dir}/sleeps)" -le ${sleeps} ] ;;\n *) exec "$@" ;;\nesac`)
+    bin("bb", `case $1 in\n sleep) echo "$2" >> ${dir}/sleeps; n=$(wc -l < ${dir}/sleeps); ${on}\n [ "$n" -le ${sleeps} ] ;;\n *) exec "$@" ;;\nesac`)
     if (perl) bin("perl", `echo "$3" >> ${dir}/calls; echo "+0.200 s: $3"; [ "$3" = set ] || exit ${code}`)
-    const src = clockSyncOf(1800).replaceAll("/.spunto/busybox", `${dir}/bb`).replaceAll("/run/spunto", dir).replaceAll("/dev/console", `${dir}/console`)
+    const src = clockSyncOf(1800).replaceAll("/.spunto/busybox", `${dir}/bb`).replaceAll("/run/spunto", dir).replaceAll("/etc/hosts", `${dir}/hosts`).replaceAll("/dev/console", `${dir}/console`)
       .replaceAll("/var/log/spunto-bootstrap.log", `${dir}/log`)
       .replace("command -v perl", `command -v ${dir}/perl`).replaceAll('$(perl -e', `$(${dir}/perl -e`)
       .replace("\n) &\n", "\n)\n") // the loop in the foreground
@@ -50,7 +51,7 @@ describe("a box's clock", () => {
     const b = box()
     expect(b.go()).toBe("done\n")
     expect(b.read("calls")).toEqual(["set", "slew", "slew", "slew"])
-    expect(b.read("sleeps")[0]).toBe("1800")
+    expect(b.read("sleeps")[0]).toBe("10")
     expect(b.read("log")).toEqual(["[spunto-clock] +0.200 s: set"])
     expect(b.read("console")).toEqual(b.read("log"))
     // The bootstrap started again: never set a second time.
@@ -67,7 +68,7 @@ describe("a box's clock", () => {
   })
 
   it("says it is far off once an hour, not at every look", () => {
-    const b = box({ code: 2, sleeps: 5 }) // every 30 min
+    const b = box({ code: 2, looks: 5 }) // every 30 min
     b.go()
     expect(b.read("log").filter((l) => l.endsWith("slew"))).toHaveLength(3)
   })
@@ -78,5 +79,36 @@ describe("a box's clock", () => {
     b.go()
     expect(b.read("log")).toEqual(["[spunto-clock] kept: no perl in this image"])
     expect(b.read("sleeps")).toEqual([])
+  })
+
+  // What the init does at a resume: the time in `resumed-at`, the clock, then /etc/hosts.
+  const resumed = (at: string) => `echo ${at} > $D/resumed-at; touch -d "1 hour ago" $D/resumed-at`
+
+  it("is set once after a resume, when the init is done with it, then slewed again", () => {
+    const b = box({ sleeps: 200, on: `D=$(dirname "$0"); [ $n = 5 ] && { ${resumed("12.5")}; }; [ $n = 7 ] && touch $D/hosts` })
+    b.go()
+    // At the 5th and the 6th look the init is still at it; 1800 s then start over.
+    expect(b.read("calls")).toEqual(["set", "set", "slew"])
+    expect(b.read("log")).toEqual(["[spunto-clock] +0.200 s: set", "[spunto-clock] resumed: +0.200 s: set"])
+    // Each resume has its own.
+    const two = box({ sleeps: 30, on: `D=$(dirname "$0"); [ $n = 5 ] && { ${resumed("12.5")}; touch $D/hosts; }; [ $n = 15 ] && { ${resumed("80.1")}; touch $D/hosts; }` })
+    two.go()
+    expect(two.read("calls")).toEqual(["set", "set", "set"])
+  })
+
+  it("does not wait for an init that never says it is done: four looks", () => {
+    const b = box({ sleeps: 8, on: `D=$(dirname "$0"); [ $n = 5 ] && { ${resumed("12.5")}; }` })
+    b.go()
+    expect(b.read("calls")).toEqual(["set", "set"])
+    const short = box({ sleeps: 7, on: `D=$(dirname "$0"); [ $n = 5 ] && { ${resumed("12.5")}; }` })
+    short.go()
+    expect(short.read("calls")).toEqual(["set"])
+  })
+
+  it("a loop started after a resume leaves that one alone", () => {
+    const b = box({ sleeps: 10 })
+    writeFileSync(join(b.dir, "resumed-at"), "12.5\n")
+    b.go()
+    expect(b.read("calls")).toEqual(["set"])
   })
 })

@@ -6,7 +6,10 @@
  *
  * - **at the boot**, before anything of the caller's runs: set at once, forward only;
  * - **then, every `SPUNTO_FC_CLOCK_SYNC` seconds**: slewed by the kernel (`adjtime`, 0.5 ms per second at most, so 25 s
- *   take 14 h). Never a jump, never backwards: a database sees a clock a little fast or slow, no more.
+ *   take 14 h). Never a jump, never backwards: a database sees a clock a little fast or slow, no more;
+ * - **after a resume, once**: set at once, forward only, as at the boot. The init has just made its clock jump over the
+ *   pause, to a time the host wrote before it: a busy box whose init ran late stayed as late (327 s seen, 2026-12-30:
+ *   a week of slewing).
  *
  * A box whose clock something else keeps (chrony, ntpd, timesyncd: the kernel's `STA_UNSYNC` is off) is left alone.
  *
@@ -55,11 +58,18 @@ export const CLOCK_PERL = [
   'print "$s: slewed\\n"; exit(abs($off) > 1e8 ? 2 : 0)', // 2: worth a line (over 0.1 s)
 ].join("\n")
 
+/** Seconds between two looks at whether the box was resumed. */
+const STEP = 10
+
 /**
  * The preamble, `""` when it is off. The first part waits (some ms), the loop is detached. One loop per box, as
  * `idleReclaimOf`: a bootstrap started again finds it alive, and never sets the clock again (`clock.set`, on a tmpfs:
  * gone with the boot) — the caller's programs may be there by then. Lines in the bootstrap's log and on the console:
- * the first, and one an hour at most while it is over 0.1 s off.
+ * the first, one a resume, and one an hour at most while it is over 0.1 s off.
+ *
+ * A resume is seen by the time the init writes in `resumed-at` (`/proc/uptime`, frozen with the box). The init sets the
+ * clock after that, from the old time: done first, our jump would be undone. It ends with `/etc/hosts` (`settle`), newer
+ * then than `resumed-at`; four looks at most, for a pause so short that the two dates say nothing.
  */
 export function clockSyncOf(every = clockSyncEvery()): string {
   if (!every) return ""
@@ -76,8 +86,15 @@ export function clockSyncOf(every = clockSyncEvery()): string {
     'if [ -s $D/clock.pid ] && o=$($B cat $D/clock.pid) && [ -n "$o" ] && kill -0 "$o" 2>/dev/null; then exit 0; fi',
     "(",
     "$B sh -c 'echo $PPID' > $D/clock.pid",
-    "n=0",
-    `while $B sleep ${every}; do`,
+    "n=0; s=0; w=0; was=; { read was _ < $D/resumed-at; } 2>/dev/null",
+    `while $B sleep ${STEP}; do`,
+    "  at=; { read at _ < $D/resumed-at; } 2>/dev/null",
+    '  if [ "$at" != "$was" ]; then',
+    "    w=$((w + 1)); [ /etc/hosts -nt $D/resumed-at ] || [ $w -ge 4 ] || continue",
+    '    was=$at; w=0; s=0; n=0; say "resumed: $(perl -e "$C" set 2>&1)"; continue',
+    "  fi",
+    `  s=$((s + ${STEP})); [ $s -ge ${every} ] || continue`,
+    "  s=0",
     '  m=$(perl -e "$C" slew 2>&1); r=$?',
     `  if [ $r -eq 2 ]; then [ $((n % ${Math.max(1, Math.round(3600 / every))})) -eq 0 ] && say "$m"; n=$((n + 1)); else n=0; fi`,
     "done",
