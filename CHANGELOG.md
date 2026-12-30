@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 - **A box deleted for good takes its volumes with it, even when the box itself is gone already.** A rebuild destroys
   the box keeping its volumes, then makes it again. When that create was refused (the pool full), a later `destroy`
