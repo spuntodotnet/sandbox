@@ -235,8 +235,8 @@ export type Engine = {
   /** A full `zfs send` of a ready build, zstd, straight into one object of a bucket. */
   exportBuild(input: { ref: string; target: WriteTarget }): Promise<{ format: BuildFormat } & AsyncTrace>
   exportStatus(input: { ref: string }): Promise<ExportStatus>
-  /** Grow a box's disks, running or not; never shrink. `resizeInGuest`: grow the filesystems from inside now. */
-  grow(input: HandleInput & { rootGb?: number; workspaceGb?: number; /** One disk by name — `root`, or a volume's — to `gb`. */ disk?: string; gb?: number }): Promise<{ rootGb: number; workspaceGb: number; /** Every disk's size, by name: `root` and each volume. */ disks: Record<string, number>; changed: boolean; running: boolean; resizeInGuest: boolean }>
+  /** Grow one disk — `root`, or a volume's name — to `gb`, the box running or not; never shrink. Without `disk`: only says the sizes. `resizeInGuest`: grow the filesystems from inside now. */
+  grow(input: HandleInput & { disk?: string; gb?: number }): Promise<{ /** Every disk's size, by name: `root` and each volume. */ disks: Record<string, number>; changed: boolean; running: boolean; resizeInGuest: boolean }>
   /** A template of a running box (RAM and disks), kept for many copies: `create({ from: ref })`. */
   snapshot(input: HandleInput): Promise<{ ref: string } & AsyncTrace>
   /** A copy of a running box, for one `create({ from: ref })` (or many: `model`). Answers once the source runs again. */

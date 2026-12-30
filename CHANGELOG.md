@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking: a box has one disk unless it asks for more.** A create with no `volumes` used to add a 20 GB disk on
+  `/workspace`. It now makes the system disk alone, and `/workspace` is a folder on it: it goes with the box. For a
+  disk that outlives a rebuild, ask for a volume with `persist: "keep"`. The boxes there are keep their disks, and so
+  does a box created again with a `/workspace` still on the machine. `SPUNTO_FC_SINGLE_DISK_DEFAULT=0` brings the
+  former default back, per machine.
+- **Breaking: `grow` takes one disk by its name, `{ disk, gb }`.** `rootGb` and `workspaceGb` are refused, with what to
+  write instead, and gone from the answer: read `disks.root` and `disks.workspace`. `grow` with neither still only
+  says the sizes, now on a full pool too.
+- **A create is refused when ZFS cannot say whether the box's `/workspace` is on the machine**, rather than made
+  without it.
+
 ## 0.6.16
 
 - **A busy box answers as soon as it is resumed.** The guest scheduler's clock was moved over the time a box had been
