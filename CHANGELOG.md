@@ -1,15 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 - **A snapshot of the disks alone has what the box just wrote.** With `sandboxd`, a file written some seconds before
   could be there, empty: it was still in the guest's memory. The guest now runs `sync` first, 10 s at most. One that
   does not answer is copied all the same, and the answer says so (`synced: false`).
 - **Breaking: a box has one disk unless it asks for more.** A create with no `volumes` used to add a 20 GB disk on
-  `/workspace`. It now makes the system disk alone, and `/workspace` is a folder on it: it goes with the box. For a
-  disk that outlives a rebuild, ask for a volume with `persist: "keep"`. The boxes there are keep their disks, and so
-  does a box created again with a `/workspace` still on the machine. `SPUNTO_FC_SINGLE_DISK_DEFAULT=0` brings the
-  former default back, per machine.
+  `/workspace`. It now makes the system disk alone, and `/workspace` is a folder on it: it goes with the box. A new
+  `small` or `default` box has 40 GB in all, where it had 40 and 20 (20 GB for `nano` and `micro`, 50 for `large`, 60
+  for `xlarge`); to give it more, grow `root`. For a disk that outlives a rebuild, ask for a volume with
+  `persist: "keep"`. The boxes there are keep their disks, and so does a box created again with a `/workspace` still on
+  the machine. `SPUNTO_FC_SINGLE_DISK_DEFAULT=0` brings the former default back, per machine.
 - **Breaking: `grow` takes one disk by its name, `{ disk, gb }`.** `rootGb` and `workspaceGb` are refused, with what to
   write instead, and gone from the answer: read `disks.root` and `disks.workspace`. `grow` with neither still only
   says the sizes, now on a full pool too.
