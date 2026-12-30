@@ -171,15 +171,26 @@ export type Registry = {
 export let registry: Registry | null = null
 export const registryFile = () => join(STATE, "registry.json")
 
+/**
+ * Only a file that is not there is an empty registry. One that cannot be read is an error, at every call until it can
+ * be: taken for empty, every box would be `missing`, a destroy would answer yes, and the next save would forget them.
+ */
 export function reg(): Registry {
   if (registry) return registry
+  let read: Registry
   try {
-    registry = JSON.parse(readFileSync(registryFile(), "utf8")) as Registry
-  } catch {
-    registry = { vms: {}, templates: {}, images: {}, builds: {} }
+    read = JSON.parse(readFileSync(registryFile(), "utf8")) as Registry
+    if (!read || typeof read.vms !== "object" || !read.vms) throw new Error("no `vms` in it")
+  } catch (err) {
+    // Never the parser's own words: they quote the file, which holds the boxes' env.
+    const code = (err as NodeJS.ErrnoException).code
+    if (code !== "ENOENT") throw new SandboxError(`the registry ${registryFile()} cannot be read (${code ?? "not a registry"}): nothing is done until it is repaired`)
+    read = { vms: {}, templates: {}, images: {}, builds: {} }
   }
-  registry.builds ??= {}
-  return registry
+  read.templates ??= {}
+  read.images ??= {}
+  read.builds ??= {}
+  return (registry = read)
 }
 
 export function save() {

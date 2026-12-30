@@ -15,6 +15,10 @@
   `/var/lib/spunto-fc/guest-busybox` that is no box here is ignored, with a `WARNING` in the journal; it refused the
   whole list. A typo there leaves nobody out, so read the journal after changing the list. A line that is not an id
   still refuses all of it.
+- **A registry that cannot be read is an error, not an empty machine.** On any error reading
+  `/var/lib/spunto-fc/registry.json`, the engine went on as if it had no box: each was `missing`, a destroy answered
+  yes, and the next write replaced the file. Every operation now fails and says so until the file is repaired. No file
+  at all is still a new machine.
 
 ## 0.6.14
 
