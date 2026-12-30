@@ -19,6 +19,8 @@
   could be left empty by a host that lost its power, and `sbx start` waited for ever. The agent is written for good
   before it is used, and checked at every start: a damaged one is taken again from the host. For the boxes made from
   now on.
+- **A box and its copy can be destroyed at the same time.** The first one's destroy could fail on a copy that had just
+  gone (`cannot promote …: dataset does not exist`); it stayed in error until it was tried again.
 - **A registry that cannot be read is an error, not an empty machine.** On any error reading
   `/var/lib/spunto-fc/registry.json`, the engine went on as if it had no box: each was `missing`, a destroy answered
   yes, and the next write replaced the file. Every operation now fails and says so until the file is repaired; the

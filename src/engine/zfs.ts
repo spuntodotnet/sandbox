@@ -109,6 +109,19 @@ export async function mkfs(dataset: string, label: string, args: string[] = [], 
  */
 export async function destroyDataset(dataset: string, opts: { patient?: boolean } = {}) {
   if (!(await exists(dataset))) return
+  for (let again = 0; ; again++) {
+    await handOver(dataset)
+    try {
+      return await destroyFree(dataset, opts)
+    } catch (err) {
+      // A clone since: the box it came from is going too, and has just handed it its snapshots.
+      if (again >= 3 || !/dependent clones/i.test(err instanceof Error ? err.message : "")) throw err
+    }
+  }
+}
+
+/** Give the snapshots something was cloned from to one of those clones, until none is left. */
+async function handOver(dataset: string) {
   for (let i = 0; i < 5; i++) {
     // The clone of the newest snapshot that has any: a promote takes every snapshot up to its
     // origin, so one is enough however many copies there are (the oldest's took one per snapshot).
@@ -129,8 +142,14 @@ export async function destroyDataset(dataset: string, opts: { patient?: boolean 
     for (const n of await names(dataset)) {
       if (theirs.has(n)) await run("zfs", ["rename", `${dataset}@${n}`, `${dataset}@${n}-of-${dataset.split("/").pop()}`])
     }
-    await run("zfs", ["promote", clone])
+    // A copy destroyed at the same time as this one: gone since the list, it needs nothing any more.
+    await run("zfs", ["promote", clone]).catch(async (err) => {
+      if (await exists(clone)) throw err
+    })
   }
+}
+
+async function destroyFree(dataset: string, opts: { patient?: boolean }) {
   // Right after its VMM exits, a zvol can still be held for a moment: "dataset is busy". 5 s were not
   // always enough for a box's disks (a CI box, 2026-12-21: busy at 00:49, free by 01:08): `patient` goes on
   // for a minute in all — a quarter of a second at first, then two. A box still busy after that stays
