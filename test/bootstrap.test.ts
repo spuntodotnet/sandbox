@@ -27,8 +27,7 @@ case $a in
     elif [ -f ${dir}/mmds/$k ]; then printf 'HTTP/1.0 200 OK\\r\\n\\r\\n'; cat ${dir}/mmds/$k
     else printf 'HTTP/1.0 404 Not Found\\r\\n\\r\\n'; fi;;
   timeout) shift; exec "$@";;
-  fsync) exec sync "$@";;
-  sleep) exit 0;;
+  fsync|sleep) exit 0;;
   *) exec "$a" "$@";;
 esac
 `)
