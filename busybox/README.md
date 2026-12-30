@@ -20,5 +20,9 @@ way, `*` without the `!<id>` lines that follow it, is a valid one, and a box boo
     printf '*\n!<id>\n' > /var/lib/spunto-fc/guest-busybox.new
     mv /var/lib/spunto-fc/guest-busybox.new /var/lib/spunto-fc/guest-busybox
 
+A line that is none of these refuses the whole list: nobody gets it. An id no box answers to is ignored, `!<id>` too (a
+box left out may be destroyed), so **a typo in a `!<id>` leaves nobody out**: the journal warns about it at the next cold
+boot (`leaves out "<id>", no box here`). Check the ids against `sbx ls` before the list goes in.
+
 **Licence**: busybox is GPL-2.0-only (`LICENSE`), and so is what is in this directory — not Apache-2.0 like the rest of
 the repository. Its source archive, the patch, the config and the build script are published beside the binary.
