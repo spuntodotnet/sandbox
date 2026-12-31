@@ -11,7 +11,7 @@ import { poolFree, poolReserve, poolSize } from "./zfs"
 // back above `resumeAbove` and the pause has lasted PANIC_MIN_PAUSE_SEC. The pruning keeps running meanwhile
 // (it is the daemon's, not a box's). A pause is in the registry (`frozenAt`): a restart of the daemon resumes it.
 //
-// With SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT, two tiers: what can wait (sandboxes, jobs, builds) is paused at that
+// With SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT, two tiers: what can wait (sandboxes, jobs, builds, tests) is paused at that
 // threshold, the rest (services, databases, whatever is not known to be able to wait) at the panic only. Back in the
 // other order: the second tier first, then the first once a later look finds the room still there.
 
@@ -66,7 +66,7 @@ export function panicFirstPct(raw = PANIC_FIRST_POOL_FREE_PCT(), panic = PANIC_P
 type Target = { handle: string; rec: Vm | Build; first: boolean }
 
 /** The kinds that can wait. A box without the label, or of a kind not known here, is taken for one that cannot. */
-const FIRST_KINDS = ["job", "build", "sandbox"]
+const FIRST_KINDS = ["job", "build", "test", "sandbox"]
 export const tierOf = (vm: Pick<Vm, "labels">): "first" | "second" => (FIRST_KINDS.includes(vm.labels?.["cloud.kind"] ?? "") ? "first" : "second")
 
 /** Everything that may be paused or is; a builder only is with two tiers, or if it was paused before the setting went. */
