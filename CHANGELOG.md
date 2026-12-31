@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **A machine can keep memory free for its services and databases** (`SPUNTO_FC_ADMIT_RESERVE_MB`, off by default).
+  Below that reserve, sandboxes, jobs and builds are refused (`capacity`, "not enough memory…"), and the others still
+  start. A box started in the last 10 minutes counts for half of its RAM, even if it has not used it yet: many starts
+  in a row no longer all see the same free memory.
+- `SPUNTO_FC_ADMIT_FLOOR_MB` (off by default): the free memory a new service or database needs. Not asked of one that
+  starts again, nor of a create with `replaces: true`.
+- `checkRoom` takes `labels` and `replaces`, as `create` does. `info` gives `memoryReserveMb` and `memoryFloorMb` when
+  they are set.
+
 ## 0.8.4
 
 - **The host's journal keeps its history on a machine with many sandboxes.** Each sandbox runs as a user of its own, so

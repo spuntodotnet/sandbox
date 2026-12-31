@@ -62,13 +62,13 @@ export { idleReclaimOf, RECLAIM_LINE, idleReclaimEvery, idleReclaimFloorMib, idl
 export { GUEST_BUSYBOX, GUEST_BUSYBOX_FILE, GUEST_BUSYBOX_LIST, busyboxPreamble, ensureGuestBusybox, getsBusybox, readBusyboxList, resetGuestBusybox } from "./busybox"
 export { GROWFS, growfsFor, growfsPreamble, growfsOn, checkGrowfs } from "./growfs"
 export { clockSyncOf, clockSyncEvery, CLOCK_PERL } from "./clock"
-export { memoryNow, admitMibFor, memoryRoom, droppableCache, overcommitRatio, announcedFits } from "./admission"
+export { memoryNow, growthOf, admitMibFor, memoryRoom, droppableCache, overcommitRatio, announcedFits } from "./admission"
 export { scratchProblem, inMem, vmmPath } from "./memory"
 export { canLoad, sameKernel, ramKindOf, migrateLegacyMemory } from "./snapshots"
 export { BuildLog, buildRefOf } from "./builds"
 export { compressAndUpload, downloadInto, humanBytes, upload } from "./artifact"
 
-import { held } from "./admission"
+import { forgetStarted, held } from "./admission"
 import { buildRuns } from "./builds"
 import { resetHost } from "./host"
 import { sweepDestroying } from "./lifecycle"
@@ -94,5 +94,6 @@ export const _test = {
     resetRegistry()
     resetHost()
     resetMigration()
+    forgetStarted()
   },
 }

@@ -4,7 +4,9 @@ import { CGROUP_ROOT, GIB, MEMINFO, SLICE, sizeOf, specOf } from "./config"
 import { run } from "./host-commands"
 import { reg } from "./registry"
 import { step } from "./trace"
-import { settleDeadVms } from "./vmm"
+import { settleDeadVms, unitOf } from "./vmm"
+import { builderOf } from "./builds"
+import { tierOf } from "./panic"
 import { memAvailableOf, oomKillsOf } from "./oom"
 
 /**
@@ -59,7 +61,7 @@ export async function memoryNow() {
     if (cg) oomKills = oomKillsOf(readFileSync(`${CGROUP_ROOT}${cg}/memory.events`, "utf8"))
   } catch {}
   // An empty slice is not loaded: no current usage, its ceiling still set.
-  return { oomKills, sliceMax: num(prop("MemoryMax")), sliceCurrent: num(prop("MemoryCurrent")) ?? 0, droppable, hostAvailable }
+  return { cgroup: cg || undefined, oomKills, sliceMax: num(prop("MemoryMax")), sliceCurrent: num(prop("MemoryCurrent")) ?? 0, droppable, hostAvailable }
 }
 
 /**
@@ -90,10 +92,76 @@ export function announcedFits(p: { sliceMax?: number; ratio: number; committedMi
  */
 export const held: { bytes: number; until: number; key: string; mib: number }[] = []
 export const ADMIT_HOLD_MS = Number(process.env.SPUNTO_FC_ADMIT_HOLD_MS ?? 30_000)
-export const heldNow = () => {
+/** In bytes, `self` aside: what `checkRoom` held for a box is there for its create, not against it. */
+export const heldNow = (self?: string) => {
   const now = Date.now()
   for (let i = held.length - 1; i >= 0; i--) if (held[i]!.until <= now) held.splice(i, 1)
-  return held.reduce((sum, h) => sum + h.bytes, 0)
+  return held.reduce((sum, h) => (h.key === self ? sum : sum + h.bytes), 0)
+}
+
+/**
+ * What can wait — a sandbox, a job, a build (`tierOf`) — only starts while this much stays free for the
+ * rest, MiB: `SPUNTO_FC_ADMIT_RESERVE_MB`, 0 (off) by default. Without it, a box needs an eighth of its
+ * RAM free and nothing looks at it again: ten boxes of 8 GB started in 4 minutes on 2026-12-31, each saw
+ * enough room, and the kernel killed one that had been working for hours.
+ */
+export const admitReserveMib = () => settingMib("SPUNTO_FC_ADMIT_RESERVE_MB")
+/**
+ * What the others — services, databases, a box without the label — must find free to be made, MiB, when
+ * that is more than their eighth: `SPUNTO_FC_ADMIT_FLOOR_MB`, 0 (off) by default. Not asked of a box that
+ * comes back (a start) or takes the place of one just stopped (`replaces`): refused then, it would stay down.
+ */
+export const admitFloorMib = () => settingMib("SPUNTO_FC_ADMIT_FLOOR_MB")
+const said = new Set<string>()
+function settingMib(name: string): number {
+  const raw = (process.env[name] ?? "").trim()
+  const n = Number(raw)
+  if (Number.isFinite(n) && n >= 0) return n
+  if (!said.has(name + raw)) console.warn(`[firecracker] ${name}=${raw}: not a number of MiB, taken for 0 (off)`)
+  said.add(name + raw)
+  return 0
+}
+
+/**
+ * The boxes started lately, whatever they are, for the reserve: each is expected to take half of its RAM
+ * within 10 minutes. What it does not hold yet counts as taken. In memory only: a daemon that restarts
+ * forgets it, and sees what those boxes hold by then.
+ */
+const started: { key: string; mib: number; until: number }[] = []
+export const GROW_MS = 10 * 60_000
+export const GROW_SHARE = 0.5
+export const forgetStarted = () => void (started.length = 0)
+
+/** What a box that holds `ramBytes` of `mib` is still expected to take. Pure. */
+export const growthOf = (mib: number, ramBytes: number) => Math.max(0, mib * GROW_SHARE * 1024 ** 2 - ramBytes)
+
+/** RAM a unit holds, without the page cache the kernel drops first. 0: not there yet. */
+function ramOf(cgroup: string | undefined, unit: string): number {
+  if (!cgroup) return 0
+  try {
+    const dir = `${CGROUP_ROOT}${cgroup}/${unit}.service`
+    return Math.max(0, Number(readFileSync(`${dir}/memory.current`, "utf8")) - droppableCache(readFileSync(`${dir}/memory.stat`, "utf8")))
+  } catch {
+    return 0
+  }
+}
+
+/** What the boxes started lately are still expected to take, in bytes — never less than what the admission holds for them (`heldNow`). */
+function growthNow(self: string, cgroup?: string): number {
+  const now = Date.now()
+  for (let i = started.length - 1; i >= 0; i--) if (started[i]!.until <= now) started.splice(i, 1)
+  let sum = 0
+  for (const h of held) if (h.key !== self && !started.some((s) => s.key === h.key)) sum += h.bytes
+  for (const s of started) {
+    if (s.key === self) continue
+    const hold = held.filter((h) => h.key === s.key).reduce((n, h) => n + h.bytes, 0)
+    const vm = reg().vms[s.key]
+    const build = reg().builds?.[s.key]
+    // Gone or stopped meanwhile: it takes nothing more. Held: it may not be in the registry yet.
+    if (!hold && !(vm && (vm.state === "creating" || vm.state === "running")) && build?.state !== "running") continue
+    sum += Math.max(hold, growthOf(s.mib, ramOf(cgroup, unitOf(build ? builderOf(s.key) : s.key))))
+  }
+  return sum
 }
 
 /** RAM announced by the boxes and builders holding some (or about to), in MiB — `self` aside. */
@@ -117,24 +185,35 @@ export function committedMib(self: string): number {
  * boxes announce (`announcedFits`). The checks and the hold are one synchronous step after the read:
  * two admissions at once cannot both take the same room. `SPUNTO_FC_ADMIT=0` turns both off.
  * `key`: the box's handle (or the builder's ref) — itself is not its own neighbour on a start.
+ * `who`: what is starting, for the two settings above; a box that comes back or replaces one says `returns`.
+ * Every refusal for memory starts with "not enough memory": a caller tells it by that from a full disk.
  */
-export function assertMemoryRoom(size: string, key: string, memoryMib?: number) {
-  return step("engine.memory_room", { "sandbox.size": size, "admission.key": key, ...(memoryMib != null ? { "sandbox.memory_mib": memoryMib } : {}) }, () => admit(size, key, memoryMib))
+export type Who = { labels?: Record<string, string>; returns?: boolean }
+export function assertMemoryRoom(size: string, key: string, memoryMib?: number, who: Who = {}) {
+  return step("engine.memory_room", { "sandbox.size": size, "admission.key": key, ...(memoryMib != null ? { "sandbox.memory_mib": memoryMib } : {}) }, () => admit(size, key, memoryMib, who))
 }
-async function admit(size: string, key: string, memoryMib?: number) {
+async function admit(size: string, key: string, memoryMib: number | undefined, who: Who) {
   if (process.env.SPUNTO_FC_ADMIT === "0") return
   // A box dead under the registry would count its size in `committedMib`: settled first.
   await settleDeadVms()
   const memMib = memoryMib ?? sizeOf(size).memMib
   const m = await memoryNow()
-  const pending = heldNow()
+  const holding = heldNow(key)
+  const waits = tierOf(who) === "first"
+  const reserve = waits ? admitReserveMib() * 1024 ** 2 : 0
+  const pending = reserve ? growthNow(key, m.cgroup) : holding
   const room = memoryRoom(m) - pending
-  const need = admitMibFor(memMib) * 1024 ** 2
+  const own = admitMibFor(memMib) * 1024 ** 2
+  const need = reserve ? own + reserve : waits || who.returns ? own : Math.max(own, admitFloorMib() * 1024 ** 2)
   const gb = (b: number) => (b / GIB).toFixed(1)
   const committed = committedMib(key)
   const ratio = overcommitRatio()
   if (room >= need && announcedFits({ sliceMax: m.sliceMax, ratio, committedMib: committed, needMib: memMib })) {
-    return void held.push({ bytes: need, until: Date.now() + ADMIT_HOLD_MS, key, mib: memMib })
+    const at = started.findIndex((s) => s.key === key)
+    if (at >= 0) started.splice(at, 1)
+    for (let i = held.length - 1; i >= 0; i--) if (held[i]!.key === key) held.splice(i, 1)
+    started.push({ key, mib: memMib, until: Date.now() + GROW_MS })
+    return void held.push({ bytes: own, until: Date.now() + ADMIT_HOLD_MS, key, mib: memMib })
   }
   if (room >= need) {
     throw new SandboxError(
@@ -148,7 +227,7 @@ async function admit(size: string, key: string, memoryMib?: number) {
   const free = (Math.floor((Math.max(0, room) / GIB) * 10) / 10).toFixed(1)
   throw new SandboxError(
     `not enough memory on this machine for a ${size} sandbox: ${free} GB free for sandboxes` +
-      `${m.sliceMax && Number.isFinite(m.sliceMax) ? ` (${SLICE}: ${gb(m.sliceCurrent ?? 0)} of ${gb(m.sliceMax)} GB used${pending ? `, ${gb(pending)} GB held for boxes starting` : ""})` : ""}, ${gb(need)} GB needed to start — stop a sandbox, or use another machine`,
+      `${m.sliceMax && Number.isFinite(m.sliceMax) ? ` (${SLICE}: ${gb(m.sliceCurrent ?? 0)} of ${gb(m.sliceMax)} GB used${pending ? `, ${gb(pending)} GB held for boxes starting` : ""})` : ""}, ${gb(need)} GB needed to start${reserve ? ` (${gb(own)} GB, and ${gb(reserve)} GB kept free for what cannot wait)` : ""} — stop a sandbox, or use another machine`,
     "capacity",
   )
 }

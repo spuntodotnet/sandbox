@@ -4,7 +4,7 @@
  * either side can hand one to the other as it is.
  */
 
-/** Why an operation was refused. `capacity`: this machine cannot take it now (memory, disk) — another one may. */
+/** Why an operation was refused. `capacity`: this machine cannot take it now — another one may; for its memory, the message starts with "not enough memory". */
 export type SandboxErrorCode = "not_found" | "invalid" | "capacity" | "upstream"
 
 export class SandboxError extends Error {
@@ -94,14 +94,20 @@ export type CreateInput = {
   /** Its environment. Must hold `SPUNTO_SANDBOX_TOKEN`: the init never starts a bootstrap without it. */
   env: Record<string, string>
   /**
-   * Kept with the box for whoever runs the machine to read (`list`). One is acted on: `cloud.kind`, when the pool
-   * panic has two tiers (`SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT`): `job`, `build` and `sandbox` are paused first.
+   * Kept with the box for whoever runs the machine to read (`list`). One is acted on: `cloud.kind`. `job`, `build` and
+   * `sandbox` can wait: paused first when the pool panic has two tiers (`SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT`), and
+   * started only while a reserve of memory stays free (`SPUNTO_FC_ADMIT_RESERVE_MB`).
    */
   labels?: Record<string, string>
   /** A template (`snapshot`, `fork`, `snapshotDisks`) or a build (`build`) to start from. */
   from?: string
   /** A rebuild: the box this one replaces, destroyed just before with `keepVolumes`. */
   previousHandle?: string
+  /**
+   * It takes the place of a box just stopped, or about to be: `SPUNTO_FC_ADMIT_FLOOR_MB` is not asked of it, as
+   * of a box that starts again. `SPUNTO_FC_ADMIT_RESERVE_MB` still is, for a box that can wait.
+   */
+  replaces?: boolean
   /** Ignored by the engine: accepted so that a caller may pass its own input as it is. */
   [extra: string]: unknown
 }
@@ -222,9 +228,9 @@ export type Engine = {
   create(input: CreateInput): Promise<{ handle: string; ignoredFrom?: string } & AsyncTrace>
   /**
    * What `create` would answer about room (the pool's, the memory's), without making anything: `{ ok: true }`
-   * or the error `create` would throw. For a caller that stops the old box before the new one exists.
+   * or the error `create` would throw (give it the same `labels` and `replaces`). For a caller that stops the old box before the new one exists.
    */
-  checkRoom(input: { sandboxId: string; size?: string; resources?: Resources; volumes?: VolumeInput[]; from?: string }): Promise<{ ok: true }>
+  checkRoom(input: { sandboxId: string; size?: string; resources?: Resources; volumes?: VolumeInput[]; from?: string; labels?: Record<string, string>; replaces?: boolean }): Promise<{ ok: true }>
   /** Run a stopped box: its RAM loaded when it was paused (processes kept), its disk booted otherwise. */
   start(input: HandleInput): Promise<void>
   /** Stop a box, its disks kept and its RAM dropped (a clean shutdown first). Answers at once. */
