@@ -2998,6 +2998,14 @@ describe("Firecracker backend — pruning the pool", () => {
     host.snapClones.clear()
   })
 
+  it("two at once: each image is destroyed once", async () => {
+    const { pruneImages } = await import("../src/engine/prune")
+    seed([1, 2, 3, 4, 5].map((n) => img(n)), [])
+    host.commands.length = 0
+    expect(await Promise.all([pruneImages(), pruneImages()])).toEqual([["i2", "i1"], []])
+    expect(destroyed()).toEqual(["zfs destroy -r default/spunto/images/i2", "zfs destroy -r default/spunto/images/i1"])
+  })
+
   it("groups digests by repository (registry port apart) and keeps private ones separate", async () => {
     const { repoOf, pruneImages } = await import("../src/engine/prune")
     expect(repoOf("host:5000/x/runner:v1@sha256:" + "a".repeat(64))).toBe("host:5000/x/runner")
