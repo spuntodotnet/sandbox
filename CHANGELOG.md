@@ -8,6 +8,10 @@
   twice at once, and the second one found the disk already gone.
 - **A create no longer fails when the machine's disks are very busy** (`/dev/zvol/… did not appear`). The engine waited 5 s
   for the device of a new disk; it now waits 30, and says so in the journal past 5.
+- **A box that exists can be given another bootstrap** (`setBootstrap`, in the engine only), for its next cold boot: a
+  platform can update its agent there without making the box again. The one of its create is kept and can be brought
+  back (`original: true`), only while the box is stopped and has not been started since the caller looked:
+  `describe` now says how many `starts` it had.
 
 ## 0.8.6
 

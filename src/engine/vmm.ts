@@ -13,8 +13,8 @@ import { Snapshot, Vm, reg, save } from "./registry"
 import { dev, ds } from "./zfs"
 import { devicesOf, drivesOf, preambleOf } from "./volumes"
 import { busyboxFor } from "./busybox"
-import { bootExtraFor, checkBootExtra } from "./boot-extra"
-import { growfsFor } from "./growfs"
+import { bootExtraFor, bootExtraPreamble, checkBootExtra } from "./boot-extra"
+import { BOOTSTRAP_MAX, growfsFor } from "./growfs"
 import { clockSyncOf } from "./clock"
 import { oomScoreOf } from "./oom-priority"
 import { guestEnvOf, movesEnv } from "./guest-env"
@@ -187,6 +187,9 @@ export const spawn = stepOf("vmm.spawn", (l: Launch) => ({ "sandbox.handle": l.h
 })
 
 export async function spawnVmm(vm: Vm) {
+  // Written before anything can run in the box: a daemon that stops here must not leave a start nobody counted.
+  vm.starts = (vm.starts ?? 0) + 1
+  save()
   const size = specOf(vm)
   const drives = devicesOf(vm)
   await spawn({ handle: vm.handle, net: vm.net, memMib: size.memMib, vcpus: size.vcpus, cores: size.cpus, root: dev(ds.root(vm.handle)), ws: drives.find((d) => d.id === "ws")?.device, volumes: drives.filter((d) => d.id !== "ws").map((d) => d.device), description: `Spunto sandbox ${vm.sandboxId} (${vm.name})`, sandboxId: vm.sandboxId, oomScore: oomScoreOf(vm) })
@@ -245,6 +248,17 @@ function noteEnv(vm: Vm) {
 
 /** A script for `setBootExtra`, checked against the bootstrap this box has. */
 export const bootExtraOf = (vm: Vm, script: unknown) => checkBootExtra(script, guestEnvOf(vm.env).preamble + clockSyncOf() + preambleOf(vm) + idleReclaimOf() + vm.bootstrap)
+
+/** A bootstrap for `setBootstrap`, checked with what this box adds to it: past the limit it would not start at all. */
+export function bootstrapFor(vm: Vm, bootstrap: unknown): string {
+  if (typeof bootstrap !== "string" || !bootstrap.trim()) throw new SandboxError("the bootstrap must be a shell script, not empty", "invalid")
+  if (bootstrap.includes("\0")) throw new SandboxError("the bootstrap cannot hold a NUL character", "invalid")
+  // Its boot extra counts: the box would boot without it, and nobody would have asked for that.
+  const rest = guestEnvOf(vm.env).preamble + clockSyncOf() + preambleOf(vm) + idleReclaimOf() + bootExtraPreamble(vm.bootExtra)
+  const room = BOOTSTRAP_MAX - Buffer.byteLength(rest)
+  if (Buffer.byteLength(bootstrap) > room) throw new SandboxError(`the bootstrap is too long for this sandbox: ${Buffer.byteLength(bootstrap)} bytes, ${room} at most`, "invalid")
+  return bootstrap
+}
 
 export function kernelArgs(opts: { init?: string; readOnly?: boolean; args?: string[] } = {}) {
   return [
