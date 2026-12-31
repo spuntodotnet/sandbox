@@ -47,7 +47,7 @@ export type Vm = {
   net: number
   /** The platform's env, token included — fed to the box through MMDS at every boot and load. */
   env: Record<string, string>
-  /** The platform's labels for the box (`CreateInput.labels`): shown by `ctl list`; `cloud.kind` says its tier in a pool panic (`tierOf`). */
+  /** The platform's labels for the box (`CreateInput.labels`): shown by `ctl list`; `cloud.kind` says its tier in a pool panic (`tierOf`) and, with `cloud.restartable`, its place when the memory runs out (`oomScoreOf`). */
   labels?: Record<string, string>
   bootstrap: string
   /** `setBootExtra`: a script run beside `bootstrap` at each cold boot. */
