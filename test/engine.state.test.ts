@@ -4854,6 +4854,118 @@ describe("Firecracker backend — volumes (BAC-393)", () => {
     expect(await make("b1", { volumes: [] })).not.toHaveProperty("bootExtra")
   })
 
+  describe("setBootstrap", () => {
+    const stopped = async (h: string) => {
+      await fc.stop({ handle: h })
+      await until(() => registry().vms[h].state === "stopped")
+      return (await fc.describe({ handle: h })).starts!
+    }
+
+    it("in the next cold boot, the one of the create brought back however many came after", async () => {
+      seed()
+      await make("s1", { volumes: [] })
+      const h = "sbx-s1"
+      const calls = host.api.length
+      expect(await fc.setBootstrap({ handle: h, bootstrap: "echo two" })).toEqual({ bytes: 8, changed: true, original: false, starts: 1 })
+      expect(host.api.length).toBe(calls)
+      expect(registry().vms[h]).toMatchObject({ bootstrap: "echo two", originalBootstrap: "echo hi", state: "running" })
+      // Asked again: the same, and what is kept is still the create's.
+      expect(await fc.setBootstrap({ handle: h, bootstrap: "echo two" })).toMatchObject({ changed: false, original: false })
+      expect(registry().vms[h].originalBootstrap).toBe("echo hi")
+      await stopped(h)
+      _test.restart()
+      await fc.start({ handle: h })
+      expect(bootstrapOf()).toBe("echo two")
+      expect(await fc.setBootstrap({ handle: h, bootstrap: "echo three" })).toMatchObject({ changed: true, starts: 2 })
+      expect(JSON.stringify(await fc.list())).not.toContain("originalBootstrap")
+      const starts = await stopped(h)
+      expect(await fc.setBootstrap({ handle: h, original: true, starts })).toEqual({ bytes: 7, changed: true, original: true, starts })
+      expect(registry().vms[h]).not.toHaveProperty("originalBootstrap")
+      await fc.start({ handle: h })
+      expect(bootstrapOf()).toBe("echo hi")
+    })
+
+    it("goes back only on a box stopped, without a RAM, not started since", async () => {
+      seed()
+      await make("s2", { volumes: [] })
+      const h = "sbx-s2"
+      const back = (starts: number) => fc.setBootstrap({ handle: h, original: true, starts })
+      await fc.setBootstrap({ handle: h, bootstrap: "echo two" })
+      expect(await back(1)).toMatchObject({ changed: false, original: false, refused: "not_stopped" })
+      const seen = await stopped(h)
+      // Started and stopped by someone else since the caller looked.
+      await fc.start({ handle: h })
+      expect(await stopped(h)).toBe(seen + 1)
+      expect(await back(seen)).toMatchObject({ changed: false, refused: "started", starts: seen + 1 })
+      // A start under way when it is asked: it waits, and sees it.
+      let open = () => {}
+      host.commandGate = { match: `systemctl stop spunto-fc-${h}`, open: new Promise<void>((r) => (open = r)) }
+      host.commands.length = 0
+      const start = fc.start({ handle: h })
+      await until(() => host.commands.some((c) => c.includes(`systemctl stop spunto-fc-${h}`)))
+      const asked = back(seen + 1)
+      host.commandGate = null
+      open()
+      await start
+      expect(await asked).toMatchObject({ changed: false, refused: "not_stopped" })
+      expect(registry().vms[h].bootstrap).toBe("echo two")
+      await fc.pause({ handle: h })
+      expect(await back(seen + 2)).toMatchObject({ refused: "not_stopped", detail: expect.stringContaining("pausing") })
+      await until(() => registry().vms[h].state === "stopped")
+      const paused = (await fc.describe({ handle: h })).starts!
+      expect(await back(paused)).toMatchObject({ refused: "not_stopped", detail: expect.stringContaining("paused") })
+      // A paused box that is stopped runs for a moment, to write its disk: counted.
+      expect(await stopped(h)).toBe(paused + 1)
+      expect(await back(paused)).toMatchObject({ refused: "started" })
+      // The bootstrap of the create does not come back by the other way, unchecked.
+      await expect(fc.setBootstrap({ handle: h, bootstrap: "echo hi" })).rejects.toMatchObject({ code: "invalid" })
+      const done = await back(paused + 1)
+      expect(done).toMatchObject({ changed: true, original: true })
+      expect(done).not.toHaveProperty("refused")
+      // Its answer lost, asked again, the box started meanwhile: done, not a refusal.
+      await fc.start({ handle: h })
+      expect(bootstrapOf()).toBe("echo hi")
+      const twice = await back(paused + 1)
+      expect(twice).toMatchObject({ changed: false, original: true })
+      expect(twice).not.toHaveProperty("refused")
+    })
+
+    it("a resume counts as a start, and does not run the new one", async () => {
+      seed()
+      await make("s3", { volumes: [] })
+      await fc.setBootstrap({ handle: "sbx-s3", bootstrap: "echo two" })
+      await fc.pause({ handle: "sbx-s3" })
+      await until(() => registry().vms["sbx-s3"].state === "stopped")
+      await fc.start({ handle: "sbx-s3" })
+      expect(await fc.describe({ handle: "sbx-s3" })).toMatchObject({ state: "running", starts: 2 })
+      expect(host.api.filter((c) => c.path === "/mmds").at(-1)!.body.spunto.resume).toBe("reconnect")
+    })
+
+    it("refuses what it cannot keep, and a box on its way, at once; nothing changes", async () => {
+      seed()
+      await make("s4", { volumes: [] })
+      const h = "sbx-s4"
+      const bad: any[] = [{}, { bootstrap: "" }, { bootstrap: " \n" }, { bootstrap: 5 }, { bootstrap: "a\0b" }, { bootstrap: "x".repeat(120_001) }, { bootstrap: "x", original: true, starts: 1 }, { original: true }, { bootstrap: "x", starts: "1" }]
+      for (const b of bad) await expect(fc.setBootstrap({ handle: h, ...b })).rejects.toMatchObject({ code: "invalid" })
+      expect(registry().vms[h]).toMatchObject({ bootstrap: "echo hi", starts: 1 })
+      await expect(fc.setBootstrap({ handle: "sbx-none", bootstrap: "x" })).rejects.toMatchObject({ code: "not_found" })
+      await fc.stop({ handle: h })
+      expect(await fc.setBootstrap({ handle: h, bootstrap: "echo two" })).toMatchObject({ changed: false, refused: "busy", detail: expect.stringContaining("stopping") })
+      expect(registry().vms[h].bootstrap).toBe("echo hi")
+      await until(() => registry().vms[h].state === "stopped")
+    })
+
+    it("is not in a copy: a box has the bootstrap of its own create", async () => {
+      seed()
+      await make("s5", { volumes: [] })
+      await fc.setBootstrap({ handle: "sbx-s5", bootstrap: "echo two" })
+      const { ref } = await fc.fork({ handle: "sbx-s5" })
+      const copy = await make("s6", { from: ref, bootstrap: "echo own" })
+      expect(copy).toMatchObject({ bootstrap: "echo own", starts: 1 })
+      expect(copy).not.toHaveProperty("originalBootstrap")
+    })
+  })
+
   it("refuses what is not a volume: names, sizes, mounts, duplicates, a template — invalid, nothing made", async () => {
     seed()
     const bad: unknown[] = [

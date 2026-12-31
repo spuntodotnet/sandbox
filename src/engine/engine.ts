@@ -4,7 +4,7 @@ import { rmSync, statSync } from "node:fs"
 import { join } from "node:path"
 
 import { compressAndUpload, humanBytes } from "./artifact"
-import { SandboxError, type CompactVm, type Engine, type ExportStatus } from "./types"
+import { SandboxError, type CompactVm, type Engine, type ExportStatus, type SetBootstrapResult } from "./types"
 import { assertMemoryRoom } from "./admission"
 import { oomScoreOf, setOomScore } from "./oom-priority"
 import { archiveVm, handleOf, restoreVm } from "./archive"
@@ -20,7 +20,7 @@ import { Build, Vm, reg, save, serial, vmOf } from "./registry"
 import { canLoad, cleanShutdown, finishStop, freezeDisks, freezeTemplate, sameKernel } from "./snapshots"
 import { asyncTrace, background, detached, op, type Outcome } from "./trace"
 import { boxUsage } from "./usage"
-import { bootExtraOf, coldBoot, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive, unitOf } from "./vmm"
+import { bootExtraOf, bootstrapFor, coldBoot, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive, unitOf } from "./vmm"
 import { checkVolumes, singleDisk, singleDiskDefault, workspaceOnly, growable, tplPart, volDataset, volParent } from "./volumes"
 import { assertPoolRoom, destroyDataset, ds, exists, growTo, held, volsizeOf } from "./zfs"
 
@@ -292,11 +292,53 @@ export const engine: Engine = {
     })
   },
 
+  setBootstrap(input) {
+    const { handle, starts } = input
+    return op("setBootstrap", { "sandbox.handle": handle, "sandbox.bootstrap.original": input.original === true }, async () => {
+      if ((input.original === true) === (input.bootstrap !== undefined)) throw new SandboxError("give either `bootstrap` or `original: true`", "invalid")
+      if (starts !== undefined ? !Number.isInteger(starts) : input.original) throw new SandboxError("`starts` must be the number `describe` gave", "invalid")
+      const answer = (vm: Vm, more: Partial<SetBootstrapResult> = {}): SetBootstrapResult => ({ changed: false, original: vm.originalBootstrap === undefined, bytes: Buffer.byteLength(vm.bootstrap), starts: vm.starts ?? 0, ...more })
+      /** An answer without waiting for the box's lock: behind a create or a pause it would come minutes later, and change the box long after its caller gave up. */
+      const early = (vm: Vm): SetBootstrapResult | undefined => {
+        if (vm.state === "destroying") throw new SandboxError("being destroyed", "invalid")
+        // Never replaced, or brought back already (its answer lost): done, whatever the box did since.
+        if (input.original && vm.originalBootstrap === undefined) return answer(vm)
+        const doing = vm.state === "creating" ? "being created" : vm.state === "stopping" ? (vm.stopKind === "stop" ? "stopping" : "pausing") : undefined
+        if (doing) return answer(vm, { refused: starts === undefined ? "busy" : "not_stopped", detail: `this sandbox is ${doing}: ask again after` })
+      }
+      const said = early(vmOf(handle))
+      if (said) return said
+      // The lock of its starts. Nothing is awaited between the checks and `save()`.
+      return serial(handle, async () => {
+        await settleIfDead(vmOf(handle))
+        const vm = vmOf(handle)
+        const again = early(vm)
+        if (again) return again
+        if (starts !== undefined) {
+          if (vm.state !== "stopped") return answer(vm, { refused: "not_stopped", detail: `this sandbox is ${vm.state}, not stopped` })
+          if (canLoad(vm.snapshot)) return answer(vm, { refused: "not_stopped", detail: "this sandbox is paused, its programs would come back with its memory: stop it first" })
+          if ((vm.starts ?? 0) !== starts) return answer(vm, { refused: "started", detail: `this sandbox was started since: ${vm.starts ?? 0} starts, not ${starts}` })
+        }
+        const first = vm.originalBootstrap ?? vm.bootstrap
+        const next = input.original ? first : bootstrapFor(vm, input.bootstrap)
+        if (next === vm.bootstrap) return answer(vm)
+        // Brought back without the check, the registry would say it is done while the box still runs the other.
+        if (next === first && starts === undefined) throw new SandboxError("this is the bootstrap of the sandbox's create: bring it back with `original: true` and `starts`", "invalid")
+        vm.bootstrap = next
+        if (next === first) delete vm.originalBootstrap
+        else vm.originalBootstrap = first
+        save()
+        console.log(`[firecracker] ${handle}: ${next === first ? "the bootstrap of its create is back" : "bootstrap replaced"} (${Buffer.byteLength(next)} bytes), run from its next cold boot on`)
+        return answer(vm, { changed: true })
+      })
+    })
+  },
+
   async describe({ handle }) {
     const vm = reg().vms[handle]
     if (!vm) return { state: "missing" }
     if (vm.state === "destroying") return vm.error ? { state: "error", detail: vm.error } : { state: "missing", detail: "being destroyed" }
-    const extra = { timings: vm.timings, ram: canLoad(vm.snapshot) ? ("saved" as const) : ("none" as const), ...(vm.volumes ? { volumes: vm.volumes.map(({ name, sizeGb, mount, persist }) => ({ name, size: sizeGb, mount, persist })) } : {}) }
+    const extra = { timings: vm.timings, starts: vm.starts ?? 0, ram: canLoad(vm.snapshot) ? ("saved" as const) : ("none" as const), ...(vm.volumes ? { volumes: vm.volumes.map(({ name, sizeGb, mount, persist }) => ({ name, size: sizeGb, mount, persist })) } : {}) }
     if (vm.state === "creating") return { state: "creating", detail: vm.step ?? "creating", ...extra }
     if (vm.state === "error") return { state: "error", detail: vm.error, ...extra }
     if (vm.state === "stopping") {
@@ -596,7 +638,7 @@ export const engine: Engine = {
   async list(input?: { compact?: boolean }) {
     const r = reg()
     if (input?.compact === true) return compactList()
-    const strip = ({ env: _e, ...vm }: Vm) => ({ ...vm, env: Object.keys(_e) })
+    const strip = ({ env: _e, originalBootstrap: _o, ...vm }: Vm) => ({ ...vm, env: Object.keys(_e) })
     const builds = Object.values(r.builds).map(({ pre: _p, post: _q, ...b }) => b)
     return { kernel: { ...GUEST_KERNEL, id: kernelId }, vms: Object.values(r.vms).map(strip), templates: Object.values(r.templates), images: Object.values(r.images), builds }
   },

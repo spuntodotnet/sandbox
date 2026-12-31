@@ -50,6 +50,10 @@ export type Vm = {
   /** The platform's labels for the box (`CreateInput.labels`): shown by `ctl list`; `cloud.kind` says its tier in a pool panic (`tierOf`) and, with `cloud.restartable`, its place when the memory runs out (`oomScoreOf`). */
   labels?: Record<string, string>
   bootstrap: string
+  /** The bootstrap of its create, kept once `setBootstrap` replaced it: what `original: true` brings back. */
+  originalBootstrap?: string
+  /** How many times its microVM was started, at a boot or on a RAM, whoever asked (`Description.starts`). Absent: none since this is counted. */
+  starts?: number
   /** `setBootExtra`: a script run beside `bootstrap` at each cold boot. */
   bootExtra?: string
   /** Its RAM was started with some of its env in the bootstrap rather than in the env file (guest-env.ts). */

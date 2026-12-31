@@ -195,6 +195,11 @@ export type Description = {
   /** Since when (ISO 8601), with `frozen`. */
   frozenAt?: string
   timings?: Record<string, number>
+  /**
+   * How many times the box's microVM was started: a boot, a resume, and the short one of a paused box being stopped
+   * (its programs run then too). Never goes down while the box exists. For `setBootstrap({ original: true, starts })`.
+   */
+  starts?: number
   /** The box's volumes, when it was made with `volumes` (absent for a box from before: its implicit `workspace`). */
   volumes?: Required<VolumeInput>[]
   /** How its VMM ended when it died on its own (`oom-kill`, `signal`…). */
@@ -203,6 +208,25 @@ export type Description = {
   reason?: "oom_killed"
   /** When it ended (ISO 8601), with `reason`. */
   reasonAt?: string
+}
+
+/** What `setBootstrap` did, or why it did nothing. */
+export type SetBootstrapResult = {
+  /** False: the box had this one already, or it was refused. */
+  changed: boolean
+  /** The box's bootstrap is the one of its create. */
+  original: boolean
+  /** Of the bootstrap the box has now. */
+  bytes: number
+  starts: number
+  /**
+   * Nothing was changed; an answer rather than an error, for a caller to tell it from a failure. `started`: started since
+   * `starts` was read. `not_stopped`: it runs, is on its way, or has its RAM saved. `busy`: being created, paused or
+   * stopped (asked without `starts`): ask again after.
+   */
+  refused?: "started" | "not_stopped" | "busy"
+  /** With `refused`, in words. */
+  detail?: string
 }
 
 /** How a RAM snapshot was written: only the dirtied pages over a base (`Diff`, `Template`, `Boot`), or all of it. */
@@ -260,6 +284,21 @@ export type Engine = {
    * goes with the box, and a copy of the box does not have it. Nothing is started or stopped here.
    */
   setBootExtra(input: HandleInput & { script: string }): Promise<{ /** Of the script kept, 0 when there is none. */ bytes: number }>
+  /**
+   * Another `bootstrap` for a box that exists, from its next cold boot on (a start after a `stop`). Nothing is started,
+   * stopped or run here, and its env does not change. A paused box resumes the programs its RAM holds; the new one runs
+   * there only if the old one had exited. `invalid` when it is empty or too long for the box. No secret in it (it is
+   * kept in the registry), and never a text a user gave: it runs as root, in place of the agent.
+   *
+   * `original: true` instead of `bootstrap` brings back the one of the box's create, however many came after it. It needs
+   * `starts`, as `describe` said it: refused unless the box is stopped, with no RAM saved, and has not been started
+   * since. A caller that decides on what the box did (its agent never spoke) reads `describe` first, then decides, then
+   * asks: no start can come between the check and the change, both are under the box's lock. Asked again once done, it
+   * is a success. `starts` may be given with `bootstrap` too, for the same guarantee.
+   *
+   * A copy of the box has the bootstrap of its own create.
+   */
+  setBootstrap(input: HandleInput & ({ bootstrap: string; original?: undefined; starts?: number } | { original: true; bootstrap?: undefined; starts: number })): Promise<SetBootstrapResult>
   describe(input: HandleInput): Promise<Description>
   /** Run a recipe in a builder microVM: its disk becomes what `create({ from: ref })` boots. */
   build(input: BuildInput): Promise<{ ref: string; steps?: BuildSteps } & AsyncTrace>
