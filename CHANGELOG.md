@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **When the machine runs out of memory, databases go last.** The kernel killed the biggest box, whatever it was. The
+  engine now ranks them by their `cloud.kind` label: builds first, then sandboxes and jobs, then services, databases
+  last. A box labelled `cloud.restartable: "1"` (a CI runner) goes with the first ones. Running boxes get their rank
+  when the daemon starts, the others at each start. A box can still be killed at its own memory limit.
+
 ## 0.8.4
 
 - **The host's journal keeps its history on a machine with many sandboxes.** Each sandbox runs as a user of its own, so

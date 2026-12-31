@@ -16,6 +16,7 @@ import { busyboxFor } from "./busybox"
 import { bootExtraFor, checkBootExtra } from "./boot-extra"
 import { growfsFor } from "./growfs"
 import { clockSyncOf } from "./clock"
+import { oomScoreOf } from "./oom-priority"
 import { guestEnvOf, movesEnv } from "./guest-env"
 import { idleReclaimOf } from "./reclaim"
 import { stopReasonOf, type StopReason } from "./oom"
@@ -119,6 +120,8 @@ export type Launch = {
   console?: string
   /** A sandbox's (not a builder's, nor an unpacker's): what its exceptions are keyed by (`smtpOpen`). */
   sandboxId?: string
+  /** Its place when the kernel is out of memory (`oomScoreOf`); 0, as any process, by default. */
+  oomScore?: number
 }
 
 /**
@@ -160,6 +163,7 @@ export const spawn = stepOf("vmm.spawn", (l: Launch) => ({ "sandbox.handle": l.h
     ...memoryLimits(l.memMib).flatMap((p) => ["-p", p]),
     `-p`, "MemorySwapMax=0",
     ...cpuLimits(l.cores).flatMap((p) => ["-p", p]),
+    ...(l.oomScore ? ["-p", `OOMScoreAdjust=${l.oomScore}`] : []),
     ...(await logFilter()),
     `-p`, `ExecStopPost=${STATE}/exited.sh ${exitFileOf(l.handle)}`,
     ...(l.console ? ["-p", `StandardOutput=append:${l.console}`, "-p", "StandardError=journal"] : []),
@@ -185,7 +189,7 @@ export const spawn = stepOf("vmm.spawn", (l: Launch) => ({ "sandbox.handle": l.h
 export async function spawnVmm(vm: Vm) {
   const size = specOf(vm)
   const drives = devicesOf(vm)
-  await spawn({ handle: vm.handle, net: vm.net, memMib: size.memMib, vcpus: size.vcpus, cores: size.cpus, root: dev(ds.root(vm.handle)), ws: drives.find((d) => d.id === "ws")?.device, volumes: drives.filter((d) => d.id !== "ws").map((d) => d.device), description: `Spunto sandbox ${vm.sandboxId} (${vm.name})`, sandboxId: vm.sandboxId })
+  await spawn({ handle: vm.handle, net: vm.net, memMib: size.memMib, vcpus: size.vcpus, cores: size.cpus, root: dev(ds.root(vm.handle)), ws: drives.find((d) => d.id === "ws")?.device, volumes: drives.filter((d) => d.id !== "ws").map((d) => d.device), description: `Spunto sandbox ${vm.sandboxId} (${vm.name})`, sandboxId: vm.sandboxId, oomScore: oomScoreOf(vm) })
 }
 
 /**
