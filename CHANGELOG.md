@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **When the machine runs out of memory, databases go last.** The kernel killed the biggest box, whatever it was. The
+  engine now ranks them by their `cloud.kind` label: builds first, then sandboxes and jobs, then services, databases
+  last. A box labelled `cloud.restartable: "1"` (a CI runner) goes with the first ones. Running boxes get their rank
+  when the daemon starts, the others at each start. A box can still be killed at its own memory limit.
 - **A machine can keep memory free for its services and databases** (`SPUNTO_FC_ADMIT_RESERVE_MB`, off by default).
   Below that reserve, sandboxes, jobs and builds are refused (`capacity`, "not enough memory…"), and the others still
   start. A box started in the last 10 minutes counts for half of its RAM, even if it has not used it yet: many starts

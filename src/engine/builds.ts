@@ -8,6 +8,7 @@ import { DRIVE_ROOT, DRIVE_WS, GUEST_KERNEL, GUEST_MAC, MAX_BUILD_LOG, STATE, ro
 import { ms, ok, run } from "./host-commands"
 import { ConsoleTail, ensureImage, waitInactive } from "./images"
 import { kernelPathOf } from "./jail"
+import { RESTARTABLE_SCORE } from "./oom-priority"
 import { releasing, removeNet } from "./network"
 import { Build, save } from "./registry"
 import { addBalloon, fc, kernelArgs, spawn, stopVmm, writableDrive } from "./vmm"
@@ -203,6 +204,7 @@ export async function runBuild(b: Build, input: BuildInput | null) {
         ws: dev(ds.buildWs(b.ref)),
         description: `Spunto build ${b.buildId}`,
         console: join(buildDir(b.ref), "console.log"),
+        oomScore: RESTARTABLE_SCORE,
       })
       await fc(handle, "PUT", "/boot-source", { kernel_image_path: kernelPathOf(), boot_args: kernelArgs() })
       await fc(handle, "PUT", "/drives/root", await writableDrive("root", DRIVE_ROOT))

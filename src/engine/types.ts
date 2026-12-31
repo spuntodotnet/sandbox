@@ -94,9 +94,12 @@ export type CreateInput = {
   /** Its environment. Must hold `SPUNTO_SANDBOX_TOKEN`: the init never starts a bootstrap without it. */
   env: Record<string, string>
   /**
-   * Kept with the box for whoever runs the machine to read (`list`). One is acted on: `cloud.kind`. `job`, `build` and
-   * `sandbox` can wait: paused first when the pool panic has two tiers (`SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT`), and
-   * started only while a reserve of memory stays free (`SPUNTO_FC_ADMIT_RESERVE_MB`).
+   * Kept with the box for whoever runs the machine to read (`list`). Two are acted on:
+   *  - `cloud.kind`: `job`, `build` and `sandbox` can wait. They are paused first when the pool panic has two tiers
+   *    (`SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT`), and started only while a reserve of memory stays free
+   *    (`SPUNTO_FC_ADMIT_RESERVE_MB`). When the memory runs out, `build` is killed first, `service` then `database`
+   *    last (`oomScoreOf`);
+   *  - `cloud.restartable: "1"`: its work can be started again (a CI runner), it is killed among the first.
    */
   labels?: Record<string, string>
   /** A template (`snapshot`, `fork`, `snapshotDisks`) or a build (`build`) to start from. */

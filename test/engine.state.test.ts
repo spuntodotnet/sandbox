@@ -243,6 +243,7 @@ vi.mock("node:child_process", async (orig) => {
     if (cmd === "zfs" && args[0] === "list" && args.includes("createtxg")) out = host.snapClones.get(last) ?? ""
     if (cmd === "zfs" && args[0] === "list" && args.includes("snapshot") && args.includes("name") && !args.includes("createtxg")) out = host.snapNames.get(last) ?? ""
     if (cmd === "zfs" && args[0] === "set" && args[1]!.startsWith("volsize=")) host.volsizes.set(args[2]!, Number(args[1]!.slice(8)))
+    if (cmd === "systemctl" && args[0] === "show" && args.includes("MainPID")) out = `${host.active.has(last) ? 4242 : 0}\n`
     if (cmd === "systemctl" && args[0] === "--version") out = `systemd ${host.systemd} (${host.systemd}.4-1ubuntu8)\n+PAM\n`
     if (cmd === "systemctl" && args[0] === "show" && args[1] === "vms.slice") out = `MemoryMax=${host.slice.max}\nMemoryCurrent=${host.slice.current}\nControlGroup=/vms.slice\n`
     if (cmd === "systemctl" && args[0] === "show" && args.includes("ControlGroup") && args[1] !== "vms.slice") {
@@ -2497,6 +2498,35 @@ describe("Firecracker backend — the jailer: a chroot and a uid per VMM (RFC 00
     expect(host.commands).toContain(`systemctl set-property --runtime spunto-fc-${h} CPUQuota=150% CPUWeight=100`)
     expect(existsSync(jail("sbx-dead"))).toBe(false)
     expect(existsSync(jail(h))).toBe(true)
+  })
+
+  it("who goes first when the memory runs out: set at a start and on the VMMs running at the daemon's, a database last", async () => {
+    const labels = { db: { "cloud.kind": "database" }, web: { "cloud.kind": "service" }, job: { "cloud.kind": "job" }, ci: { "cloud.kind": "sandbox", "cloud.restartable": "1" }, dev: { "cloud.kind": "sandbox" }, none: undefined }
+    const scores = { db: -500, web: -250, job: 0, ci: 250, dev: 0, none: 0 }
+    const names = Object.keys(labels) as (keyof typeof labels)[]
+    const vms = (state: string) => Object.fromEntries(names.map((n, i) => [`sbx-${n}`, box(`sbx-${n}`, 320 + i, { state, size: "nano", labels: labels[n] })]))
+
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: vms("running"), templates: {}, images: {}, builds: {} }))
+    _test.restart()
+    for (const n of names) host.active.add(`spunto-fc-sbx-${n}`)
+    host.commands.length = 0
+    await ensureHost()
+    // Nothing is said of the ones that keep the default.
+    expect(host.commands.filter((c) => c.startsWith("choom")).sort()).toEqual(["choom -n -250 -p 4242", "choom -n -500 -p 4242", "choom -n 250 -p 4242"])
+
+    for (const n of names) host.active.delete(`spunto-fc-sbx-${n}`)
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: vms("stopped"), templates: {}, images: {}, builds: {} }))
+    _test.restart()
+    for (const n of names) {
+      host.commands.length = 0
+      await fc.start({ handle: `sbx-${n}` })
+      const spawn = host.commands.find((c) => c.startsWith("systemd-run") && c.includes(`--unit=spunto-fc-sbx-${n}`))!
+      expect(/OOMScoreAdjust=(\S+)/.exec(spawn)?.[1] ?? "0", n).toBe(String(scores[n]))
+    }
+    const { oomScoreOf } = await import("../src/engine/oom-priority")
+    // A database is never made the first to go, and a kind from elsewhere is not a property of the table's prototype.
+    expect(oomScoreOf({ labels: { "cloud.kind": "database", "cloud.restartable": "1" } })).toBe(-500)
+    expect(oomScoreOf({ labels: { "cloud.kind": "constructor" } })).toBe(0)
   })
 
   it("limits, ids and device numbers", () => {

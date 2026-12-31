@@ -9,6 +9,7 @@ import { BIN, DATASET, DRIVE_ROOT, DRIVE_WS, GUEST_KERNEL, JAIL_BASE, KVM, OPT, 
 import { ghcrBlob } from "./ghcr"
 import { ms, ok, run,  } from "./host-commands"
 import { cpuLimits, ensureJailer, jailIdOf, unjail } from "./jail"
+import { RESTARTABLE_SCORE, oomScoreOf, setOomScore } from "./oom-priority"
 import { removeVm, sweepDestroying } from "./lifecycle"
 import { pruneDisks } from "./prune"
 import { ensureMemRoot, ensureScratch, sweepMem } from "./memory"
@@ -79,18 +80,20 @@ export async function fetchKernel() {
 
 /**
  * At the daemon's start: the CPU limits on every VMM running (`systemctl set-property --runtime`,
- * at once and without a restart — those started before them included), every box's network limits
+ * at once and without a restart — those started before them included), its place when the memory
+ * runs out (`oomScoreOf`), every box's network limits
  * (its share of the uplink, no SMTP: `guardNet`), and the jails of VMMs that are gone (one the OOM
  * killer took, a machine rebooted) removed.
  */
 export async function settleRunningVmms() {
-  const coresOf = new Map<string, number>()
-  for (const vm of Object.values(reg().vms)) coresOf.set(unitOf(vm.handle), specOf(vm).cpus)
-  for (const b of Object.values(reg().builds)) coresOf.set(unitOf(builderOf(b.ref)), sizeOf(b.size).cpus)
-  for (const [unit, cores] of coresOf) {
+  const units = new Map<string, { cores: number; oomScore: number }>()
+  for (const vm of Object.values(reg().vms)) units.set(unitOf(vm.handle), { cores: specOf(vm).cpus, oomScore: oomScoreOf(vm) })
+  for (const b of Object.values(reg().builds)) units.set(unitOf(builderOf(b.ref)), { cores: sizeOf(b.size).cpus, oomScore: RESTARTABLE_SCORE })
+  for (const [unit, { cores, oomScore }] of units) {
     const limits = cpuLimits(cores)
-    if (!limits.length || !(await ok(run("systemctl", ["is-active", "--quiet", unit])))) continue
-    await run("systemctl", ["set-property", "--runtime", unit, ...limits]).catch((err) => console.warn(`[firecracker] ${unit}: CPU limits not set (${err instanceof Error ? err.message : err})`))
+    if ((!limits.length && !oomScore) || !(await ok(run("systemctl", ["is-active", "--quiet", unit])))) continue
+    if (oomScore) await setOomScore(unit, oomScore).catch((err) => console.warn(`[firecracker] ${unit}: OOM priority not set (${err instanceof Error ? err.message : err})`))
+    if (limits.length) await run("systemctl", ["set-property", "--runtime", unit, ...limits]).catch((err) => console.warn(`[firecracker] ${unit}: CPU limits not set (${err instanceof Error ? err.message : err})`))
   }
   // Their network too (§ 22): its share of the uplink, port 25 — a box from before has them now.
   const nets: [number, string | undefined][] = [
