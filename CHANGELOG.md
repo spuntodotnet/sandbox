@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **A start refused for lack of memory leaves a line in the journal** (`sbx-… refused (kind "sandbox",
+  8192 MB of RAM, reserve counted): not enough memory…`). Only its caller knew.
+
 ## 0.8.6
 
 - **A sandbox someone waits in front of no longer waits behind the others when the machine is full**
