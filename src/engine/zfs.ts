@@ -83,9 +83,19 @@ export async function growTo(dataset: string, size: string): Promise<boolean> {
   return true
 }
 
+/**
+ * udev makes the link of a new zvol, usually in a few ms. Under heavy writes it can take more than 5 s, the wait
+ * there was: three pauses writing 24 GB of RAM at once failed the create of another box (2026-12-31).
+ */
+const DEV_WAIT_MS = 30_000
 export async function waitDev(dataset: string) {
-  for (let i = 0; i < 100 && !existsSync(dev(dataset)); i++) await new Promise((r) => setTimeout(r, 50))
-  if (!existsSync(dev(dataset))) throw new SandboxError(`${dev(dataset)} did not appear`)
+  const t0 = Date.now()
+  while (!existsSync(dev(dataset))) {
+    if (Date.now() - t0 >= DEV_WAIT_MS) throw new SandboxError(`${dev(dataset)} did not appear in ${DEV_WAIT_MS / 1000} s`)
+    await new Promise((r) => setTimeout(r, 50))
+  }
+  const took = Date.now() - t0
+  if (took > 5000) console.warn(`[firecracker] ${dev(dataset)} took ${(took / 1000).toFixed(1)} s to appear: the disks are busy`)
 }
 
 /**

@@ -6,6 +6,8 @@
   8192 MB of RAM, reserve counted): not enough memory…`). Only its caller knew.
 - Two images unpacked at the same time no longer write `could not prune the image…` to the journal: their clean-up ran
   twice at once, and the second one found the disk already gone.
+- **A create no longer fails when the machine's disks are very busy** (`/dev/zvol/… did not appear`). The engine waited 5 s
+  for the device of a new disk; it now waits 30, and says so in the journal past 5.
 
 ## 0.8.6
 
