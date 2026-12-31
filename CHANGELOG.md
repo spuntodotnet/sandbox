@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.7
 
 - **A start refused for lack of memory leaves a line in the journal** (`sbx-… refused (kind "sandbox",
   8192 MB of RAM, reserve counted): not enough memory…`). Only its caller knew.
