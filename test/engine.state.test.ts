@@ -4,7 +4,7 @@
  */
 import { EventEmitter } from "node:events"
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { SpanKind, SpanStatusCode, context, trace } from "@opentelemetry/api"
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks"
@@ -2993,6 +2993,30 @@ describe("Firecracker backend — traces (OpenTelemetry)", () => {
       })
       expect(spans().map((s) => s.name)).toEqual(["node.describe"])
     })
+  })
+})
+
+describe("waiting for the device of a new disk", () => {
+  it("20 s on busy disks is waited for and said, never is an error after 30 s", async () => {
+    const { waitDev, dev } = await import("../src/engine/zfs")
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    vi.useFakeTimers()
+    try {
+      const late = waitDev("late-disk")
+      await vi.advanceTimersByTimeAsync(20_000)
+      mkdirSync(dirname(dev("late-disk")), { recursive: true })
+      writeFileSync(dev("late-disk"), "")
+      await vi.advanceTimersByTimeAsync(100)
+      await expect(late).resolves.toBeUndefined()
+      expect(warn.mock.calls.map((c) => String(c[0]))).toEqual([expect.stringMatching(/late-disk took 20\.\d s to appear/)])
+      const never = expect(waitDev("no-disk")).rejects.toThrow(/no-disk did not appear in 30 s/)
+      await vi.advanceTimersByTimeAsync(30_100)
+      await never
+    } finally {
+      vi.useRealTimers()
+      warn.mockRestore()
+      rmSync(dev("late-disk"), { force: true })
+    }
   })
 })
 
