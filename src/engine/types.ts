@@ -95,10 +95,10 @@ export type CreateInput = {
   env: Record<string, string>
   /**
    * Kept with the box for whoever runs the machine to read (`list`). Three are acted on:
-   *  - `cloud.kind`: `job`, `build` and `sandbox` can wait. They are paused first when the pool panic has two tiers
-   *    (`SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT`), and started only while a reserve of memory stays free
-   *    (`SPUNTO_FC_ADMIT_RESERVE_MB`). When the memory runs out, `build` is killed first, `service` then `database`
-   *    last (`oomScoreOf`);
+   *  - `cloud.kind`: `job`, `build`, `test` and `sandbox` can wait. They are paused first when the pool panic has two
+   *    tiers (`SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT`), and started only while a reserve of memory stays free
+   *    (`SPUNTO_FC_ADMIT_RESERVE_MB`). When the memory runs out, `build` and `test` are killed first, `service` then
+   *    `database` last (`oomScoreOf`);
    *  - `cloud.restartable: "1"`: its work can be started again (a CI runner), it is killed among the first;
    *  - `cloud.interactive: "1"`: someone waits in front of it. For the memory it goes with the services: the reserve is
    *    not asked of it, and it is killed after the other sandboxes. The pool panic still pauses it by its kind.

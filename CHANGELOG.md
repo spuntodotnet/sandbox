@@ -10,17 +10,19 @@
 ## 0.8.5
 
 - **When the machine runs out of memory, databases go last.** The kernel killed the biggest box, whatever it was. The
-  engine now ranks them by their `cloud.kind` label: builds first, then sandboxes and jobs, then services, databases
+  engine now ranks them by their `cloud.kind` label: builds and tests first, then sandboxes and jobs, then services, databases
   last. A box labelled `cloud.restartable: "1"` (a CI runner) goes with the first ones. Running boxes get their rank
   when the daemon starts, the others at each start. A box can still be killed at its own memory limit.
 - **A machine can keep memory free for its services and databases** (`SPUNTO_FC_ADMIT_RESERVE_MB`, off by default).
-  Below that reserve, sandboxes, jobs and builds are refused (`capacity`, "not enough memory…"), and the others still
+  Below that reserve, sandboxes, jobs, builds and tests are refused (`capacity`, "not enough memory…"), and the others still
   start. A box started in the last 10 minutes counts for half of its RAM, even if it has not used it yet: many starts
   in a row no longer all see the same free memory.
 - `SPUNTO_FC_ADMIT_FLOOR_MB` (off by default): the free memory a new service or database needs. Not asked of one that
   starts again, nor of a create with `replaces: true`.
 - `checkRoom` takes `labels` and `replaces`, as `create` does. `info` gives `memoryReserveMb` and `memoryFloorMb` when
   they are set.
+- A box labelled `cloud.kind: test` (the tests of a pull request) can wait, as a job or a build: it is also paused
+  among the first when the pool is nearly full, on a machine with two tiers.
 
 ## 0.8.4
 

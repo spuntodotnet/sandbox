@@ -227,7 +227,7 @@ export const PANIC_MIN_PAUSE_SEC = Number(process.env.SPUNTO_FC_PANIC_MIN_PAUSE_
 export const PANIC_RESUME_PCT = () => (process.env.SPUNTO_FC_PANIC_RESUME_PCT ?? "").trim()
 /**
  * Two tiers: under this share of the pool free, above the panic's, the boxes that can wait are paused first (`tierOf`:
- * sandboxes, jobs, builds), the others at PANIC_POOL_FREE_PCT only. As it was written: `panicFirstPct` reads it.
+ * sandboxes, jobs, builds, tests), the others at PANIC_POOL_FREE_PCT only. As it was written: `panicFirstPct` reads it.
  * Unset: one tier, every box at the panic. Better kept under the reserve, or a box just let in is paused at once.
  */
 export const PANIC_FIRST_POOL_FREE_PCT = () => (process.env.SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT ?? "").trim()
