@@ -94,12 +94,14 @@ export type CreateInput = {
   /** Its environment. Must hold `SPUNTO_SANDBOX_TOKEN`: the init never starts a bootstrap without it. */
   env: Record<string, string>
   /**
-   * Kept with the box for whoever runs the machine to read (`list`). Two are acted on:
+   * Kept with the box for whoever runs the machine to read (`list`). Three are acted on:
    *  - `cloud.kind`: `job`, `build` and `sandbox` can wait. They are paused first when the pool panic has two tiers
    *    (`SPUNTO_FC_PANIC_FIRST_POOL_FREE_PCT`), and started only while a reserve of memory stays free
    *    (`SPUNTO_FC_ADMIT_RESERVE_MB`). When the memory runs out, `build` is killed first, `service` then `database`
    *    last (`oomScoreOf`);
-   *  - `cloud.restartable: "1"`: its work can be started again (a CI runner), it is killed among the first.
+   *  - `cloud.restartable: "1"`: its work can be started again (a CI runner), it is killed among the first;
+   *  - `cloud.interactive: "1"`: someone waits in front of it. For the memory it goes with the services: the reserve is
+   *    not asked of it, and it is killed after the other sandboxes. The pool panic still pauses it by its kind.
    */
   labels?: Record<string, string>
   /** A template (`snapshot`, `fork`, `snapshotDisks`) or a build (`build`) to start from. */
@@ -234,8 +236,12 @@ export type Engine = {
    * or the error `create` would throw (give it the same `labels` and `replaces`). For a caller that stops the old box before the new one exists.
    */
   checkRoom(input: { sandboxId: string; size?: string; resources?: Resources; volumes?: VolumeInput[]; from?: string; labels?: Record<string, string>; replaces?: boolean }): Promise<{ ok: true }>
-  /** Run a stopped box: its RAM loaded when it was paused (processes kept), its disk booted otherwise. */
-  start(input: HandleInput): Promise<void>
+  /**
+   * Run a stopped box: its RAM loaded when it was paused (processes kept), its disk booted otherwise. `labels` are added
+   * to the box's, one of the same name replaced (`"0"` takes back a `"1"`): kept even if the start is refused, and
+   * applied to a box that runs already.
+   */
+  start(input: HandleInput & { labels?: Record<string, string> }): Promise<void>
   /** Stop a box, its disks kept and its RAM dropped (a clean shutdown first). Answers at once. */
   stop(input: HandleInput): Promise<AsyncTrace>
   /** Stop a box **keeping its RAM**: the next `start` resumes it, processes and all. Answers at once. */

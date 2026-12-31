@@ -7,6 +7,7 @@ import { step } from "./trace"
 import { settleDeadVms, unitOf } from "./vmm"
 import { builderOf } from "./builds"
 import { tierOf } from "./panic"
+import { isInteractive } from "./oom-priority"
 import { memAvailableOf, oomKillsOf } from "./oom"
 
 /**
@@ -100,10 +101,11 @@ export const heldNow = (self?: string) => {
 }
 
 /**
- * What can wait — a sandbox, a job, a build (`tierOf`) — only starts while this much stays free for the
- * rest, MiB: `SPUNTO_FC_ADMIT_RESERVE_MB`, 0 (off) by default. Without it, a box needs an eighth of its
- * RAM free and nothing looks at it again: ten boxes of 8 GB started in 4 minutes on 2026-12-31, each saw
- * enough room, and the kernel killed one that had been working for hours.
+ * What can wait — a sandbox, a job, a build (`tierOf`), unless someone is in front of it (`isInteractive`) —
+ * only starts while this much stays free for the rest, MiB: `SPUNTO_FC_ADMIT_RESERVE_MB`, 0 (off) by
+ * default. Without it, a box needs an eighth of its RAM free and nothing looks at it again: ten boxes of
+ * 8 GB started in 4 minutes on 2026-12-31, each saw enough room, and the kernel killed one that had been
+ * working for hours.
  */
 export const admitReserveMib = () => settingMib("SPUNTO_FC_ADMIT_RESERVE_MB")
 /**
@@ -199,7 +201,7 @@ async function admit(size: string, key: string, memoryMib: number | undefined, w
   const memMib = memoryMib ?? sizeOf(size).memMib
   const m = await memoryNow()
   const holding = heldNow(key)
-  const waits = tierOf(who) === "first"
+  const waits = tierOf(who) === "first" && !isInteractive(who)
   const reserve = waits ? admitReserveMib() * 1024 ** 2 : 0
   const pending = reserve ? growthNow(key, m.cgroup) : holding
   const room = memoryRoom(m) - pending

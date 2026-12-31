@@ -2076,6 +2076,29 @@ describe("Firecracker backend — admission under load (PR #448 review)", () => 
       await go("gr-late")
     })
 
+    it("a box someone waits in front of goes with the services; an existing one gets the label at its start, and loses it", async () => {
+      host.slice.current = 50 * GIB // 10 GB: under the reserve, above the floor
+      const h = "sbx-ws"
+      const mine = { "cloud.kind": "sandbox", "cloud.name": "w" }
+      writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: { [h]: { handle: h, sandboxId: "ws", name: "ws", size: "small", image: "i", net: 342, env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" }, bootstrap: "true", state: "stopped", createdAt: "t", labels: mine } }, templates: {}, images: {}, builds: {} }))
+      _test.restart()
+      await expect(fc.start({ handle: h })).rejects.toMatchObject({ code: "capacity" })
+      await expect(fc.start({ handle: h, labels: { "cloud.interactive": 1 } as never })).rejects.toMatchObject({ code: "invalid" })
+      expect(registry().vms[h].labels).toEqual(mine)
+      host.commands.length = 0
+      await fc.start({ handle: h, labels: { "cloud.interactive": "1" } })
+      expect(registry().vms[h].labels).toEqual({ ...mine, "cloud.interactive": "1" })
+      expect(host.commands.find((c) => c.startsWith("systemd-run"))).toContain("OOMScoreAdjust=-250")
+      // Taken back while it runs: its rank follows at once, and nothing is said when nothing moves.
+      host.commands.length = 0
+      await fc.start({ handle: h, labels: { "cloud.interactive": "0" } })
+      await fc.start({ handle: h, labels: { "cloud.interactive": "0" } })
+      expect(host.commands.filter((c) => c.startsWith("choom"))).toEqual(["choom -n 0 -p 4242"])
+      _test.held.length = 0
+      await expect(fc.checkRoom(input("wn", "small", "sandbox"))).rejects.toMatchObject({ code: "capacity" })
+      await expect(fc.checkRoom(input("wn", "small", undefined, { labels: { ...mine, "cloud.interactive": "1" } }))).resolves.toEqual({ ok: true })
+    })
+
     it("off, nothing changes; a value that is not a number is off, and said", async () => {
       host.slice.current = 58.5 * GIB
       delete process.env.SPUNTO_FC_ADMIT_FLOOR_MB
