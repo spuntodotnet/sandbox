@@ -2020,6 +2020,26 @@ describe("Firecracker backend — admission under load (PR #448 review)", () => 
       for (const k of ["OVERCOMMIT", "ADMIT_RESERVE_MB", "ADMIT_FLOOR_MB"]) delete process.env[`SPUNTO_FC_${k}`]
     })
 
+    it("a refusal leaves a line: what the box is, its RAM, whether the reserve was counted", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+      const said = () => warn.mock.calls.map((c) => String(c[0])).filter((l) => l.includes(" refused ("))
+      host.slice.current = 59.5 * GIB
+      await expect(fc.create(input("rl-a", "large", "sandbox"))).rejects.toMatchObject({ code: "capacity" })
+      await expect(fc.create({ ...input("rl-b", "large", "sandbox"), labels: { "cloud.kind": "sandbox", "cloud.interactive": "1" }, env: { SECRET: "hush" } })).rejects.toMatchObject({ code: "capacity" })
+      await expect(fc.checkRoom(input("rl-c", "small", "two\nlines"))).rejects.toMatchObject({ code: "capacity" })
+      expect(said()).toEqual([
+        expect.stringMatching(/^\[firecracker\] sbx-rl-a refused \(kind "sandbox", 8192 MB of RAM, reserve counted\): not enough memory/),
+        expect.stringMatching(/^\[firecracker\] sbx-rl-b refused \(kind "sandbox", interactive, 8192 MB of RAM, reserve not counted\): not enough memory/),
+        expect.stringMatching(/^\[firecracker\] sbx-rl-c refused \(kind "two\\nlines", \d+ MB of RAM, reserve not counted\)/),
+      ])
+      expect(said().join()).not.toMatch(/hush|\n/)
+      host.slice.current = 0
+      warn.mockClear()
+      await fc.checkRoom(input("rl-d", "large", "sandbox"))
+      expect(said()).toEqual([])
+      warn.mockRestore()
+    })
+
     it("sandboxes, jobs and builds stop at the reserve, the others go on to their floor, a start and a replacement below it", async () => {
       host.slice.current = 39.5 * GIB // 20.5 GB free: 1 GB for the box and 20 kept
       for (const k of ["sandbox", "job", "test"]) await expect(fc.create(input(`rs-${k}`, "large", k))).rejects.toMatchObject({ code: "capacity", message: expect.stringMatching(/^not enough memory.*20\.5 GB free.*21\.0 GB needed to start \(1\.0 GB, and 20\.0 GB kept free/) })

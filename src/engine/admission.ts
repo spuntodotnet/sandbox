@@ -217,19 +217,23 @@ async function admit(size: string, key: string, memoryMib: number | undefined, w
     started.push({ key, mib: memMib, until: Date.now() + GROW_MS })
     return void held.push({ bytes: own, until: Date.now() + ADMIT_HOLD_MS, key, mib: memMib })
   }
+  // The caller gets the reason, and may only wait: without this line the machine keeps no trace of it.
+  const refused = (why: string) => {
+    const kind = JSON.stringify(who.labels?.["cloud.kind"] ?? "none")
+    console.warn(`[firecracker] ${key} refused (kind ${kind}${isInteractive(who) ? ", interactive" : ""}, ${memMib} MB of RAM, reserve ${reserve ? "counted" : "not counted"}): ${why}`)
+    return new SandboxError(why, "capacity")
+  }
   if (room >= need) {
-    throw new SandboxError(
+    throw refused(
       `not enough memory on this machine for a ${size} sandbox: the sandboxes already on it announce ${gb(committed * 1024 ** 2)} GB of RAM, ` +
         `and ${gb((committed + memMib) * 1024 ** 2)} GB would be more than ${ratio}× what it gives them (${SLICE}: ${gb(m.sliceMax!)} GB) — ` +
         `their guests can grow into it, and the kernel would kill one. Stop a sandbox, or use another machine`,
-      "capacity",
     )
   }
   // Rounded down: 1.98 GB free is not "2.0 GB free" against 2.0 needed.
   const free = (Math.floor((Math.max(0, room) / GIB) * 10) / 10).toFixed(1)
-  throw new SandboxError(
+  throw refused(
     `not enough memory on this machine for a ${size} sandbox: ${free} GB free for sandboxes` +
       `${m.sliceMax && Number.isFinite(m.sliceMax) ? ` (${SLICE}: ${gb(m.sliceCurrent ?? 0)} of ${gb(m.sliceMax)} GB used${pending ? `, ${gb(pending)} GB held for boxes starting` : ""})` : ""}, ${gb(need)} GB needed to start${reserve ? ` (${gb(own)} GB, and ${gb(reserve)} GB kept free for what cannot wait)` : ""} — stop a sandbox, or use another machine`,
-    "capacity",
   )
 }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A start refused for lack of memory leaves a line in the journal** (`sbx-… refused (kind "sandbox",
+  8192 MB of RAM, reserve counted): not enough memory…`). Only its caller knew.
 - Two images unpacked at the same time no longer write `could not prune the image…` to the journal: their clean-up ran
   twice at once, and the second one found the disk already gone.
 
