@@ -2,7 +2,7 @@ import { drivesOf } from "./volumes"
 import { KERNEL } from "./host"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { droppableCache, memoryNow } from "./admission"
+import { admitFloorMib, admitReserveMib, droppableCache, memoryNow } from "./admission"
 import { builderOf } from "./builds"
 import { CGROUP_ROOT, DATASET, GIB, GUEST_KERNEL, KSTAT, PINNED_KERNEL, SYSFS_NET, maxDiskGb } from "./config"
 import { run } from "./host-commands"
@@ -142,6 +142,9 @@ export async function firecrackerHostInfo() {
     vmsSliceRamMb: sliceMemory ? Math.round(Math.max(0, sliceMemory - (m.droppable ?? 0)) / 1024 ** 2) : undefined,
     /** The ceiling of `vms.slice` (`MemoryMax`), MiB; absent when it is `infinity`, unset or unreadable. */
     vmsSliceMaxMb: sliceMaxMb(m.sliceMax),
+    /** What stays free when a box that can wait starts, and what the others must find to be made; absent when off. */
+    memoryReserveMb: admitReserveMib() || undefined,
+    memoryFloorMb: admitFloorMib() || undefined,
     /** Each box's ceiling, each way, and what they share when the machine's part is full (§ 22). */
     network: shaping ? { perBoxMbit: shaping.ceil, totalMbit: shaping.total, smtp: process.env.SPUNTO_FC_SMTP === "open" ? "open" : "closed" } : undefined,
     maxDiskGb: maxDiskGb(),

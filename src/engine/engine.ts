@@ -88,7 +88,7 @@ export const engine: Engine = {
       const resources = resourcesFor(input.resources, input.from)
       const volumes = await volumesFor(input)
       await assertPoolRoom({ reuse: await hasDisksHere(input.sandboxId, volumes) })
-      await assertMemoryRoom((input.from && reg().templates[input.from]?.size) || size, handle, memoryOf(resources, input.from))
+      await assertMemoryRoom((input.from && reg().templates[input.from]?.size) || size, handle, memoryOf(resources, input.from), { labels: input.labels, returns: input.replaces === true })
       return { ok: true as const }
     })
   },
@@ -110,7 +110,7 @@ export const engine: Engine = {
       // A /workspace already here (a rollback, a rebuild) is no new allocation: see `assertPoolRoom`.
       await assertPoolRoom({ reuse: await hasDisksHere(input.sandboxId, volumes) })
       // A copy takes the size of what it is a copy of.
-      await assertMemoryRoom((input.from && reg().templates[input.from]?.size) || size, handle, memoryOf(resources, input.from))
+      await assertMemoryRoom((input.from && reg().templates[input.from]?.size) || size, handle, memoryOf(resources, input.from), { labels: input.labels, returns: input.replaces === true })
       // Again, after all that was awaited: another create of this box may have come through meanwhile. Two in the
       // registry's one place left the first's VMM running, known to nobody, on the disk the second wanted ("dataset is
       // busy") and on a network then given to another box (2026-12-30). Nothing is awaited from here to `save()`.
@@ -164,7 +164,7 @@ export const engine: Engine = {
         // The panic's pause went with that process: left here, the next look would take the new one for paused.
         vm.frozenAt = undefined
         // After it: a leftover VMM of this very box would count against it.
-        await assertMemoryRoom(vm.size, handle, specOf(vm).memMib)
+        await assertMemoryRoom(vm.size, handle, specOf(vm).memMib, { labels: vm.labels, returns: true })
         // A box made before system disks went by size (§ 4.12) still has 10 GB: grown to its size's
         // now (sparse, never shrunk) — its ext4 follows at the agent's hello (§ 16).
         // Not a reason to refuse the start (the box boots on the disk it has): said, and on.
@@ -314,7 +314,7 @@ export const engine: Engine = {
       if (!reg().builds[ref]) {
         // A builder is a box too: refused now, not failed in the background with the pool a little fuller.
         await assertPoolRoom()
-        await assertMemoryRoom(sizeOf(input.size).id, ref)
+        await assertMemoryRoom(sizeOf(input.size).id, ref, undefined, { labels: { "cloud.kind": "build" } })
       }
       // Asked again after what was awaited, as a create: the same build may have come twice at once.
       if (!reg().builds[ref]) {

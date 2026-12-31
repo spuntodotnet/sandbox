@@ -1996,6 +1996,104 @@ describe("Firecracker backend — admission under load (PR #448 review)", () => 
     delete process.env.SPUNTO_FC_OVERCOMMIT
   })
 
+  describe("a reserve for what cannot wait (2026-12-31)", () => {
+    const kind = (k?: string) => (k ? { labels: { "cloud.kind": k } } : {})
+    const input = (id: string, size: string, k?: string, more: object = {}) => ({ sandboxId: id, name: id, image: "img:1", size, bootstrap: "true", env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" }, ...kind(k), ...more })
+    /** What a box holds, as its unit's cgroup says it. */
+    const holds = (h: string, gib: number) => {
+      const dir = join(host.root, "cgroup/vms.slice", `spunto-fc-${h}.service`)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, "memory.current"), `${gib * GIB}\n`)
+      writeFileSync(join(dir, "memory.stat"), "anon 0\nfile 0\n")
+    }
+    beforeEach(() => {
+      writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: {}, templates: {}, images: {}, builds: {} }))
+      _test.restart()
+      process.env.SPUNTO_FC_OVERCOMMIT = "0"
+      process.env.SPUNTO_FC_ADMIT_RESERVE_MB = String(20 * 1024)
+      process.env.SPUNTO_FC_ADMIT_FLOOR_MB = "4096"
+      host.slice = { max: 60 * GIB, current: 0 }
+      writeFileSync(join(host.root, "meminfo"), "MemAvailable:   104857600 kB\n")
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+      for (const k of ["OVERCOMMIT", "ADMIT_RESERVE_MB", "ADMIT_FLOOR_MB"]) delete process.env[`SPUNTO_FC_${k}`]
+    })
+
+    it("sandboxes, jobs and builds stop at the reserve, the others go on to their floor, a start and a replacement below it", async () => {
+      host.slice.current = 39.5 * GIB // 20.5 GB free: 1 GB for the box and 20 kept
+      for (const k of ["sandbox", "job"]) await expect(fc.create(input(`rs-${k}`, "large", k))).rejects.toMatchObject({ code: "capacity", message: expect.stringMatching(/^not enough memory.*20\.5 GB free.*21\.0 GB needed to start \(1\.0 GB, and 20\.0 GB kept free/) })
+      await expect(fc.checkRoom(input("rs-c", "large", "sandbox"))).rejects.toMatchObject({ code: "capacity" })
+      await expect(fc.build({ buildId: "rs", image: "img:1", script: "true", bakeKey: "k" })).rejects.toMatchObject({ code: "capacity" })
+      host.slice.current = 55 * GIB
+      for (const k of ["service", "database", undefined]) {
+        await expect(fc.checkRoom(input(`ok-${k}`, "small", k))).resolves.toEqual({ ok: true })
+        _test.held.length = 0
+      }
+      // What a check held is not counted against the create it was made for.
+      host.slice.current = 55.9 * GIB
+      await fc.checkRoom(input("ck", "small", "service"))
+      await fc.create(input("ck", "small", "service"))
+      _test.held.length = 0
+      host.slice.current = 57 * GIB // 3 GB: under the floor
+      await expect(fc.create(input("fl", "small", "service"))).rejects.toMatchObject({ code: "capacity", message: expect.stringMatching(/3\.0 GB free.*4\.0 GB needed/) })
+      await expect(fc.checkRoom(input("fl", "small", "service", { replaces: true }))).resolves.toEqual({ ok: true })
+      _test.held.length = 0
+      const vm = (h: string, net: number, k: string) => ({ handle: h, sandboxId: h.slice(4), name: h, size: "small", image: "i", net, env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" }, bootstrap: "true", state: "stopped", createdAt: "t", ...kind(k) })
+      writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: { "sbx-db": vm("sbx-db", 340, "database"), "sbx-ag": vm("sbx-ag", 341, "sandbox") }, templates: {}, images: {}, builds: {} }))
+      _test.restart()
+      await fc.start({ handle: "sbx-db" })
+      await expect(fc.start({ handle: "sbx-ag" })).rejects.toMatchObject({ code: "capacity" })
+      expect(registry().vms["sbx-ag"].state).toBe("stopped")
+    })
+
+    it("boxes started in the last 10 minutes count for half of their RAM, whatever they hold yet", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] })
+      const start = Date.now()
+      const go = (id: string) => fc.create(input(id, "large", "sandbox"))
+      // One a minute, the slice still empty: 60 GB, 4 expected of each, 21 needed. The eleventh does not fit.
+      for (let i = 0; i < 10; i++) {
+        vi.setSystemTime(start + i * 40_000)
+        await go(`gr${i}`)
+      }
+      await expect(go("gr-no")).rejects.toMatchObject({ message: expect.stringMatching(/20\.0 GB free.*40\.0 GB held for boxes starting/) })
+      // A deployment does not wait for them.
+      await expect(fc.checkRoom(input("gr-web", "large", "service"))).resolves.toEqual({ ok: true })
+      _test.held.length = 0
+      // One of them has taken its half: counted once, by the slice. One is gone: nothing more to expect of it.
+      holds("sbx-gr0", 5)
+      host.slice.current = 5 * GIB
+      await expect(go("gr-no")).rejects.toMatchObject({ code: "capacity" })
+      const reg = registry()
+      expect(reg.vms["sbx-gr1"].state).toMatch(/creating|running/)
+      await fc.destroy({ handle: "sbx-gr1" })
+      await until(() => !registry().vms["sbx-gr1"])
+      await go("gr-yes")
+      // 10 minutes after, they hold what they hold.
+      _test.held.length = 0
+      vi.setSystemTime(start + 10 * 60_000 + 400_000)
+      host.slice.current = 38 * GIB
+      await go("gr-late")
+    })
+
+    it("off, nothing changes; a value that is not a number is off, and said", async () => {
+      host.slice.current = 58.5 * GIB
+      delete process.env.SPUNTO_FC_ADMIT_FLOOR_MB
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+      try {
+        process.env.SPUNTO_FC_ADMIT_RESERVE_MB = "20G"
+        await expect(fc.checkRoom(input("of", "large", "sandbox"))).resolves.toEqual({ ok: true })
+        expect(warn.mock.calls.flat().join()).toContain("SPUNTO_FC_ADMIT_RESERVE_MB=20G: not a number of MiB")
+      } finally {
+        warn.mockRestore()
+      }
+      const { firecrackerHostInfo } = await import("../src/engine/usage")
+      expect((await firecrackerHostInfo()).memoryReserveMb).toBeUndefined()
+      process.env.SPUNTO_FC_ADMIT_RESERVE_MB = "20480"
+      expect(await firecrackerHostInfo()).toMatchObject({ memoryReserveMb: 20480 })
+    })
+  })
+
   it("a box the OOM killer took no longer counts: settled before the admission reads the registry (test-2, 2026-10-20)", async () => {
     // A 16 GB slice at 1.5×: 24 GB announced at most. An xlarge alive, a large the kernel killed.
     const running = (h: string, net: number, size: string) => ({ handle: h, sandboxId: h.slice(4), name: h, size, image: "i", net, env: { SPUNTO_SANDBOX_TOKEN: "sbx_x" }, bootstrap: "true", state: "running", createdAt: "t" })
