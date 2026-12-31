@@ -2022,7 +2022,7 @@ describe("Firecracker backend — admission under load (PR #448 review)", () => 
 
     it("sandboxes, jobs and builds stop at the reserve, the others go on to their floor, a start and a replacement below it", async () => {
       host.slice.current = 39.5 * GIB // 20.5 GB free: 1 GB for the box and 20 kept
-      for (const k of ["sandbox", "job"]) await expect(fc.create(input(`rs-${k}`, "large", k))).rejects.toMatchObject({ code: "capacity", message: expect.stringMatching(/^not enough memory.*20\.5 GB free.*21\.0 GB needed to start \(1\.0 GB, and 20\.0 GB kept free/) })
+      for (const k of ["sandbox", "job", "test"]) await expect(fc.create(input(`rs-${k}`, "large", k))).rejects.toMatchObject({ code: "capacity", message: expect.stringMatching(/^not enough memory.*20\.5 GB free.*21\.0 GB needed to start \(1\.0 GB, and 20\.0 GB kept free/) })
       await expect(fc.checkRoom(input("rs-c", "large", "sandbox"))).rejects.toMatchObject({ code: "capacity" })
       await expect(fc.build({ buildId: "rs", image: "img:1", script: "true", bakeKey: "k" })).rejects.toMatchObject({ code: "capacity" })
       host.slice.current = 55 * GIB
@@ -2074,6 +2074,20 @@ describe("Firecracker backend — admission under load (PR #448 review)", () => 
       vi.setSystemTime(start + 10 * 60_000 + 400_000)
       host.slice.current = 38 * GIB
       await go("gr-late")
+    })
+
+    it("the night of 2026-12-31 again: of ten boxes of 8 GB in 4 minutes, 73 of 116 GB used, six start", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] })
+      const start = Date.now()
+      host.slice = { max: 116 * GIB, current: 73 * GIB }
+      writeFileSync(join(host.root, "meminfo"), "MemAvailable:   104857600 kB\n")
+      const said: string[] = []
+      for (let i = 0; i < 10; i++) {
+        vi.setSystemTime(start + i * 24_000)
+        await fc.create(input(`nt${i}`, "large", "sandbox")).then(() => said.push("in"), (e) => said.push(e.code))
+      }
+      // Expected to take 24 GB of the 43 left, and 48 at the very worst: the reserve is not a guarantee.
+      expect(said).toEqual([...Array(6).fill("in"), ...Array(4).fill("capacity")])
     })
 
     it("off, nothing changes; a value that is not a number is off, and said", async () => {
@@ -2501,8 +2515,8 @@ describe("Firecracker backend — the jailer: a chroot and a uid per VMM (RFC 00
   })
 
   it("who goes first when the memory runs out: set at a start and on the VMMs running at the daemon's, a database last", async () => {
-    const labels = { db: { "cloud.kind": "database" }, web: { "cloud.kind": "service" }, job: { "cloud.kind": "job" }, ci: { "cloud.kind": "sandbox", "cloud.restartable": "1" }, dev: { "cloud.kind": "sandbox" }, none: undefined }
-    const scores = { db: -500, web: -250, job: 0, ci: 250, dev: 0, none: 0 }
+    const labels = { db: { "cloud.kind": "database" }, web: { "cloud.kind": "service" }, job: { "cloud.kind": "job" }, pr: { "cloud.kind": "test" }, ci: { "cloud.kind": "sandbox", "cloud.restartable": "1" }, dev: { "cloud.kind": "sandbox" }, none: undefined }
+    const scores = { db: -500, web: -250, job: 0, pr: 250, ci: 250, dev: 0, none: 0 }
     const names = Object.keys(labels) as (keyof typeof labels)[]
     const vms = (state: string) => Object.fromEntries(names.map((n, i) => [`sbx-${n}`, box(`sbx-${n}`, 320 + i, { state, size: "nano", labels: labels[n] })]))
 
@@ -2512,7 +2526,7 @@ describe("Firecracker backend — the jailer: a chroot and a uid per VMM (RFC 00
     host.commands.length = 0
     await ensureHost()
     // Nothing is said of the ones that keep the default.
-    expect(host.commands.filter((c) => c.startsWith("choom")).sort()).toEqual(["choom -n -250 -p 4242", "choom -n -500 -p 4242", "choom -n 250 -p 4242"])
+    expect(host.commands.filter((c) => c.startsWith("choom")).sort()).toEqual(["choom -n -250 -p 4242", "choom -n -500 -p 4242", "choom -n 250 -p 4242", "choom -n 250 -p 4242"])
 
     for (const n of names) host.active.delete(`spunto-fc-sbx-${n}`)
     writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: vms("stopped"), templates: {}, images: {}, builds: {} }))
