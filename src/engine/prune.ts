@@ -42,7 +42,15 @@ async function destroyUnlessCloned(datasets: string[], what: string, still = () 
 }
 
 /** Of each image reference (private ones apart), the `keep` newest ready disks stay, and any with clones. */
-export async function pruneImages(keep = KEEP_IMAGES): Promise<string[]> {
+export function pruneImages(keep = KEEP_IMAGES): Promise<string[]> {
+  // One at a time: two images unpacked together each start one, and the second failed on a disk the first had just destroyed.
+  const run = pruningImages.then(() => pruneImagesNow(keep))
+  pruningImages = run.catch(() => {})
+  return run
+}
+let pruningImages: Promise<unknown> = Promise.resolve()
+
+async function pruneImagesNow(keep: number): Promise<string[]> {
   const groups = new Map<string, Image[]>()
   for (const i of Object.values(reg().images)) {
     if (i.state !== "ready" || imageJobs.has(i.id)) continue

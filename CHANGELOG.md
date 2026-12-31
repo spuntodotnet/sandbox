@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Two images unpacked at the same time no longer write `could not prune the image…` to the journal: their clean-up ran
+  twice at once, and the second one found the disk already gone.
+
 ## 0.8.6
 
 - **A sandbox someone waits in front of no longer waits behind the others when the machine is full**
