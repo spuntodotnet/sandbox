@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.5
 
 - **When the machine runs out of memory, databases go last.** The kernel killed the biggest box, whatever it was. The
   engine now ranks them by their `cloud.kind` label: builds first, then sandboxes and jobs, then services, databases
