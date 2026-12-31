@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **A sandbox someone waits in front of no longer waits behind the others when the machine is full**
+  (`cloud.interactive: "1"`). For the memory it goes with the services: the reserve is not asked of it, and it is killed
+  after the other sandboxes. `start` now takes `labels`, added to those the box has, so that an existing box can get it;
+  `"0"` takes it back.
+
 ## 0.8.5
 
 - **When the machine runs out of memory, databases go last.** The kernel killed the biggest box, whatever it was. The

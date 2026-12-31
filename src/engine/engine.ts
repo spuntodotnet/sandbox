@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { compressAndUpload, humanBytes } from "./artifact"
 import { SandboxError, type CompactVm, type Engine, type ExportStatus } from "./types"
 import { assertMemoryRoom } from "./admission"
+import { oomScoreOf, setOomScore } from "./oom-priority"
 import { archiveVm, handleOf, restoreVm } from "./archive"
 import { buildDir, buildLogs, buildRefOf, buildRuns, builderOf, deleted, exited, exportsByRef, readBuildLog, startBuild } from "./builds"
 import { GIB, GUEST_KERNEL, SIZES, STATE, checkResources, bytesOf, maxDiskGb, resourceLimits, rootSizeFor, rootSizeOf, sizeOf, specOf } from "./config"
@@ -19,7 +20,7 @@ import { Build, Vm, reg, save, serial, vmOf } from "./registry"
 import { canLoad, cleanShutdown, finishStop, freezeDisks, freezeTemplate, sameKernel } from "./snapshots"
 import { asyncTrace, background, detached, op, type Outcome } from "./trace"
 import { boxUsage } from "./usage"
-import { bootExtraOf, coldBoot, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive } from "./vmm"
+import { bootExtraOf, coldBoot, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive, unitOf } from "./vmm"
 import { checkVolumes, singleDisk, singleDiskDefault, workspaceOnly, growable, tplPart, volDataset, volParent } from "./volumes"
 import { assertPoolRoom, destroyDataset, ds, exists, growTo, held, volsizeOf } from "./zfs"
 
@@ -52,6 +53,16 @@ function madeAlready(handle: string, input: { image: string; previousHandle?: st
   if (input.previousHandle) throw new SandboxError(`${handle} already exists`, "invalid")
   if (vm.image !== input.image) throw new SandboxError(`${handle} already exists, made from ${vm.image}: destroy it first`, "invalid")
   return true
+}
+
+/** `labels` added to a box's; true when that changed something. */
+function addLabels(vm: { labels?: Record<string, string> }, labels: unknown): boolean {
+  if (labels === undefined || labels === null) return false
+  const all = typeof labels === "object" && !Array.isArray(labels) ? Object.entries(labels as object) : undefined
+  if (!all || all.some(([, v]) => typeof v !== "string")) throw new SandboxError("labels: an object of strings expected", "invalid")
+  const moved = all.filter(([k, v]) => vm.labels?.[k] !== v)
+  if (moved.length) vm.labels = { ...vm.labels, ...Object.fromEntries(moved) }
+  return moved.length > 0
 }
 
 /** What `volumes` asks of a create: checked, and not with a template (its disks are its own). */
@@ -150,12 +161,18 @@ export const engine: Engine = {
     })
   },
 
-  start({ handle }) {
+  start({ handle, labels }) {
     return op("start", { "sandbox.handle": handle }, async (span) => {
       await ensureHost()
       await serial(handle, async () => {
         const vm = vmOf(handle)
-        if (vm.state === "running" && (await unitActive(handle))) return
+        const before = oomScoreOf(vm)
+        if (addLabels(vm, labels)) save()
+        if (vm.state === "running" && (await unitActive(handle))) {
+          const score = oomScoreOf(vm)
+          if (score !== before) await setOomScore(unitOf(handle), score).catch((err) => console.warn(`[firecracker] ${handle}: OOM priority not set (${err instanceof Error ? err.message : err})`))
+          return
+        }
         if (vm.state === "archived") throw new SandboxError("this sandbox is archived: restore it first", "invalid")
         if (vm.state === "creating") throw new SandboxError("still being created", "invalid")
         if (vm.state === "destroying") throw new SandboxError("being destroyed", "invalid")
