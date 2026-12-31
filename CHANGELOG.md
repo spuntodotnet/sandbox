@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.6
 
 - **A sandbox someone waits in front of no longer waits behind the others when the machine is full**
   (`cloud.interactive: "1"`). For the memory it goes with the services: the reserve is not asked of it, and it is killed
