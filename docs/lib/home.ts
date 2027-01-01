@@ -250,10 +250,10 @@ export const HOME = {
         },
       },
       {
-        title: { en: 'Two disks, on ZFS', fr: 'Deux disques, sur ZFS' },
+        title: { en: 'Disks on ZFS', fr: 'Des disques sur ZFS' },
         text: {
-          en: '/ is a copy-on-write clone of the image, /workspace is kept across rebuilds. A clone costs nothing; a box only takes what it writes.',
-          fr: '/ est un clone copy-on-write de l’image, /workspace est gardé d’une reconstruction à l’autre. Un clone ne coûte rien ; une boîte ne prend que ce qu’elle écrit.',
+          en: '/ is a copy-on-write clone of the image, and you add volumes when you want them. A clone costs nothing; a box only takes what it writes.',
+          fr: '/ est un clone copy-on-write de l’image, et vous ajoutez des volumes si vous en voulez. Un clone ne coûte rien ; une boîte ne prend que ce qu’elle écrit.',
         },
       },
       {
