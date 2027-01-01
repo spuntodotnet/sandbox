@@ -6,6 +6,11 @@
   `wait: false` in the body was read; it still is.
 - **The API's OpenAPI file is valid and whole**: every operation named, with its errors and the fields it really answers. It is
   on https://sandbox.spunto.net/openapi.yaml. A full disk pool is a 400 `invalid` there, as it always was, not a 409.
+- **A pause starts sooner when another one is under way.** Its turn came once the box before it was off; it now comes as
+  soon as that box's memory is written. What follows, a `zpool sync` then the end of its process, writes none of that memory
+  and takes many seconds on busy disks.
+- The journal says how long each step of a pause took, at the end of its `… snapshot in … ms` line:
+  `; steps: prepare 90 ms, limit 15 ms, write 640 ms, merge 210 ms, unlimit 12 ms, sync 1450 ms, end 80 ms`.
 
 ## 0.8.8
 

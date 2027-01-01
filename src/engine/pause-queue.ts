@@ -6,7 +6,9 @@ import { mark, step } from "./trace"
 // zvols with one pool of threads: filled by those writes, it keeps the neighbours' reads waiting, and the one thread a
 // Firecracker has for its disks, its network and MMDS waits with them: a box lost its network for seconds. Two pauses
 // at once were far worse than twice one. So they take turns. A box that waits still runs: a start, a stop or a destroy takes
-// it out of the queue (`leave`).
+// it out of the queue (`leave`). Its turn ends once its RAM is written: what is left, a `zpool sync` then the end of its VMM
+// (ZFS syncs the pool again as each of its disks is closed), writes none of it and takes many seconds on busy disks. The next
+// one does not wait for that.
 //
 // In memory only: a daemon that restarts finds these boxes `stopping`, and queues them again (`resume`, host.ts).
 // The pool panic is no pause of this kind (it writes nothing) and never waits here.
@@ -23,9 +25,12 @@ type Turn = { handle: string; since: number; timer?: NodeJS.Timeout; go: (grante
 const waiting: Turn[] = []
 /** The boxes whose RAM is being written. */
 const writing = new Set<string>()
+/** Those whose RAM is written and that gave their turn back, their pause not over yet: paused for good, they count for no one's turn. */
+const ending = new Set<string>()
 
 export const isWaiting = (handle: string) => waiting.some((t) => t.handle === handle)
-export const isWriting = (handle: string) => writing.has(handle)
+/** Its pause has begun and goes to its end: its RAM is being written, or is and its VMM is about to go. */
+export const isWriting = (handle: string) => writing.has(handle) || ending.has(handle)
 
 /** Out of the queue, its turn come (`granted`) or given up. In the same tick, so that no one sees it neither waiting nor writing. */
 function take(turn: Turn, granted: boolean) {
@@ -37,11 +42,17 @@ function take(turn: Turn, granted: boolean) {
   turn.go(granted)
 }
 
+/** Nothing is being written any more: the next one goes. */
+function next() {
+  if (!writing.size && waiting.length) take(waiting[0]!, true)
+}
+
 /**
  * `fn` once it is this box's turn, given how long it waited. False, `fn` not run: it left the queue meanwhile (`leave`).
- * Nothing is awaited before it is in the queue, or writing.
+ * Nothing is awaited before it is in the queue, or writing. `fn` may call `written` before it is done: the next one goes then,
+ * and this box stays `isWriting` until `fn` ends. Otherwise its turn ends with `fn`; once, either way.
  */
-export async function inTurn(handle: string, fn: (waitedMs: number) => Promise<void>): Promise<boolean> {
+export async function inTurn(handle: string, fn: (waitedMs: number, written: () => void) => Promise<void>): Promise<boolean> {
   const since = performance.now()
   if (!writing.size && !waiting.length) writing.add(handle)
   else {
@@ -60,10 +71,14 @@ export async function inTurn(handle: string, fn: (waitedMs: number) => Promise<v
     if (!granted) return false
   }
   try {
-    await fn(Math.round(performance.now() - since))
+    await fn(Math.round(performance.now() - since), () => {
+      if (!writing.delete(handle)) return
+      ending.add(handle)
+      next()
+    })
   } finally {
-    writing.delete(handle)
-    if (!writing.size && waiting.length) take(waiting[0]!, true)
+    ending.delete(handle)
+    if (writing.delete(handle)) next()
   }
   return true
 }
@@ -86,4 +101,5 @@ export function hurry(): string {
 export function resetPauses() {
   for (const t of [...waiting]) take(t, false)
   writing.clear()
+  ending.clear()
 }

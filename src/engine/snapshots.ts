@@ -492,9 +492,18 @@ export const mergeInto = stepOf("memory.merge", (vm: Vm, kind: RamKind) => ({ "s
  * Pause, write RAM and device state, then let the process go: only the pages the box dirtied when
  * there is a base to merge them into, or nothing before them (`ramKindOf`); a Full otherwise.
  * In its turn only (`inTurn`), `waitedMs` after it was asked for; both writes held by `brake`, until a start asks for the box.
+ * `done` is called once both are over and nothing holds the box back any more: what is left writes no RAM.
  */
-export const saveRam = stepOf("vmm.save_ram", (vm: Vm, waitedMs: number = 0, _brake?: Brake) => ({ "sandbox.handle": vm.handle, "sandbox.size": vm.size, "vmm.pause_waited_ms": waitedMs }))(async function saveRam(vm: Vm, waitedMs: number = 0, brake = new Brake(vm.handle)) {
+export const saveRam = stepOf("vmm.save_ram", (vm: Vm, waitedMs: number = 0, _brake?: Brake, _done?: () => void) => ({ "sandbox.handle": vm.handle, "sandbox.size": vm.size, "vmm.pause_waited_ms": waitedMs }))(async function saveRam(vm: Vm, waitedMs: number = 0, brake = new Brake(vm.handle), done: () => void = () => {}) {
   const t0 = performance.now()
+  // One after the other, nothing between two: together they are the whole of it.
+  const steps: string[] = []
+  let last = t0
+  const lap = (name: string) => {
+    const now = performance.now()
+    steps.push(`${name} ${Math.round(now - last)} ms`)
+    last = now
+  }
   const kind = await prepareBase(vm)
   // Before anything is paused or forgotten: a box the pool cannot take the RAM of is shut down
   // cleanly by the caller instead — its disk whole, its processes lost.
@@ -514,7 +523,9 @@ export const saveRam = stepOf("vmm.save_ram", (vm: Vm, waitedMs: number = 0, _br
   let tEnd = 0
   let bytes = 0
   let hastened: number | undefined
+  lap("prepare")
   await brake.limitScratch()
+  lap("limit")
   try {
     await withVmmPaths(vm.handle, uidOf(vm.net), [{ path: `${vmstate}.new`, own: true }, { path: written, own: true }], async ([vmstatePath, writtenPath]) => {
       tp = performance.now()
@@ -527,29 +538,36 @@ export const saveRam = stepOf("vmm.save_ram", (vm: Vm, waitedMs: number = 0, _br
       ramMs = ms(tp)
     })
     bytes = allocatedOf(written)
+    lap("write")
     const tm = performance.now()
     // The VMM stays, paused, until its RAM is in the pool: if that fails, the caller can still shut
     // the box down cleanly (`finishStop`) rather than lose what its page cache held for the disk.
     await mergeInto(vm, kind, written, brake).finally(() => rmSync(written, { force: true }))
     mergeMs = ms(tm)
     tEnd = performance.now()
+    lap("merge")
   } finally {
     // A pause that failed lets the box run again to shut down; and the limit is its unit's, whose name the next start takes again.
     hastened = brake.releasedAt
     await brake.release()
   }
+  lap("unlimit")
   renameSync(`${vmstate}.new`, vmstate)
+  // The next pause goes from here: this one only waits for the disks.
+  done()
   // On disk before it is called loadable.
   await commitMem()
+  lap("sync")
   // And said so in the registry before the VMM goes: a daemon that stopped right after it left a box with no VMM and no
   // word of its RAM, which then booted from the disk, its processes lost (BUG-133). `finishStop` ends such a pause.
   vm.snapshot = { vmstate, mem, own: true, loadable: true, kernel: vm.kernel, at: new Date().toISOString() }
   save()
   await stopVmm(vm.handle)
+  lap("end")
   vm.timings = { ...vm.timings, pauseMs: tPause, stopRamMs: ramMs, [`stop${kind}Ms`]: ms(t0) }
   // Read by others up to the closing parenthesis: what is added goes after it.
   const speed = (over: number) => Math.round(bytes / 1000 / Math.max(1, over))
-  console.log(`[firecracker] ${vm.handle}: ${kind} snapshot in ${ms(t0)} ms (RAM written in ${ramMs} ms), ${Math.round(bytes / 1e6)} MB at ${speed(ramMs)} MB/s then ${speed(mergeMs)} MB/s into the pool, after ${waitedMs} ms in the queue${hastened === undefined ? "" : `, no longer held back for its last ${Math.round(tEnd - hastened)} ms: it was asked for`}`)
+  console.log(`[firecracker] ${vm.handle}: ${kind} snapshot in ${ms(t0)} ms (RAM written in ${ramMs} ms), ${Math.round(bytes / 1e6)} MB at ${speed(ramMs)} MB/s then ${speed(mergeMs)} MB/s into the pool, after ${waitedMs} ms in the queue${hastened === undefined ? "" : `, no longer held back for its last ${Math.round(tEnd - hastened)} ms: it was asked for`}; steps: ${steps.join(", ")}`)
 })
 
 /** A stop that cannot keep the RAM: no room for it in the pool. */
@@ -583,13 +601,13 @@ export async function finishStop(vm: Vm) {
     // Its RAM is saved, whole: a daemon before this one said so, and stopped before the end. Never said of a box that runs.
     if (canLoad(vm.snapshot)) await stopVmm(vm.handle)
     else {
-      const went = await inTurn(vm.handle, async (waitedMs) => {
+      const went = await inTurn(vm.handle, async (waitedMs, written) => {
         // Before anything is awaited: a start that comes from now on finds it.
         const brake = new Brake(vm.handle)
         if (await unitActive(vm.handle)) {
-          // Said while it still counts as being written: a start never finds it in between (`giveUpPause`).
+          // Said while it still counts as being written, its turn given back or not: a start never finds it in between (`giveUpPause`).
           try {
-            return await saveRam(vm, waitedMs, brake)
+            return await saveRam(vm, waitedMs, brake, written)
           } catch (err) {
             notKept(err)
             throw err

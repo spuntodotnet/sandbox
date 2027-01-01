@@ -767,8 +767,110 @@ describe("Firecracker backend — one pause at a time", () => {
     expect(limits()).toEqual([`sbx-q1 ${STATE}/scratch 120000000`, "sbx-q1 ", `sbx-q2 ${STATE}/scratch 120000000`, "sbx-q2 "])
     expect(host.commands.filter((c) => c.startsWith("setpriv --pdeathsig KILL cp")).map((c) => /sbx-q\d/.exec(c)![0])).toEqual(["sbx-q2"])
     const lines = log.mock.calls.flat().filter((l) => String(l).includes("snapshot in"))
-    expect(lines[0]).toMatch(/sbx-q1: .* in the queue, no longer held back for its last \d+ ms: it was asked for$/)
-    expect(lines[1]).toMatch(/sbx-q2: .* in the queue$/)
+    expect(lines[0]).toMatch(/sbx-q1: .* in the queue, no longer held back for its last \d+ ms: it was asked for; steps: [^;]*$/)
+    expect(lines[1]).toMatch(/sbx-q2: .* in the queue; steps: [^;]*$/)
+  })
+
+  describe("its RAM written, while the disks take their time (`zpool sync`)", () => {
+    const syncs = () => host.commands.filter((c) => c === "zpool sync default").length
+    const gone = (n: number) => host.commands.some((c) => c === `systemctl stop spunto-fc-sbx-q${n}`)
+    /** The first box held in its `zpool sync`, which fails at the end if asked; the second one, asked for after it, is held in the middle of its write. */
+    async function oneSyncing(opts: { fails?: boolean } = {}) {
+      const open = await oneWriting(box(1), box(2), box(3))
+      let synced!: () => void
+      host.commandGate = { match: "zpool sync", open: new Promise<void>((r) => (synced = r)) }
+      if (opts.fails) host.failing = /^zpool sync/
+      let write!: () => void
+      const gate = new Promise<void>((r) => (write = r))
+      const first = host.onApi!
+      host.onApi = (vmm, path) => (vmm === "sbx-q2" && path === "/snapshot/create" ? gate : first(vmm, path))
+      await fc.pause({ handle: "sbx-q2" })
+      await fc.pause({ handle: "sbx-q3" })
+      expect([pauses(), syncs()]).toEqual([1, 0])
+      open()
+      await until(() => syncs() === 1 && pauses() === 2)
+      // The first one's only: those to come go through.
+      host.commandGate = null
+      host.failing = null
+      return { synced, write }
+    }
+    afterEach(() => {
+      host.commandGate = null
+      host.failing = null
+    })
+
+    it("the next pause goes, one only; this one is not called saved, nor its VMM ended, before the end of it", async () => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => {})
+      const { synced, write } = await oneSyncing()
+      await new Promise((r) => setTimeout(r, 60))
+      expect([pauses(), syncs(), gone(1)]).toEqual([2, 1, false])
+      expect([of(1).state, of(1).snapshot?.loadable, host.active.has("spunto-fc-sbx-q1")]).toEqual(["stopping", undefined, true])
+      expect(await fc.describe({ handle: "sbx-q1" })).toMatchObject({ state: "stopped", transition: "pausing" })
+      const saved: unknown[] = []
+      host.onCommand = (line) => line === "systemctl stop spunto-fc-sbx-q1" && saved.push(of(1).snapshot?.loadable)
+      synced()
+      await until(() => of(1).state === "stopped")
+      host.onCommand = null
+      expect(saved[0]).toBe(true)
+      // Its end gives no turn a second time: the third still waits for the second.
+      await new Promise((r) => setTimeout(r, 30))
+      expect([pauses(), of(2).state, of(3).state]).toEqual([2, "stopping", "stopping"])
+      write()
+      await until(() => of(2).state === "stopped" && of(3).state === "stopped")
+      expect([1, 2, 3].map((n) => of(n).snapshot.loadable)).toEqual([true, true, true])
+      // The steps are the whole of it, and say which one took the time.
+      const line = log.mock.calls.flat().map(String).find((l) => /sbx-q1: \w+ snapshot in/.test(l))!
+      const steps = [...line.split("; steps: ")[1]!.matchAll(/(\w+) (\d+) ms/g)].map((m) => [m[1]!, Number(m[2])] as const)
+      expect(steps.map(([name]) => name)).toEqual(["prepare", "limit", "write", "merge", "unlimit", "sync", "end"])
+      expect(Math.abs(steps.reduce((n, [, t]) => n + t, 0) - Number(/snapshot in (\d+) ms/.exec(line)![1]))).toBeLessThanOrEqual(5)
+      expect(steps.find(([name]) => name === "sync")![1]).toBeGreaterThanOrEqual(50)
+    })
+
+    it("a start waits for it, never given back a box whose VMM is about to go, and loads that RAM", async () => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => {})
+      const { synced, write } = await oneSyncing()
+      const start = fc.start({ handle: "sbx-q1" })
+      await new Promise((r) => setTimeout(r, 40))
+      expect([of(1).state, loads(), boots()]).toEqual(["stopping", 0, 0])
+      synced()
+      await start
+      expect([of(1).state, loads(), boots()]).toEqual(["running", 1, 0])
+      expect(log.mock.calls.flat().join("\n")).not.toMatch(/sbx-q1: its pause had not begun/)
+      write()
+      await until(() => of(3).state === "stopped")
+    })
+
+    it("a destroy waits for it, then leaves nothing; a stop asked for meanwhile changes nothing", async () => {
+      const { synced, write } = await oneSyncing()
+      await fc.stop({ handle: "sbx-q1" })
+      expect(of(1)).toMatchObject({ state: "stopping", stopKind: "pause" })
+      const destroy = fc.destroy({ handle: "sbx-q1" })
+      await new Promise((r) => setTimeout(r, 40))
+      expect([of(1).state, gone(1)]).toEqual(["destroying", false])
+      synced()
+      await destroy
+      expect(of(1)).toBeUndefined()
+      expect(host.active.has("spunto-fc-sbx-q1")).toBe(false)
+      write()
+      await until(() => of(2).state === "stopped" && of(3).state === "stopped")
+    })
+
+    it("a sync that fails: its RAM is not kept, it shuts down cleanly and says why; no turn is given twice", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {})
+      const { synced, write } = await oneSyncing({ fails: true })
+      host.api.length = 0
+      const start = fc.start({ handle: "sbx-q1" })
+      await new Promise((r) => setTimeout(r, 30))
+      expect(of(1).state).toBe("stopping")
+      synced()
+      await start
+      expect(host.api.filter((c) => c.body?.action_type === "SendCtrlAltDel")).toHaveLength(1)
+      expect([of(1).state, loads(), boots(), pauses()]).toEqual(["running", 0, 1, 0])
+      expect(of(3).state).toBe("stopping")
+      write()
+      await until(() => of(2).state === "stopped" && of(3).state === "stopped")
+      expect([of(2).snapshot.loadable, of(3).snapshot.loadable]).toEqual([true, true])
+    })
   })
 })
 
