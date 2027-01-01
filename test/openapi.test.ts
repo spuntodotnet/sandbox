@@ -192,11 +192,14 @@ it("has examples its own schemas take", () => {
   let seen = 0
   const walk = (o: any) => {
     if (!o || typeof o !== "object") return
-    if (o.schema && (o.example !== undefined || o.examples)) for (const e of o.examples ? Object.values<any>(o.examples).map((x) => x.value) : [o.example]) (check(o.schema, e, "an example"), seen++)
+    if (o.schema && (o.example !== undefined || o.examples)) for (const e of o.examples ? Object.values<any>(o.examples).map((x) => deref(x).value) : [o.example]) (check(o.schema, e, "an example"), seen++)
     Object.values(o).forEach(walk)
   }
   walk({ paths: spec.paths, responses: spec.components.responses })
   expect(seen).toBeGreaterThan(10)
+  // The id a path takes is the one its answer gives.
+  const example = (path: string) => spec.paths[path].get.responses["200"].content["application/json"].example.id
+  for (const path of ["/v1/snapshots/{id}", "/v1/builds/{id}"]) expect(spec.paths[path].parameters[0].example, path).toBe(example(path))
   // Those no answer uses either: a mistyped keyword in any of them is an error.
   for (const name of Object.keys(spec.components.schemas)) expect(ajv.getSchema(`spec:${name}`), name).toBeTruthy()
 })
@@ -244,7 +247,8 @@ describe("what the daemon answers", () => {
 
   it("every operation, and every state of a box", async () => {
     await call("GET", "/v1/health")
-    await call("GET", "/v1/sizes")
+    // The only answer that says nothing of a machine: its example is the whole of it.
+    expect(spec.paths["/v1/sizes"].get.responses["200"].content["application/json"].example).toEqual(await call("GET", "/v1/sizes"))
     const a = await call("POST", "/v1/sandboxes", { image: "node:24", name: "a", env: { K: "secret" }, labels: { l: "1" }, resources: { cpus: 1.5 }, volumes: [{ name: "data", size: 2, mount: "/data" }] })
     expect(a).toMatchObject({ state: "running", env: { K: "…" }, resources: { cpus: 1.5 }, volumes: [{ name: "data", persist: "box" }], starts: 1, timings: { createMs: 1 } })
     await call("POST", "/v1/sandboxes", { image: "node:24", name: "b" })

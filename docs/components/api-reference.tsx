@@ -38,7 +38,8 @@ async function Examples({ op }: { op: ApiOperationModel }) {
           ))}
         </details>
       )}
-      {answers.length > 0 && <CodeTabs tabs={answers} title="Answer" label={`Answer: ${name}`} className="mb-0 mt-3" />}
+      {/* a long one (the sizes, the host) scrolls in its frame: three screens of a phone otherwise */}
+      {answers.length > 0 && <CodeTabs tabs={answers} title="Answer" label={`Answer: ${name}`} className="mb-0 mt-3 [&_[role=tabpanel]]:max-h-[30rem] [&_[role=tabpanel]]:overflow-y-auto" />}
     </>
   )
 }
