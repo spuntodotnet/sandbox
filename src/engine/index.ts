@@ -36,6 +36,8 @@
  *   guest       the guest's init and the unpacker's (baked into every image's disk)
  *   memory      memory files: one ZFS filesystem per box or template, the scratch they are written to
  *   snapshots   pause, freeze, fork, Diff/Full, clean shutdowns
+ *   pause-queue one pause writes its RAM at a time
+ *   throttle    how fast it writes it
  *   lifecycle   create and destroy
  *   builds      a recipe in a builder microVM
  *   archive     a stopped box's disks out to a bucket and back
@@ -74,6 +76,8 @@ import { resetHost } from "./host"
 import { sweepDestroying } from "./lifecycle"
 import { imageIdOf } from "./images"
 import { forgive, sweepMem } from "./memory"
+import { resetPauses } from "./pause-queue"
+import { resetBrakes } from "./throttle"
 import { resetRegistry, serial } from "./registry"
 import { migrateLegacyMemory, resetMigration } from "./snapshots"
 import { mmdsData } from "./vmm"
@@ -95,5 +99,7 @@ export const _test = {
     resetHost()
     resetMigration()
     forgetStarted()
+    resetPauses()
+    resetBrakes()
   },
 }

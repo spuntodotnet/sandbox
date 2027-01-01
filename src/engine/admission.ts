@@ -9,6 +9,7 @@ import { builderOf } from "./builds"
 import { tierOf } from "./panic"
 import { isInteractive } from "./oom-priority"
 import { memAvailableOf, oomKillsOf } from "./oom"
+import { hurry, isWaiting } from "./pause-queue"
 
 /**
  * What a box needs free to start, in MiB: an eighth of its RAM, 1 GiB at least
@@ -159,8 +160,8 @@ function growthNow(self: string, cgroup?: string): number {
     const hold = held.filter((h) => h.key === s.key).reduce((n, h) => n + h.bytes, 0)
     const vm = reg().vms[s.key]
     const build = reg().builds?.[s.key]
-    // Gone or stopped meanwhile: it takes nothing more. Held: it may not be in the registry yet.
-    if (!hold && !(vm && (vm.state === "creating" || vm.state === "running")) && build?.state !== "running") continue
+    // Gone or stopped meanwhile: it takes nothing more — but one that waits to be paused runs. Held: it may not be in the registry yet.
+    if (!hold && !(vm && (vm.state === "creating" || vm.state === "running" || isWaiting(s.key))) && build?.state !== "running") continue
     sum += Math.max(hold, growthOf(s.mib, ramOf(cgroup, unitOf(build ? builderOf(s.key) : s.key))))
   }
   return sum
@@ -217,10 +218,11 @@ async function admit(size: string, key: string, memoryMib: number | undefined, w
     started.push({ key, mib: memMib, until: Date.now() + GROW_MS })
     return void held.push({ bytes: own, until: Date.now() + ADMIT_HOLD_MS, key, mib: memMib })
   }
-  // The caller gets the reason, and may only wait: without this line the machine keeps no trace of it.
+  // The caller gets the reason, and may only wait: without this line the machine keeps no trace of it. The next
+  // pause in the queue may no longer wait (`hurry`): its box's RAM is what is missing.
   const refused = (why: string) => {
     const kind = JSON.stringify(who.labels?.["cloud.kind"] ?? "none")
-    console.warn(`[firecracker] ${key} refused (kind ${kind}${isInteractive(who) ? ", interactive" : ""}, ${memMib} MB of RAM, reserve ${reserve ? "counted" : "not counted"}): ${why}`)
+    console.warn(`[firecracker] ${key} refused (kind ${kind}${isInteractive(who) ? ", interactive" : ""}, ${memMib} MB of RAM, reserve ${reserve ? "counted" : "not counted"}): ${why}${hurry()}`)
     return new SandboxError(why, "capacity")
   }
   if (room >= need) {

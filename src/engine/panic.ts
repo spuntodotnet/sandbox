@@ -1,6 +1,7 @@
 import { builderOf } from "./builds"
 import { PANIC_ANSWER_MS, PANIC_DRY_RUN, PANIC_FIRST_POOL_FREE_PCT, PANIC_FIRST_RESUME_PCT, PANIC_IDLE_SEC, PANIC_MIN_PAUSE_SEC, PANIC_POOL_FREE_PCT, PANIC_RESUME_PCT, PANIC_WATCH_SEC, POOL_ALERT_PCT } from "./config"
 import { reg, save, type Build, type Vm } from "./registry"
+import { isWaiting } from "./pause-queue"
 import { fc, unitActive } from "./vmm"
 import { poolFree, poolReserve, poolSize } from "./zfs"
 
@@ -68,6 +69,9 @@ type Target = { handle: string; rec: Vm | Build; first: boolean }
 /** The kinds that can wait. A box without the label, or of a kind not known here, is taken for one that cannot. */
 const FIRST_KINDS = ["job", "build", "test", "sandbox"]
 export const tierOf = (vm: Pick<Vm, "labels">): "first" | "second" => (FIRST_KINDS.includes(vm.labels?.["cloud.kind"] ?? "") ? "first" : "second")
+
+/** It writes to its disks: `running`, or waiting for its turn to be paused (`inTurn`), which can take minutes. */
+const runs = ({ handle, rec }: Target) => rec.state === "running" || (rec.state === "stopping" && isWaiting(handle))
 
 /** Everything that may be paused or is; a builder only is with two tiers, or if it was paused before the setting went. */
 function targets(two: boolean): Target[] {
@@ -146,7 +150,8 @@ type Answer = "done" | "failed" | "pending"
  * answered: the registry says what the VMM did, and a later look resumes a box paused late.
  * `frozenAt` is the time of the look that asked. A failure is said once per box, until it goes through.
  */
-async function ask({ handle, rec }: Target, state: State, frozenAt: string | undefined, waitMs: number): Promise<Answer> {
+async function ask(target: Target, state: State, frozenAt: string | undefined, waitMs: number): Promise<Answer> {
+  const { handle, rec } = target
   const t0 = performance.now()
   let late = false
   const miss = (what?: string) => {
@@ -156,7 +161,7 @@ async function ask({ handle, rec }: Target, state: State, frozenAt: string | und
   const send = async (): Promise<Answer> => {
     try {
       // Stopping or gone since the look began: a pause would hold up its shutdown.
-      if (state === "Paused" && (!(await unitActive(handle)) || rec.state !== "running")) return miss(), "failed"
+      if (state === "Paused" && (!(await unitActive(handle)) || !runs(target))) return miss(), "failed"
       await fc(handle, "PATCH", "/vm", { state })
       rec.frozenAt = frozenAt
       save()
@@ -194,7 +199,7 @@ async function resume(boxes: Target[], waitMs: number): Promise<{ done: string[]
   let slow = false
   await eachBox(boxes, "Resumed", async (box) => {
     const { handle, rec } = box
-    if (rec.state !== "running" || asking.has(handle)) return
+    if (!runs(box) || asking.has(handle)) return
     // Under a snapshot: it is the one that resumes it, once taken (`whilePaused`).
     if (held.has(handle)) return (rec.frozenAt = undefined), save(), void done.push(handle)
     const known = missed.Resumed.has(handle)
@@ -214,7 +219,7 @@ export async function poolPanic(now = Date.now(), waitMs = PANIC_ANSWER_MS) {
   if (!PANIC_POOL_FREE_PCT) return out
   const firstPct = panicFirstPct()
   const all = targets(firstPct !== undefined)
-  for (const { rec } of all) if (rec.frozenAt && rec.state !== "running") (rec.frozenAt = undefined), save()
+  for (const t of all) if (t.rec.frozenAt && !runs(t)) (t.rec.frozenAt = undefined), save()
   const [free, size] = [await poolFree(), await poolSize()]
   // 0 free is a full pool, the very worst; undefined is not known.
   if (free === undefined || !size) return out
@@ -225,7 +230,7 @@ export async function poolPanic(now = Date.now(), waitMs = PANIC_ANSWER_MS) {
   // again, and a box started, resumed or made since the last look is caught. Each keeps the time of its own pause.
   const under = (t: Target) => free < share(t.first ? firstPct! : PANIC_POOL_FREE_PCT)
   // What can wait first, when both are due.
-  const due = all.filter((t) => t.rec.state === "running" && !t.rec.frozenAt && under(t)).sort((a, b) => Number(b.first) - Number(a.first))
+  const due = all.filter((t) => runs(t) && !t.rec.frozenAt && under(t)).sort((a, b) => Number(b.first) - Number(a.first))
   for (const h of missed.Paused) if (!due.some((t) => t.handle === h)) missed.Paused.delete(h)
   for (const h of missed.Resumed) if (!all.some((t) => t.handle === h && t.rec.frozenAt)) missed.Resumed.delete(h)
   // Asked by an earlier look and not answered yet: never a second request on top.

@@ -263,12 +263,17 @@ export type Engine = {
   /**
    * Run a stopped box: its RAM loaded when it was paused (processes kept), its disk booted otherwise. `labels` are added
    * to the box's, one of the same name replaced (`"0"` takes back a `"1"`): kept even if the start is refused, and
-   * applied to a box that runs already.
+   * applied to a box that runs already. A box whose pause still waits for its turn never stopped: it goes on at once, nothing
+   * to boot or to load. One whose RAM is being written comes back once that is over, no longer held back by
+   * `SPUNTO_FC_PAUSE_WRITE_MB_S`.
    */
   start(input: HandleInput & { labels?: Record<string, string> }): Promise<void>
   /** Stop a box, its disks kept and its RAM dropped (a clean shutdown first). Answers at once. */
   stop(input: HandleInput): Promise<AsyncTrace>
-  /** Stop a box **keeping its RAM**: the next `start` resumes it, processes and all. Answers at once. */
+  /**
+   * Stop a box **keeping its RAM**: the next `start` resumes it, processes and all. Answers at once. One box writes its RAM
+   * at a time: the others run on until their turn, `describe` saying `pausing` all along, 10 minutes at most.
+   */
   pause(input: HandleInput): Promise<AsyncTrace>
   /**
    * Remove a box: VMM, network, disks (`keepVolumes`: /workspace stays, for a rebuild), memory files. With `sandboxId`

@@ -133,6 +133,8 @@ vi.mock("node:child_process", async (orig) => {
     const line = `${cmd} ${args.join(" ")}`
     host.commands.push(line)
     host.onCommand?.(line)
+    // What it runs does what it does without it (`runPaced`).
+    if (cmd === "setpriv" && args.length > 3) [cmd, args] = [args[2]!, args.slice(3)]
     let fail = false
     let errOut = ""
     const last = args[args.length - 1]!
@@ -521,6 +523,252 @@ describe("Firecracker backend — pause keeps the RAM, stop drops it (RFC 0039 �
     await fc.stop({ handle })
     await until(async () => registry().vms[handle].state === "stopped")
     await expect(fc.pause({ handle })).rejects.toThrow(/cannot pause a sandbox that is stopped/)
+  })
+})
+
+describe("Firecracker backend — one pause at a time", () => {
+  const box = (n: number, more: object = {}) => ({ handle: `sbx-q${n}`, sandboxId: `q${n}`, name: `q${n}`, size: "small", image: "i", net: n, env: {}, bootstrap: "true", state: "running", kernel: KERNEL_ID, createdAt: "t", ...more })
+  const of = (n: number) => registry().vms[`sbx-q${n}`]
+  const pauses = () => host.api.filter((c) => c.path === "/snapshot/create").length
+  /** Every box of these running, and the RAM of the first one held in the middle of its write until `open()`. */
+  async function oneWriting(...boxes: ReturnType<typeof box>[]) {
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: Object.fromEntries(boxes.map((b) => [b.handle, b])), templates: {}, images: {} }))
+    _test.restart()
+    host.active.clear()
+    for (const b of boxes) host.active.add(`spunto-fc-${b.handle}`)
+    await ensureHost()
+    host.api.length = 0
+    host.commands.length = 0
+    let open!: () => void
+    const gate = new Promise<void>((r) => (open = r))
+    host.onApi = (vmm, path) => (vmm === boxes[0]!.handle && path === "/snapshot/create" ? gate : undefined)
+    await fc.pause({ handle: boxes[0]!.handle })
+    await until(() => pauses() === 1)
+    return open
+  }
+  afterEach(() => {
+    host.onApi = null
+    delete process.env.SPUNTO_FC_PAUSE_WRITE_MB_S
+    vi.restoreAllMocks()
+  })
+
+  it("the second waits for the first, still running meanwhile, and its line says how long", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {})
+    const open = await oneWriting(box(1), box(2))
+    await fc.pause({ handle: "sbx-q2" })
+    await new Promise((r) => setTimeout(r, 50))
+    expect(pauses()).toBe(1)
+    expect(host.active.has("spunto-fc-sbx-q2")).toBe(true)
+    expect(await fc.describe({ handle: "sbx-q2" })).toMatchObject({ state: "stopped", transition: "pausing" })
+    open()
+    await until(() => of(2).state === "stopped")
+    expect([of(1).snapshot.loadable, of(2).snapshot.loadable]).toEqual([true, true])
+    // The part others read, then what was added.
+    expect(log.mock.calls.flat().join("\n")).toMatch(/sbx-q2: \w+ snapshot in \d+ ms \(RAM written in \d+ ms\), \d+ MB at \d+ MB\/s then \d+ MB\/s into the pool, after [1-9]\d+ ms in the queue/)
+  })
+
+  it("a start takes it out of the queue at once: never paused, never booted", async () => {
+    const open = await oneWriting(box(1), box(2), box(3))
+    await fc.pause({ handle: "sbx-q2" })
+    await fc.pause({ handle: "sbx-q3" })
+    await fc.start({ handle: "sbx-q2" })
+    expect(of(2)).toMatchObject({ state: "running" })
+    expect(of(2).stopKind).toBeUndefined()
+    expect([loads(), boots(), pauses()]).toEqual([0, 0, 1])
+    // Paused again, it takes its place behind the others.
+    await fc.pause({ handle: "sbx-q2" })
+    open()
+    await until(() => of(2).state === "stopped" && of(3).state === "stopped")
+    expect(pauses()).toBe(3)
+    expect(of(2).snapshot.loadable).toBe(true)
+  })
+
+  it("a start right after the pause; and one while the RAM is written, which waits for it", async () => {
+    const open = await oneWriting(box(1), box(2))
+    // `describe` may never have shown it: the lock is taken, the queue not reached yet.
+    await fc.pause({ handle: "sbx-q2" }).then(() => fc.start({ handle: "sbx-q2" }))
+    expect(of(2).state).toBe("running")
+    const start = fc.start({ handle: "sbx-q1" })
+    await new Promise((r) => setTimeout(r, 30))
+    expect([of(1).state, loads()]).toEqual(["stopping", 0])
+    open()
+    await start
+    expect([of(1).state, loads(), boots()]).toEqual(["running", 1, 0])
+  })
+
+  it("a stop, a destroy do not wait for its turn", async () => {
+    const open = await oneWriting(box(1), box(2), box(3))
+    await fc.pause({ handle: "sbx-q2" })
+    await fc.pause({ handle: "sbx-q3" })
+    await fc.stop({ handle: "sbx-q2" })
+    await fc.destroy({ handle: "sbx-q3" })
+    await until(() => of(2).state === "stopped")
+    expect([of(2).snapshot, of(3), pauses()]).toEqual([undefined, undefined, 1])
+    open()
+    await until(() => of(1).state === "stopped")
+  })
+
+  it("a daemon that ends meanwhile: the next one queues them again, and a start lets a box go on, even one left paused and limited", async () => {
+    // Here the daemon that ends and the next one are the same process: what the first was writing ends with it.
+    const last = await oneWriting(box(1), box(2), box(3))
+    await fc.pause({ handle: "sbx-q2" })
+    await fc.pause({ handle: "sbx-q3" })
+    let open!: () => void
+    const gate = new Promise<void>((r) => (open = r))
+    host.onApi = (vmm, path) => (path === "/snapshot/create" && vmm !== "sbx-q1" ? gate : undefined)
+    host.api.length = 0
+    host.commands.length = 0
+    _test.restart()
+    last()
+    await fc.start({ handle: "sbx-q3" })
+    expect(of(3).state).toBe("running")
+    expect(host.api.filter((c) => c.path === "/vm").map((c) => c.body.state)).toContain("Resumed")
+    expect(host.commands).toContain("systemctl set-property --runtime spunto-fc-sbx-q3 IOWriteBandwidthMax=")
+    open()
+    await until(() => of(1).state === "stopped" && of(2).state === "stopped")
+    expect([of(2).snapshot.loadable, loads(), boots()]).toEqual([true, 0, 0])
+  })
+
+  it("a start refused for lack of memory lets the next one go, and its line says how many waited", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const open = await oneWriting(box(1), box(2), box(3), box(4, { state: "stopped" }))
+    await fc.pause({ handle: "sbx-q2" })
+    await fc.pause({ handle: "sbx-q3" })
+    host.active.delete("spunto-fc-sbx-q4")
+    host.slice = { max: 8 * 1024 ** 3, current: 8 * 1024 ** 3 }
+    const refused = fc.start({ handle: "sbx-q4" })
+    await expect(refused).rejects.toThrow(/^not enough memory/)
+    // Said in the journal only: callers read the error.
+    await expect(refused).rejects.not.toThrow(/waiting/)
+    expect(warn.mock.calls.flat().join("\n")).toMatch(/sbx-q4 refused .*not enough memory.* — 2 pauses waiting to free theirs, the next one goes now/)
+    await until(() => of(2).state === "stopped")
+    expect([of(1).state, of(3).state]).toEqual(["stopping", "stopping"])
+    open()
+    await until(() => of(3).state === "stopped")
+  })
+
+  it("with its writes bounded, a refused start lets no second pause go: its line only says how many wait", async () => {
+    process.env.SPUNTO_FC_PAUSE_WRITE_MB_S = "120"
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const open = await oneWriting(box(1), box(2), box(4, { state: "stopped" }))
+    await fc.pause({ handle: "sbx-q2" })
+    host.active.delete("spunto-fc-sbx-q4")
+    host.slice = { max: 8 * 1024 ** 3, current: 8 * 1024 ** 3 }
+    await expect(fc.start({ handle: "sbx-q4" })).rejects.toThrow(/^not enough memory/)
+    expect(warn.mock.calls.flat().join("\n")).toMatch(/sbx-q4 refused .* — 1 pause waiting to free theirs, 1 being written already$/m)
+    await new Promise((r) => setTimeout(r, 30))
+    expect([of(2).state, pauses()]).toEqual(["stopping", 1])
+    open()
+    await until(() => of(2).state === "stopped")
+  })
+
+  it("the pool panic holds a box that waits, as any that runs", async () => {
+    const { poolPanic } = await import("../src/engine/panic")
+    vi.spyOn(console, "warn").mockImplementation(() => {})
+    const open = await oneWriting(box(1), box(2))
+    await fc.pause({ handle: "sbx-q2" })
+    host.poolUsed = 500 * 1024 ** 3
+    host.poolFree = 1024 ** 3
+    try {
+      expect((await poolPanic()).paused).toEqual(["sbx-q2"])
+      expect(of(2).frozenAt).toBeTruthy()
+      // Woken: the panic still holds it.
+      host.api.length = 0
+      await fc.start({ handle: "sbx-q2" })
+      expect(of(2)).toMatchObject({ state: "running" })
+      expect(of(2).frozenAt).toBeTruthy()
+      expect(host.api).toEqual([])
+    } finally {
+      host.poolUsed = 0
+      host.poolFree = 500 * 1024 ** 3
+      open()
+    }
+    await until(() => of(1).state === "stopped")
+  })
+
+  it("SPUNTO_FC_PAUSE_WRITE_MB_S: the box's writes limited for its pause only, and let go before one that failed shuts down; none for a copy", async () => {
+    const limits = () => host.commands.filter((c) => c.includes("IOWriteBandwidthMax")).map((c) => c.split("IOWriteBandwidthMax=")[1])
+    process.env.SPUNTO_FC_PAUSE_WRITE_MB_S = "120"
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const open = await oneWriting(box(1), box(2))
+    open()
+    await until(() => of(1).state === "stopped")
+    expect(limits()).toEqual([`${STATE}/scratch 120000000`, ""])
+    expect(host.commands.some((c) => c.startsWith("setpriv --pdeathsig KILL cp --sparse=always"))).toBe(true)
+    host.commands.length = 0
+    host.apiFailing = /snapshot\/create/
+    await fc.pause({ handle: "sbx-q2" })
+    await until(() => of(2).state === "stopped")
+    expect(of(2).stoppedWhy).toMatch(/could not be saved/)
+    const seen = host.commands.filter((c) => c.includes("IOWriteBandwidthMax") || c.includes("Resumed"))
+    expect(seen.map((c) => c.replace(/.*IOWriteBandwidthMax=/, ""))).toEqual([`${STATE}/scratch 120000000`, "", "api PATCH /vm Resumed"])
+  })
+
+  it("a pause whose RAM could not be kept is a stop from then on: a start waits for it, then boots; a daemon that restarts shuts it down, and says why", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const log = vi.spyOn(console, "log").mockImplementation(() => {})
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const open = await oneWriting(box(1))
+    open()
+    await until(() => of(1).state === "stopped")
+    await fc.start({ handle: "sbx-q1" })
+    let down!: () => void
+    const gate = new Promise<void>((r) => (down = r))
+    let shutting = 0
+    host.onApi = (_vmm, path) => (path === "/actions" ? (shutting++, gate) : undefined)
+    host.apiFailing = /snapshot\/create/
+    host.api.length = 0
+    await fc.pause({ handle: "sbx-q1" })
+    await until(() => shutting === 1)
+    host.apiFailing = null
+    expect(of(1)).toMatchObject({ state: "stopping", stopKind: "stop", stoppedWhy: expect.stringMatching(/could not be saved/) })
+    expect(await fc.describe({ handle: "sbx-q1" })).toMatchObject({ state: "stopped", transition: "stopping" })
+    const before = registry()
+    const start = fc.start({ handle: "sbx-q1" })
+    await new Promise((r) => setTimeout(r, 30))
+    expect([of(1).state, boots(), loads()]).toEqual(["stopping", 0, 0])
+    host.onApi = null
+    down()
+    await start
+    expect(of(1)).toMatchObject({ state: "running" })
+    expect([of(1).stoppedWhy, of(1).stopKind, boots(), loads()]).toEqual([undefined, undefined, 1, 0])
+    expect([...log.mock.calls, ...warn.mock.calls].flat().join("\n")).not.toMatch(/given up|ended without being asked/)
+    // The daemon ended during that shutdown instead.
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify(before))
+    host.active.add("spunto-fc-sbx-q1")
+    host.api.length = 0
+    _test.restart()
+    await ensureHost()
+    await until(() => of(1).state === "stopped")
+    expect([pauses(), host.api.filter((c) => c.body?.action_type === "SendCtrlAltDel").length]).toEqual([0, 1])
+    expect(await fc.describe({ handle: "sbx-q1" })).toMatchObject({ state: "stopped", ram: "none", detail: expect.stringMatching(/could not be saved/) })
+    // A stop asked for has no such reason left.
+    await fc.start({ handle: "sbx-q1" })
+    await fc.stop({ handle: "sbx-q1" })
+    await until(() => of(1).state === "stopped")
+    expect(of(1).stoppedWhy).toBeUndefined()
+  })
+
+  it("a start while its RAM is written: no longer held back, neither this step nor the next; the one behind it gains nothing", async () => {
+    const limits = () => host.commands.filter((c) => c.includes("IOWriteBandwidthMax")).map((c) => c.replace(/^.*(sbx-q\d).*IOWriteBandwidthMax=/, "$1 "))
+    process.env.SPUNTO_FC_PAUSE_WRITE_MB_S = "120"
+    const log = vi.spyOn(console, "log").mockImplementation(() => {})
+    const open = await oneWriting(box(1), box(2))
+    await fc.pause({ handle: "sbx-q2" })
+    const start = fc.start({ handle: "sbx-q1" })
+    await until(() => limits().length === 2)
+    expect(limits()).toEqual([`sbx-q1 ${STATE}/scratch 120000000`, "sbx-q1 "])
+    expect(pauses()).toBe(1)
+    open()
+    await start
+    await until(() => of(2).state === "stopped")
+    expect([of(1).state, loads(), boots()]).toEqual(["running", 1, 0])
+    // Once each: none reaches the unit of the box started since.
+    expect(limits()).toEqual([`sbx-q1 ${STATE}/scratch 120000000`, "sbx-q1 ", `sbx-q2 ${STATE}/scratch 120000000`, "sbx-q2 "])
+    expect(host.commands.filter((c) => c.startsWith("setpriv --pdeathsig KILL cp")).map((c) => /sbx-q\d/.exec(c)![0])).toEqual(["sbx-q2"])
+    const lines = log.mock.calls.flat().filter((l) => String(l).includes("snapshot in"))
+    expect(lines[0]).toMatch(/sbx-q1: .* in the queue, no longer held back for its last \d+ ms: it was asked for$/)
+    expect(lines[1]).toMatch(/sbx-q2: .* in the queue$/)
   })
 })
 
@@ -2094,6 +2342,30 @@ describe("Firecracker backend — admission under load (PR #448 review)", () => 
       vi.setSystemTime(start + 10 * 60_000 + 400_000)
       host.slice.current = 38 * GIB
       await go("gr-late")
+    })
+
+    it("a box that waits to be paused still runs: what it is expected to take counts until its turn", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] })
+      vi.spyOn(console, "warn").mockImplementation(() => {})
+      const vms = Array.from({ length: 10 }, (_, i) => ({ handle: `sbx-gw${i}`, sandboxId: `gw${i}`, name: `gw${i}`, size: "large", image: "i", net: 350 + i, env: {}, bootstrap: "true", state: "stopped", kernel: KERNEL_ID, createdAt: "t" }))
+      writeFileSync(join(STATE, "registry.json"), JSON.stringify({ vms: Object.fromEntries(vms.map((v) => [v.handle, v])), templates: {}, images: {}, builds: {} }))
+      _test.restart()
+      for (const v of vms) await fc.start({ handle: v.handle })
+      _test.held.length = 0
+      let open!: () => void
+      const gate = new Promise<void>((r) => (open = r))
+      host.onApi = (_vmm, path) => (path === "/snapshot/create" ? gate : undefined)
+      try {
+        await fc.pause({ handle: "sbx-gw0" })
+        await fc.pause({ handle: "sbx-gw1" })
+        host.slice.current = 4 * GIB // 56 free, 4 expected of each of the nine that run
+        await expect(fc.create(input("gw-no", "large", "sandbox"))).rejects.toMatchObject({ message: expect.stringMatching(/20\.0 GB free.*36\.0 GB held for boxes starting/) })
+      } finally {
+        open()
+        host.onApi = null
+      }
+      await until(() => registry().vms["sbx-gw1"].state === "stopped")
+      vi.restoreAllMocks()
     })
 
     it("a box someone waits in front of goes with the services; an existing one gets the label at its start, and loses it", async () => {

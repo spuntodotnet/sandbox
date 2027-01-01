@@ -13,8 +13,10 @@ import { waitInactive } from "./images"
 import { uidOf, withVmmPaths } from "./jail"
 import { allocatedOf, commitMem, destroyMem, inMem, memClone, memDir, memEnsure, memFresh, memNameOf, noRoomFor, ramBytesOf } from "./memory"
 import { whilePaused } from "./panic"
+import { inTurn, isWriting, leave } from "./pause-queue"
 import { Snapshot, Template, Vm, reg, save, serial, vmOf } from "./registry"
-import { fc, loadSnapshot, stopVmm, unitActive } from "./vmm"
+import { deathOf, fc, loadSnapshot, stopVmm, unitActive } from "./vmm"
+import { Brake, runPaced, timeoutFor } from "./throttle"
 import { destroyDataset, dev, ds, scratchOf } from "./zfs"
 import { asyncTrace, background, stepOf, type Background } from "./trace"
 
@@ -465,20 +467,23 @@ export function fullLength(file: string, vm: Pick<Vm, "size">) {
  * is a clone, the rest of it shared), a Full or a Boot copied in sparse, then renamed over it. A
  * base the box's RAM maps (`MAP_PRIVATE`, a warm start) keeps what the guest sees: a Diff only holds
  * pages the guest has privately, a rename leaves the mapped inode as it was. The caller deletes
- * `written`.
+ * `written`. `brake`: what holds it to a rate, as fast as it goes without.
  */
-export const mergeInto = stepOf("memory.merge", (vm: Vm, kind: RamKind) => ({ "sandbox.handle": vm.handle, "vmm.ram_kind": kind }))(async function mergeInto(vm: Vm, kind: RamKind, written: string) {
+export const mergeInto = stepOf("memory.merge", (vm: Vm, kind: RamKind) => ({ "sandbox.handle": vm.handle, "vmm.ram_kind": kind }))(async function mergeInto(vm: Vm, kind: RamKind, written: string, brake?: Brake) {
+  const rate = brake?.rate ?? 0
   const mem = join(memDir(vm.handle), "mem")
   // Checked again with what was really written (the check before the pause was an upper bound,
   // other boxes may have written since).
-  const full = await noRoomFor(allocatedOf(written))
+  const bytes = allocatedOf(written)
+  const full = await noRoomFor(bytes)
   if (full) throw new SandboxError(full, "capacity")
+  const timeoutMs = timeoutFor(30 * 60_000, bytes, rate)
   if (kind === "Diff" || kind === "Template") {
-    await run(BIN("snapshot-editor"), ["edit-memory", "rebase", "--memory-path", mem, "--diff-path", written], { timeoutMs: 30 * 60_000 })
+    await runPaced(BIN("snapshot-editor"), ["edit-memory", "rebase", "--memory-path", mem, "--diff-path", written], rate, timeoutMs, brake?.signal)
   } else {
     if (kind === "Boot") fullLength(written, vm)
     rmSync(`${mem}.new`, { force: true })
-    await run("cp", ["--sparse=always", written, `${mem}.new`], { timeoutMs: 30 * 60_000 })
+    await runPaced("cp", ["--sparse=always", written, `${mem}.new`], rate, timeoutMs, brake?.signal)
     renameSync(`${mem}.new`, mem)
   }
 })
@@ -486,13 +491,15 @@ export const mergeInto = stepOf("memory.merge", (vm: Vm, kind: RamKind) => ({ "s
 /**
  * Pause, write RAM and device state, then let the process go: only the pages the box dirtied when
  * there is a base to merge them into, or nothing before them (`ramKindOf`); a Full otherwise.
+ * In its turn only (`inTurn`), `waitedMs` after it was asked for; both writes held by `brake`, until a start asks for the box.
  */
-export const saveRam = stepOf("vmm.save_ram", (vm: Vm) => ({ "sandbox.handle": vm.handle, "sandbox.size": vm.size }))(async function saveRam(vm: Vm) {
+export const saveRam = stepOf("vmm.save_ram", (vm: Vm, waitedMs: number = 0, _brake?: Brake) => ({ "sandbox.handle": vm.handle, "sandbox.size": vm.size, "vmm.pause_waited_ms": waitedMs }))(async function saveRam(vm: Vm, waitedMs: number = 0, brake = new Brake(vm.handle)) {
   const t0 = performance.now()
   const kind = await prepareBase(vm)
   // Before anything is paused or forgotten: a box the pool cannot take the RAM of is shut down
   // cleanly by the caller instead — its disk whole, its processes lost.
-  const full = await noRoomFor(await ramBytesOf(vm))
+  const held = await ramBytesOf(vm)
+  const full = await noRoomFor(held)
   if (full) throw new NoRoom(full)
   forgetDirtySince(vm)
   const dir = memDir(vm.handle)
@@ -503,19 +510,34 @@ export const saveRam = stepOf("vmm.save_ram", (vm: Vm) => ({ "sandbox.handle": v
   let tp = performance.now()
   let tPause = 0
   let ramMs = 0
-  await withVmmPaths(vm.handle, uidOf(vm.net), [{ path: `${vmstate}.new`, own: true }, { path: written, own: true }], async ([vmstatePath, writtenPath]) => {
-    tp = performance.now()
-    await fc(vm.handle, "PATCH", "/vm", { state: "Paused" })
-    tPause = ms(tp)
-    await fc(vm.handle, "PUT", "/snapshot/create", { snapshot_type: kind === "Full" ? "Full" : "Diff", snapshot_path: vmstatePath, mem_file_path: writtenPath, sync_snapshot_files: false }, 10 * 60_000).catch((err) => {
-      rmSync(written, { force: true })
-      throw err
+  let mergeMs = 0
+  let tEnd = 0
+  let bytes = 0
+  let hastened: number | undefined
+  await brake.limitScratch()
+  try {
+    await withVmmPaths(vm.handle, uidOf(vm.net), [{ path: `${vmstate}.new`, own: true }, { path: written, own: true }], async ([vmstatePath, writtenPath]) => {
+      tp = performance.now()
+      await fc(vm.handle, "PATCH", "/vm", { state: "Paused" })
+      tPause = ms(tp)
+      await fc(vm.handle, "PUT", "/snapshot/create", { snapshot_type: kind === "Full" ? "Full" : "Diff", snapshot_path: vmstatePath, mem_file_path: writtenPath, sync_snapshot_files: false }, timeoutFor(10 * 60_000, held, brake.rate)).catch((err) => {
+        rmSync(written, { force: true })
+        throw err
+      })
+      ramMs = ms(tp)
     })
-    ramMs = ms(tp)
-  })
-  // The VMM stays, paused, until its RAM is in the pool: if that fails, the caller can still shut
-  // the box down cleanly (`finishStop`) rather than lose what its page cache held for the disk.
-  await mergeInto(vm, kind, written).finally(() => rmSync(written, { force: true }))
+    bytes = allocatedOf(written)
+    const tm = performance.now()
+    // The VMM stays, paused, until its RAM is in the pool: if that fails, the caller can still shut
+    // the box down cleanly (`finishStop`) rather than lose what its page cache held for the disk.
+    await mergeInto(vm, kind, written, brake).finally(() => rmSync(written, { force: true }))
+    mergeMs = ms(tm)
+    tEnd = performance.now()
+  } finally {
+    // A pause that failed lets the box run again to shut down; and the limit is its unit's, whose name the next start takes again.
+    hastened = brake.releasedAt
+    await brake.release()
+  }
   renameSync(`${vmstate}.new`, vmstate)
   // On disk before it is called loadable.
   await commitMem()
@@ -525,7 +547,9 @@ export const saveRam = stepOf("vmm.save_ram", (vm: Vm) => ({ "sandbox.handle": v
   save()
   await stopVmm(vm.handle)
   vm.timings = { ...vm.timings, pauseMs: tPause, stopRamMs: ramMs, [`stop${kind}Ms`]: ms(t0) }
-  console.log(`[firecracker] ${vm.handle}: ${kind} snapshot in ${ms(t0)} ms (RAM written in ${ramMs} ms)`)
+  // Read by others up to the closing parenthesis: what is added goes after it.
+  const speed = (over: number) => Math.round(bytes / 1000 / Math.max(1, over))
+  console.log(`[firecracker] ${vm.handle}: ${kind} snapshot in ${ms(t0)} ms (RAM written in ${ramMs} ms), ${Math.round(bytes / 1e6)} MB at ${speed(ramMs)} MB/s then ${speed(mergeMs)} MB/s into the pool, after ${waitedMs} ms in the queue${hastened === undefined ? "" : `, no longer held back for its last ${Math.round(tEnd - hastened)} ms: it was asked for`}`)
 })
 
 /** A stop that cannot keep the RAM: no room for it in the pool. */
@@ -543,27 +567,68 @@ export async function finishStop(vm: Vm) {
     // RAM dropped on purpose: what the guest's page cache holds reaches the disk first. A paused
     // box is loaded once more for that (`cleanShutdown`).
     await cleanShutdown(vm)
-    vm.stoppedWhy = undefined
     vm.stopKind = undefined
     if (vm.state === "stopping") vm.state = "stopped"
     save()
     return
   }
+  // Its RAM lost, it is a stop from then on: a start waits for its end, and a daemon that restarts shuts it down rather than pausing it again.
+  const notKept = (err: unknown) => {
+    if (vm.stopKind === "stop") return
+    vm.stopKind = "stop"
+    vm.stoppedWhy = `its memory could not be saved (${err instanceof Error ? err.message : err}): it was shut down cleanly, a start boots it`
+    save()
+  }
   try {
     // Its RAM is saved, whole: a daemon before this one said so, and stopped before the end. Never said of a box that runs.
     if (canLoad(vm.snapshot)) await stopVmm(vm.handle)
-    // A VMM already gone (OOM, crash): nothing to save, and its last RAM no longer matches the disk.
-    else if (await unitActive(vm.handle)) await saveRam(vm)
+    else {
+      const went = await inTurn(vm.handle, async (waitedMs) => {
+        // Before anything is awaited: a start that comes from now on finds it.
+        const brake = new Brake(vm.handle)
+        if (await unitActive(vm.handle)) {
+          // Said while it still counts as being written: a start never finds it in between (`giveUpPause`).
+          try {
+            return await saveRam(vm, waitedMs, brake)
+          } catch (err) {
+            notKept(err)
+            throw err
+          } finally {
+            await brake.release()
+          }
+        }
+        await brake.release()
+        // A VMM already gone (OOM, crash): nothing to save, and its last RAM no longer matches the disk.
+        const death = deathOf(vm.handle)
+        if (death) vm.stoppedWhy = death.detail
+      })
+      // Started, stopped or destroyed while it waited: whoever did that has the box now.
+      if (!went) return
+    }
   } catch (err) {
     // The RAM is not kept (no room for it, a failed write or merge): a clean shutdown, so that the
     // disk has what the guest's page cache held — powered off, never a box whose disk lost writes.
     console.error(`[firecracker] pause ${vm.handle}: its RAM is not kept, shutting it down cleanly:`, err)
-    vm.stoppedWhy = `its memory could not be saved (${err instanceof Error ? err.message : err}): it was shut down cleanly, a start boots it`
+    notKept(err)
     await cleanShutdown(vm)
   }
   vm.stopKind = undefined
   if (vm.state === "stopping") vm.state = "stopped"
   save()
+}
+
+/**
+ * A pause asked for and not begun is given up: the box still runs, and is `running` again. False: no such pause, or its RAM
+ * is being written — it goes to its end. Asked before the box's lock is taken: the pause holds it while it waits.
+ */
+export function giveUpPause(vm?: Vm): boolean {
+  if (!vm || vm.state !== "stopping" || vm.stopKind === "stop" || isWriting(vm.handle) || canLoad(vm.snapshot)) return false
+  vm.state = "running"
+  vm.stopKind = undefined
+  save()
+  leave(vm.handle)
+  console.log(`[firecracker] ${vm.handle}: its pause had not begun, given up`)
+  return true
 }
 
 /** The legacy memory migration may run again (a test's restart). */
