@@ -67,6 +67,25 @@ anon memory of `vms.slice` went from 114.6 to 96.8 GB with no new OOM kill. Each
 (`[spunto-reclaim] box=… freed=…MiB file_before=…MiB file_after=…MiB took=…ms`) on the box's console, i.e. in
 the host's `journalctl -u spunto-fc-<handle>`.
 
+## How fast a pause writes
+
+`SPUNTO_FC_PAUSE_WRITE_MB_S=<MB/s>` (`0` by default: as fast as the disks go) bounds what a pause writes a second, in MB
+(10^6 bytes), at each of its two steps: the box's memory to `/var/lib/spunto-fc/scratch`, then from there into the pool.
+Pauses go one at a time whatever its value. The longest wait of the neighbours of a 3.7 GB pause, for their disks or the
+metadata service, on a test machine (ZFS 2.2.2, NVMe mirror, two other boxes writing 60 MB/s each):
+
+| MB/s | longest wait | the pause |
+|---|---|---|
+| `0` | 4.7 s | 20 s |
+| `300` | 2.8 s | 31 s |
+| `200` | 2.1 s | 41 s |
+| `100` | 1.4 s | 76 s |
+
+Each pause says in the journal what it wrote, how fast, and how long it waited for its turn. A box started while its memory
+is being written is let go at once: the rest of its pause goes at full speed, which its neighbours feel. A copy of a running
+box (`fork`, `snapshot`) is not bounded. Nothing to install: the first step is held by the box's cgroup (`io.max`: a plain
+disk, LVM or md under it, not ZFS), the second by stopping and restarting the copy.
+
 ## Disk cache of the boxes' drives
 
 `SPUNTO_FC_DRIVE_CACHE=unsafe|writeback` (default `unsafe`) sets Firecracker's `cache_type` on the writable drives of

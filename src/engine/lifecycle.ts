@@ -7,6 +7,8 @@ import { ensureImage } from "./images"
 import { handleOf } from "./archive"
 import { destroyMem, inMem, memDir } from "./memory"
 import { releasing, removeNet } from "./network"
+import { leave } from "./pause-queue"
+import { hasten } from "./throttle"
 import { Build, Snapshot, Template, Vm, reg, save, serial } from "./registry"
 import { cleanShutdown, copyIn, readyTemplateOf, sameKernel, vmDir } from "./snapshots"
 import { coldBoot, loadSnapshot, stopVmm } from "./vmm"
@@ -251,6 +253,10 @@ export function removeVm(vm: Vm, keepVolumes: boolean): Promise<void> {
   vm.keepVolumes = keepVolumes
   releasing.add(vm.net)
   save()
+  // Its pause, if it still waits for its turn, holds the lock below.
+  leave(handle)
+  // A rebuild waits for it, whoever asked for one with it.
+  if (keepVolumes) void hasten(handle)
   return serial(handle, async () => {
     try {
       // A rebuild keeps /workspace: it must hold what the box last wrote.

@@ -17,10 +17,11 @@ import { createInBackground, removeLeftVolumes, removeVm } from "./lifecycle"
 import { destroyMem } from "./memory"
 import { freeNet, netOf } from "./network"
 import { Build, Vm, reg, save, serial, vmOf } from "./registry"
-import { canLoad, cleanShutdown, finishStop, freezeDisks, freezeTemplate, sameKernel } from "./snapshots"
+import { canLoad, cleanShutdown, finishStop, freezeDisks, freezeTemplate, giveUpPause, sameKernel } from "./snapshots"
 import { asyncTrace, background, detached, op, type Outcome } from "./trace"
 import { boxUsage } from "./usage"
-import { bootExtraOf, bootstrapFor, coldBoot, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive, unitOf } from "./vmm"
+import { bootExtraOf, bootstrapFor, coldBoot, fc, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive, unitOf } from "./vmm"
+import { hasten, limitScratch } from "./throttle"
 import { checkVolumes, singleDisk, singleDiskDefault, workspaceOnly, growable, tplPart, volDataset, volParent } from "./volumes"
 import { assertPoolRoom, destroyDataset, ds, exists, growTo, held, volsizeOf } from "./zfs"
 
@@ -164,6 +165,10 @@ export const engine: Engine = {
   start({ handle, labels }) {
     return op("start", { "sandbox.handle": handle }, async (span) => {
       await ensureHost()
+      // Still waiting for its turn to be paused: it never stopped. Before the lock, which its pause holds until then.
+      const given = giveUpPause(reg().vms[handle])
+      // Or its RAM is being written: that goes to its end, at full speed now that it is waited for.
+      if (!given) await hasten(handle)
       await serial(handle, async () => {
         const vm = vmOf(handle)
         const before = oomScoreOf(vm)
@@ -171,6 +176,14 @@ export const engine: Engine = {
         if (vm.state === "running" && (await unitActive(handle))) {
           const score = oomScoreOf(vm)
           if (score !== before) await setOomScore(unitOf(handle), score).catch((err) => console.warn(`[firecracker] ${handle}: OOM priority not set (${err instanceof Error ? err.message : err})`))
+          // It could not be let go: its pause is taken up again, rather than a box said `running` that is not.
+          if (given) await letRun(vm).catch((err) => {
+            vm.state = "stopping"
+            vm.stopKind = "pause"
+            save()
+            finishLater(vm, "sandbox.pause")
+            throw err
+          })
           return
         }
         if (vm.state === "archived") throw new SandboxError("this sandbox is archived: restore it first", "invalid")
@@ -236,6 +249,8 @@ export const engine: Engine = {
         save()
         return {}
       }
+      // Waiting for its turn to be paused: it is stopped instead, without waiting.
+      giveUpPause(vm)
       // A paused box too: its RAM is dropped (the disk brought up to date first, `cleanShutdown`).
       const paused = vm.state === "stopped" && canLoad(vm.snapshot)
       if (vm.state !== "running" && !paused) return {}
@@ -675,6 +690,15 @@ async function compactList() {
       ...(vm.labels ? { labels: vm.labels } : {}),
     })),
   }
+}
+
+/**
+ * A box whose pause was given up runs, and at full speed: a daemon that stopped in the middle of that pause left its
+ * VMM paused, its writes limited. Said again to one that runs, it changes nothing. Not to one the pool panic holds.
+ */
+async function letRun(vm: Vm) {
+  await limitScratch(vm.handle, 0)
+  if (!vm.frozenAt) await fc(vm.handle, "PATCH", "/vm", { state: "Resumed" })
 }
 
 /** What a boot ended as, for its trace: the box running, in error, or destroyed meanwhile. */

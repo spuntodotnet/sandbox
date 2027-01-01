@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **A pause can be kept from freezing the other boxes for seconds: one at a time, its writes bounded.** A pause writes the box's memory twice on the disks all
+  the boxes share, and ZFS kept their reads waiting: no network, no answer from the metadata service meanwhile. Pauses
+  now go one at a time, and `SPUNTO_FC_PAUSE_WRITE_MB_S` bounds what each writes a second (off by default: see the README).
+  - A box that waits for its turn still runs. A start gives it back at once, as it was, never paused; a stop or a destroy
+    does not wait either. No pause waits more than 10 minutes.
+  - A start asked for while the box's memory is being written lifts that bound for the rest of its pause.
+  - A start refused for lack of memory lets the next pause go at once, two at a time at most; its line in the journal says
+    how many were waiting.
+  - The journal says how much each pause wrote, how fast, and how long it waited, at the end of its `… snapshot in … ms` line.
+
 ## 0.8.7
 
 - **A start refused for lack of memory leaves a line in the journal** (`sbx-… refused (kind "sandbox",
