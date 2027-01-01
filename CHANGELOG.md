@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **`POST /v1/sandboxes?wait=false` answers at once**, as the docs said and as `start`, `stop`, `pause` and `fork` do. Only
+  `wait: false` in the body was read; it still is.
+- **The API's OpenAPI file is valid and whole**: every operation named, with its errors and the fields it really answers. It is
+  on https://sandbox.spunto.net/openapi.yaml. A full disk pool is a 400 `invalid` there, as it always was, not a 409.
+
 ## 0.8.8
 
 - **A pause can be kept from freezing the other boxes for seconds: one at a time, its writes bounded.** A pause writes the box's memory twice on the disks all

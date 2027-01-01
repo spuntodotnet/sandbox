@@ -1,259 +1,888 @@
+# The daemon's REST API. The code is right, this file follows it: test/openapi.test.ts fails when a route of
+# src/daemon/http.ts is missing here (or the reverse), when an answer of the daemon is not what is written here, and when
+# `info.version` is not package.json's.
 openapi: 3.1.0
 info:
   title: Spunto Sandbox
-  version: 0.1.0
+  version: 0.8.8
   summary: Firecracker microVMs on this machine.
   description: |
     The API of `spunto-sandboxd`. It listens on a unix socket, `/run/spunto-sandbox.sock` (root and the
     `spunto-sandbox` group), and — when `SBX_LISTEN` is set — on TCP, where every request needs
     `Authorization: Bearer $SBX_API_TOKEN`.
 
-    `{id}` is a sandbox's id or its name. Errors are `{ "error": { "code", "message" } }`: `not_found`
-    (404), `invalid` (400), `capacity` (409: this machine has no room for it now — memory or disk),
-    `upstream` (502: the engine or the box failed), `unauthorized` (401).
+    JSON in, JSON out, files and logs aside. `{id}` is a sandbox's id or its name.
+
+    Errors are `{ "error": { "code", "message" } }`. Beside those each operation lists: 404 `not_found` for a path
+    that is no route, 405 `invalid` for a method a route does not take.
 
     Streams — an interactive command, a terminal, a port — go through `POST /v1/sandboxes/{id}/attach`
     with `Upgrade: sbx-agent/1`, which then carries the guest agent's frames (guest/protocol.md).
+
+    Fields may be added to any answer: ignore those you do not know.
   license:
     name: Apache-2.0
+    identifier: Apache-2.0
+externalDocs:
+  url: https://sandbox.spunto.net/docs/api
+  description: The same, as a page of the docs
 servers:
-  - url: http://localhost
-    description: "the unix socket: curl --unix-socket /run/spunto-sandbox.sock http://sbx/v1/sandboxes"
+  - url: http://sbx
+    description: "The unix socket, whatever the host's name: curl --unix-socket /run/spunto-sandbox.sock http://sbx/v1/sandboxes"
+  - url: http://{host}:{port}
+    description: TCP, with SBX_LISTEN and a bearer token
+    variables:
+      host: { default: 127.0.0.1 }
+      port: { default: "7070" }
 security:
   - {}
   - bearer: []
-components:
-  securitySchemes:
-    bearer: { type: http, scheme: bearer, description: "TCP only: the daemon's SBX_API_TOKEN" }
-  parameters:
-    id: { name: id, in: path, required: true, schema: { type: string }, description: "a sandbox's id or name" }
-    wait: { name: wait, in: query, schema: { type: boolean, default: true }, description: "answer once done (false: at once, `transition` tells)" }
-  schemas:
-    Error:
-      type: object
-      properties:
-        error: { type: object, properties: { code: { type: string }, message: { type: string } }, required: [code, message] }
-    Sandbox:
-      type: object
-      required: [id, name, image, size, state, env, createdAt, handle]
-      properties:
-        id: { type: string, example: az95j38feo }
-        name: { type: string, example: hello }
-        image: { type: string, example: "ubuntu:24.04" }
-        size: { type: string, enum: [nano, micro, small, default, large, xlarge] }
-        handle: { type: string, description: "the engine's handle: sbx-<id> (its unit is spunto-fc-sbx-<id>)" }
-        state: { type: string, enum: [creating, running, stopped, missing, error] }
-        detail: { type: string, example: "memory saved — a start resumes it" }
-        transition: { type: string, enum: [pausing, stopping], description: "a pause or a stop still under way (state already says stopped)" }
-        reason: { type: string, enum: [oom_killed], description: "why its VMM ended on its own, when known: the kernel's OOM killer took it, proven by systemd's oom-kill result or the unit cgroup's oom_kill counter (state error, exit says how). Absent otherwise — a SIGKILL alone (kill -9, a stop's timeout) is no proof, and a stop, pause or destroy asked for never has one; ignore values you do not know" }
-        reasonAt: { type: string, format: date-time, description: "when it ended, with reason" }
-        ram: { type: string, enum: [saved, none], description: "saved: a start resumes it, processes and all" }
-        frozen: { type: string, enum: [pool_full], description: "the engine holds the box paused for now; state still says running. pool_full: the machine's disk pool is nearly full. It resumes on its own. Absent otherwise; a value you do not know is a hold too" }
-        frozenAt: { type: string, format: date-time, description: "since when, with frozen" }
-        env: { type: object, additionalProperties: { type: string }, description: "names only: values never leave the daemon" }
-        labels: { type: object, additionalProperties: { type: string } }
-        from: { type: string, description: "a snapshot, a build, or fork:<sandbox id>" }
-        createdAt: { type: string, format: date-time }
-        timings: { type: object, additionalProperties: { type: number }, description: "the engine's last measures, in ms (createMs, startWarmMs, pauseMs…)" }
-        tookMs: { type: number, description: "start, pause, stop, fork: how long the call took" }
-        pauseMs: { type: number, description: "fork: how long the source was paused" }
-    Snapshot:
-      type: object
-      properties:
-        id: { type: string, example: snap-spn8xbwred }
-        name: { type: string }
-        sandboxId: { type: string }
-        image: { type: string }
-        size: { type: string }
-        kind: { type: string, enum: [memory, disks], description: "memory: a sandbox from it resumes with every process; disks: it boots" }
-        state: { type: string, enum: [pending, ready, error] }
-        detail: { type: string }
-        synced: { type: boolean, description: "disks: false when what the box wrote in the last seconds may be missing" }
-        createdAt: { type: string, format: date-time }
-    Size:
-      type: object
-      properties: { id: { type: string }, label: { type: string }, cpus: { type: number, description: "Cores it may use at most: 0.25 for nano, 0.5 for micro (its guest sees one vCPU)" }, memoryGb: { type: number }, diskGb: { type: number, description: "its system disk, GiB" }, limits: { type: object, description: "what `resources` may ask for on this machine, per field", properties: { cpus: { $ref: "#/components/schemas/Bounds" }, memoryMib: { $ref: "#/components/schemas/Bounds" }, diskGb: { $ref: "#/components/schemas/Bounds" } } } }
-    Bounds:
-      type: object
-      properties: { min: { type: number }, max: { type: number } }
+tags:
+  - { name: Sandboxes, description: "Make them, run them, copy them" }
+  - { name: Inside a sandbox, description: "Commands, files and streams, through the guest agent" }
+  - { name: Snapshots, description: "A sandbox kept as it was, to start others from" }
+  - { name: Builds, description: "A recipe baked into a disk, to start sandboxes from" }
+  - { name: Machine, description: "The daemon and the machine it runs on" }
+
 paths:
   /v1/health:
     get:
+      operationId: getHealth
+      tags: [Machine]
       summary: Is the daemon up
-      responses: { "200": { description: ok, content: { application/json: { schema: { type: object, properties: { ok: { type: boolean }, version: { type: string }, agent: { type: [string, "null"] } } } } } } }
-  /v1/host:
-    get:
-      summary: This machine
-      description: The kernel, the pool's free space, the memory the boxes hold, the network limits, each running box's usage.
-      responses: { "200": { description: ok, content: { application/json: { schema: { type: object } } } } }
-  /v1/sizes:
-    get:
-      summary: What a sandbox can be made at
-      responses: { "200": { description: ok, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Size" } } } } } }
-  /v1/sandboxes:
-    get:
-      summary: List sandboxes
-      responses: { "200": { description: ok, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Sandbox" } } } } } }
-    post:
-      summary: Make a sandbox
-      description: Answers once it runs and its agent answers (`?wait=false`, at once). The first box of an image pulls and unpacks it.
-      parameters: [{ $ref: "#/components/parameters/wait" }]
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                image: { type: string, example: "node:24", description: "any OCI image, pulled anonymously unless registryAuth; not needed with from" }
-                registryAuth:
-                  type: object
-                  description: "A private image: its registry's credentials, asked of the registry at every create, kept nowhere. A refusal (401/403/404) is the create's error."
-                  required: [username, password]
-                  properties:
-                    registry: { type: string, example: "europe-west1-docker.pkg.dev", description: "the image's registry (the image's when absent)" }
-                    username: { type: string, example: "oauth2accesstoken" }
-                    password: { type: string, description: "a password or a token (Artifact Registry: an access token)" }
-                name: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$" }
-                size: { type: string, enum: [nano, micro, small, default, large, xlarge], default: small }
-                resources:
-                  type: object
-                  description: "Overrides of the size, field by field, within the machine's `limits` (GET /v1/sizes): 400 `invalid` outside them. cpu and memory cannot differ for a box resumed from a memory snapshot."
-                  properties:
-                    cpus: { type: number, example: 1.5, description: "CPU: cores' worth (fractions allowed); the guest sees ceil(cpus) vCPUs" }
-                    memoryMib: { type: integer, example: 3072 }
-                    diskGb: { type: integer, example: 60, description: "the system disk (/), GiB; never shrinks" }
-                volumes:
-                  type: array
-                  description: "Data disks. Absent or `[]`: the system disk alone. Otherwise exactly these, mounted by the box's bootstrap. Not with `from`."
-                  items:
-                    type: object
-                    required: [name, size, mount]
-                    properties:
-                      name: { type: string, pattern: "^[a-z][a-z0-9-]{0,30}$", description: "`workspace` is the historical one, on /workspace" }
-                      size: { type: integer, description: "GiB" }
-                      mount: { type: string, example: /data }
-                      persist: { type: string, enum: [box, keep], default: box, description: "`keep` survives a destroy that keeps volumes (a rebuild)" }
-                env: { type: object, additionalProperties: { type: string } }
-                labels: { type: object, additionalProperties: { type: string } }
-                from: { type: string, description: "a snapshot (id or name) or a build" }
-      responses:
-        "200": { description: running, content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } }
-        "409": { description: no room on this machine, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
-  /v1/sandboxes/{id}:
-    parameters: [{ $ref: "#/components/parameters/id" }]
-    get: { summary: One sandbox, responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } } } }
-    delete: { summary: Destroy it (disks and memory), responses: { "200": { description: gone } } }
-  /v1/sandboxes/{id}/pause:
-    parameters: [{ $ref: "#/components/parameters/id" }, { $ref: "#/components/parameters/wait" }]
-    post:
-      summary: Stop it, keeping its memory
-      description: Its RAM written (only the pages it dirtied, when there is a base to go over), then nothing runs. A resume brings every process back.
-      responses: { "200": { description: paused, content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } } }
-  /v1/sandboxes/{id}/resume:
-    parameters: [{ $ref: "#/components/parameters/id" }, { $ref: "#/components/parameters/wait" }]
-    post: { summary: Run it again (same as start), responses: { "200": { description: running, content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } } } }
-  /v1/sandboxes/{id}/start:
-    parameters: [{ $ref: "#/components/parameters/id" }, { $ref: "#/components/parameters/wait" }]
-    post:
-      summary: Run it again
-      description: Its RAM loaded after a pause (processes kept), its disk booted after a stop.
-      responses: { "200": { description: running, content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } } }
-  /v1/sandboxes/{id}/stop:
-    parameters: [{ $ref: "#/components/parameters/id" }, { $ref: "#/components/parameters/wait" }]
-    post: { summary: "Stop it: a clean shutdown, its memory dropped, its disks kept", responses: { "200": { description: stopped, content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } } } }
-  /v1/sandboxes/{id}/fork:
-    parameters: [{ $ref: "#/components/parameters/id" }, { $ref: "#/components/parameters/wait" }]
-    post:
-      summary: A copy of a running sandbox
-      description: The source paused for as short as possible (milliseconds), its memory and disks copied on write; the copy runs the same processes under its own identity.
-      requestBody: { content: { application/json: { schema: { type: object, properties: { name: { type: string } } } } } }
-      responses: { "200": { description: the copy, running, content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } } } }
-  /v1/sandboxes/{id}/snapshots:
-    parameters: [{ $ref: "#/components/parameters/id" }]
-    post:
-      summary: Keep it as it is now
-      description: "`memory: true` (the default): its RAM and disks — sandboxes from it resume with every process. `false`: its disks only (a pause of milliseconds), sandboxes from it boot. Answers once the source runs again; `state` is `pending` while the memory is written."
-      requestBody: { content: { application/json: { schema: { type: object, properties: { name: { type: string }, memory: { type: boolean, default: true } } } } } }
-      responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Snapshot" } } } } }
-  /v1/sandboxes/{id}/exec:
-    parameters: [{ $ref: "#/components/parameters/id" }]
-    post:
-      summary: Run a command and wait for it
-      description: A string goes to `/bin/sh -c`, an array is run as it is. Output is kept up to 16 MiB per call (`truncated` past that). `detach`, the command outlives the call, its output in a log file inside the box.
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [cmd]
-              properties:
-                cmd: { oneOf: [{ type: string }, { type: array, items: { type: string } }] }
-                env: { type: object, additionalProperties: { type: string } }
-                cwd: { type: string, default: /workspace }
-                user: { type: string, default: root }
-                stdin: { type: string }
-                timeoutMs: { type: number, description: "SIGKILL after this long" }
-                detach: { type: boolean }
       responses:
         "200":
-          description: it ended
+          description: It is
+          content: { application/json: { schema: { $ref: "#/components/schemas/Health" } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
+  /v1/host:
+    get:
+      operationId: getHost
+      tags: [Machine]
+      summary: This machine
+      description: The kernel, the pool's free space, the memory the boxes hold, the network limits, each running box's usage.
+      responses:
+        "200":
+          description: The machine
+          content: { application/json: { schema: { $ref: "#/components/schemas/Host" } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+  /v1/sizes:
+    get:
+      operationId: listSizes
+      tags: [Machine]
+      summary: What a sandbox can be made at
+      responses:
+        "200":
+          description: The sizes, smallest first
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Size" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /v1/sandboxes:
+    get:
+      operationId: listSandboxes
+      tags: [Sandboxes]
+      summary: List sandboxes
+      responses:
+        "200":
+          description: Every sandbox this daemon made, whatever its state
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Sandbox" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+    post:
+      operationId: createSandbox
+      tags: [Sandboxes]
+      summary: Make a sandbox
+      description: |
+        Answers once it runs and its agent answers; with `?wait=false`, at once (`state` says `creating`).
+        The first box of an image pulls and unpacks it.
+
+        What fails once the box is being made (an image that cannot be pulled, a boot) is a 502, or without
+        waiting, the `error` state: the sandbox is there all the same, in `error`, until it is deleted.
+      parameters: [{ $ref: "#/components/parameters/Wait" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateSandbox" }
+            examples:
+              image: { summary: From an image, value: { image: "node:24", name: hello, size: small, env: { GREETING: hi } } }
+              sized:
+                summary: A size of its own, and a data disk
+                value: { image: "ubuntu:24.04", resources: { cpus: 1.5, memoryMib: 3072, diskGb: 60 }, volumes: [{ name: data, size: 20, mount: /data }] }
+              snapshot: { summary: From a snapshot or a build, value: { from: snap-spn8xbwred } }
+              private:
+                summary: A private image
+                value: { image: "europe-west1-docker.pkg.dev/acme/images/app:1", registryAuth: { username: oauth2accesstoken, password: "<an access token>" } }
+      responses:
+        "200":
+          description: The sandbox, running
+          content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Capacity" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+  /v1/sandboxes/{id}:
+    parameters: [{ $ref: "#/components/parameters/SandboxId" }]
+    get:
+      operationId: getSandbox
+      tags: [Sandboxes]
+      summary: One sandbox
+      responses:
+        "200":
+          description: The sandbox
+          content: { application/json: { schema: { $ref: "#/components/schemas/Sandbox" } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+    delete:
+      operationId: deleteSandbox
+      tags: [Sandboxes]
+      summary: Destroy it (disks and memory)
+      responses:
+        "200": { $ref: "#/components/responses/Deleted" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+  /v1/sandboxes/{id}/pause:
+    parameters: [{ $ref: "#/components/parameters/SandboxId" }, { $ref: "#/components/parameters/Wait" }]
+    post:
+      operationId: pauseSandbox
+      tags: [Sandboxes]
+      summary: Stop it, keeping its memory
+      description: |
+        Its RAM written (only the pages it dirtied, when there is a base to go over), then nothing runs. A resume brings
+        every process back. One box writes its RAM at a time: the others run on until their turn, `transition` saying
+        `pausing`. A memory that could not be kept ends as a stop: `ram` says `none`, `detail` why.
+      responses:
+        "200":
+          description: Paused (`state` `stopped`, `ram` `saved`)
+          content: { application/json: { schema: { $ref: "#/components/schemas/SandboxTook" } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+  /v1/sandboxes/{id}/resume:
+    parameters: [{ $ref: "#/components/parameters/SandboxId" }, { $ref: "#/components/parameters/Wait" }]
+    post:
+      operationId: resumeSandbox
+      tags: [Sandboxes]
+      summary: Run it again (the same as start)
+      responses:
+        "200":
+          description: Running
+          content: { application/json: { schema: { $ref: "#/components/schemas/SandboxTook" } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Capacity" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+  /v1/sandboxes/{id}/start:
+    parameters: [{ $ref: "#/components/parameters/SandboxId" }, { $ref: "#/components/parameters/Wait" }]
+    post:
+      operationId: startSandbox
+      tags: [Sandboxes]
+      summary: Run it again
+      description: |
+        Its RAM loaded after a pause (processes kept), its disk booted after a stop. One that runs already is answered as it
+        is; one the engine holds (`frozen`) too, and stays held.
+      responses:
+        "200":
+          description: Running
+          content: { application/json: { schema: { $ref: "#/components/schemas/SandboxTook" } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Capacity" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+  /v1/sandboxes/{id}/stop:
+    parameters: [{ $ref: "#/components/parameters/SandboxId" }, { $ref: "#/components/parameters/Wait" }]
+    post:
+      operationId: stopSandbox
+      tags: [Sandboxes]
+      summary: "Stop it: a clean shutdown, its memory dropped, its disks kept"
+      responses:
+        "200":
+          description: Stopped (`ram` `none`)
+          content: { application/json: { schema: { $ref: "#/components/schemas/SandboxTook" } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+  /v1/sandboxes/{id}/fork:
+    parameters: [{ $ref: "#/components/parameters/SandboxId" }, { $ref: "#/components/parameters/Wait" }]
+    post:
+      operationId: forkSandbox
+      tags: [Sandboxes]
+      summary: A copy of a running sandbox
+      description: |
+        The source paused for as short as possible (milliseconds), its memory and disks copied on write; the copy runs the
+        same processes under its own identity. Not for a sandbox with volumes other than `workspace` (400).
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { name: { $ref: "#/components/schemas/Name" } } }
+            example: { name: hello-2 }
+      responses:
+        "200":
+          description: The copy, running
+          content: { application/json: { schema: { $ref: "#/components/schemas/Forked" } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Capacity" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+  /v1/sandboxes/{id}/snapshots:
+    parameters: [{ $ref: "#/components/parameters/SandboxId" }]
+    post:
+      operationId: createSnapshot
+      tags: [Snapshots]
+      summary: Keep a running sandbox as it is now
+      description: |
+        `memory: true` (the default): its RAM and disks — sandboxes from it resume with every process. Not for a sandbox
+        with volumes other than `workspace` (400). `false`: its disks only (a pause of milliseconds), sandboxes from it
+        boot. Answers once the source runs again; `state` is `pending` while the memory is written.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, description: "No two snapshots have the same" }
+                memory: { type: boolean, default: true }
+                disks:
+                  type: array
+                  items: { type: string }
+                  description: "With `memory: false`: the volumes to keep, by name, all of them when absent. `root` is always kept. Ignored with the memory."
+            examples:
+              memory: { summary: Memory and disks, value: { name: warm } }
+              disks: { summary: The disks alone, value: { name: nightly, memory: false, disks: [data] } }
+      responses:
+        "200":
+          description: The snapshot
+          content: { application/json: { schema: { $ref: "#/components/schemas/Snapshot" } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+  /v1/sandboxes/{id}/exec:
+    parameters: [{ $ref: "#/components/parameters/SandboxId" }]
+    post:
+      operationId: execInSandbox
+      tags: [Inside a sandbox]
+      summary: Run a command and wait for it
+      description: |
+        A string goes to `/bin/sh -c`, an array is run as it is. Output is kept up to 16 MiB per call (`truncated` past
+        that). With `detach`, the command outlives the call, its output in a log file inside the box.
+
+        A command that fails is a 200 with its `exitCode`. One that could not be run — a program that is not there, a box
+        that does not run — is a 500 `internal`, the message saying why.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Exec" }
+            examples:
+              shell: { summary: A line of shell, value: { cmd: "node -v && ls", cwd: /srv } }
+              argv: { summary: A program and its arguments, value: { cmd: [python3, "-"], stdin: "print(6 * 7)", timeoutMs: 10000 } }
+              detached: { summary: A server left running, value: { cmd: "npm start", env: { PORT: "3000" }, detach: true } }
+      responses:
+        "200":
+          description: It ended (or, with `detach`, it started)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExecResult" }
+              examples:
+                ended: { summary: It ended, value: { exitCode: 0, stdout: "v24.11.1\n", stderr: "", durationMs: 41 } }
+                detached: { summary: "`detach`", value: { exitCode: 0, stdout: "", stderr: "", pid: 412, log: /var/log/sbx/412.log, durationMs: 12 } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+  /v1/sandboxes/{id}/attach:
+    parameters: [{ $ref: "#/components/parameters/SandboxId" }]
+    post:
+      operationId: attachToSandbox
+      tags: [Inside a sandbox]
+      summary: A stream to the box's agent (an upgrade)
+      description: |
+        After the 101, the connection carries the agent's frames (guest/protocol.md) both ways: send a hello without a
+        token, the daemon adds the box's. What fails from there on is an error frame.
+
+        Without `Connection: Upgrade`, this is no route: 404.
+      parameters:
+        - { name: Connection, in: header, required: true, schema: { type: string, const: Upgrade } }
+        - { name: Upgrade, in: header, required: true, schema: { type: string, example: sbx-agent/1 } }
+      responses:
+        "101":
+          description: Switching to the agent's frames
+          headers:
+            Upgrade: { schema: { type: string, const: sbx-agent/1 } }
+            Connection: { schema: { type: string, const: Upgrade } }
+        "400": { description: "An upgrade to something else than `sbx-agent/…`. No body" }
+        "401": { description: "TCP: no bearer token, or not the daemon's. No body" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/sandboxes/{id}/files:
+    parameters:
+      - { $ref: "#/components/parameters/SandboxId" }
+      - { name: path, in: query, required: true, schema: { type: string }, description: An absolute path in the box, example: /etc/hostname }
+    get:
+      operationId: readFile
+      tags: [Inside a sandbox]
+      summary: Read a file
+      responses:
+        "200":
+          description: Its bytes
+          headers:
+            X-Sbx-Mode: { description: "Its permissions, in octal", schema: { type: string, pattern: "^[0-7]{1,6}$", example: "644" } }
+            Content-Length: { description: "Its size", schema: { type: integer } }
+          content: { application/octet-stream: {} }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+    put:
+      operationId: writeFile
+      tags: [Inside a sandbox]
+      summary: Write a file (parents made, written whole or not at all)
+      description: What the box refuses (a path that is not absolute, a disk that is full) is a 500 `internal`, the message saying why.
+      parameters:
+        - { name: mode, in: query, schema: { type: string, example: "644" }, description: "Its permissions, in octal" }
+      requestBody:
+        description: Its content
+        content: { application/octet-stream: {} }
+      responses:
+        "200":
+          description: Written
           content:
             application/json:
               schema:
                 type: object
+                required: [ok, path, bytes]
                 properties:
-                  exitCode: { type: integer }
-                  signal: { type: string }
-                  stdout: { type: string }
-                  stderr: { type: string }
-                  truncated: { type: boolean }
-                  durationMs: { type: number }
-                  pid: { type: integer, description: detach }
-                  log: { type: string, description: detach }
-  /v1/sandboxes/{id}/attach:
-    parameters: [{ $ref: "#/components/parameters/id" }]
-    post:
-      summary: A stream to the box's agent (an upgrade)
-      description: "`Connection: Upgrade`, `Upgrade: sbx-agent/1`. After the 101, the connection carries the agent's frames (guest/protocol.md): send a hello without a token, the daemon adds the box's."
-      responses: { "101": { description: switching to the agent's frames } }
-  /v1/sandboxes/{id}/files:
-    parameters:
-      - { $ref: "#/components/parameters/id" }
-      - { name: path, in: query, required: true, schema: { type: string }, description: an absolute path in the box }
-    get:
-      summary: Read a file
-      responses: { "200": { description: its bytes, headers: { X-Sbx-Mode: { schema: { type: string } } }, content: { application/octet-stream: {} } } }
-    put:
-      summary: Write a file (parents made, written whole or not at all)
-      parameters: [{ name: mode, in: query, schema: { type: string, example: "644" } }]
-      requestBody: { content: { application/octet-stream: {} } }
-      responses: { "200": { description: written, content: { application/json: { schema: { type: object, properties: { ok: { type: boolean }, path: { type: string }, bytes: { type: integer } } } } } } }
+                  ok: { type: boolean, const: true }
+                  path: { type: string, example: /srv/app.js }
+                  bytes: { type: integer, example: 1204 }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
   /v1/sandboxes/{id}/grow:
-    parameters: [{ $ref: "#/components/parameters/id" }]
+    parameters: [{ $ref: "#/components/parameters/SandboxId" }]
     post:
+      operationId: growSandbox
+      tags: [Sandboxes]
       summary: Grow one of its disks (never shrink), running or not; without `disk`, only says the sizes
-      requestBody: { content: { application/json: { schema: { type: object, properties: { disk: { type: string, description: "`root` (the system disk), or a volume's name; with `gb`" }, gb: { type: integer } } } } } }
-      responses: { "200": { description: ok, content: { application/json: { schema: { type: object, properties: { disks: { type: object, additionalProperties: { type: integer }, description: "every disk's size in GB, by name" }, changed: { type: boolean }, running: { type: boolean } } } } } } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              description: "`disk` and `gb` go together: both, or neither"
+              dependentRequired: { disk: [gb], gb: [disk] }
+              properties:
+                disk: { type: string, description: "`root` (the system disk), or a volume's name" }
+                gb: { type: integer, minimum: 1, description: "Its new size, GiB, at most the machine's `maxDiskGb` (GET /v1/host)" }
+            example: { disk: root, gb: 80 }
+      responses:
+        "200":
+          description: The disks, as they are now
+          content: { application/json: { schema: { $ref: "#/components/schemas/Grown" } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
   /v1/sandboxes/{id}/logs:
-    parameters: [{ $ref: "#/components/parameters/id" }, { name: lines, in: query, schema: { type: integer, default: 200 } }]
-    get: { summary: "Its serial console: the kernel, the init, the bootstrap", responses: { "200": { description: ok, content: { text/plain: {} } } } }
+    parameters:
+      - { $ref: "#/components/parameters/SandboxId" }
+      - { name: lines, in: query, schema: { type: integer, default: 200 }, description: "The last ones, from 1 to 10000 (brought back within)" }
+    get:
+      operationId: getSandboxLogs
+      tags: [Sandboxes]
+      summary: "Its serial console: the kernel, the init, the bootstrap"
+      responses:
+        "200":
+          description: The lines
+          content: { text/plain: { schema: { type: string } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
   /v1/sandboxes/{id}/usage:
-    parameters: [{ $ref: "#/components/parameters/id" }]
-    get: { summary: "What it uses, as the host measures it (counters: CPU µs, memory, network and disk bytes)", responses: { "200": { description: ok } } }
+    parameters: [{ $ref: "#/components/parameters/SandboxId" }]
+    get:
+      operationId: getSandboxUsage
+      tags: [Sandboxes]
+      summary: What it uses, as the host measures it
+      responses:
+        "200":
+          description: Its counters; `at` alone for a box that does not run
+          content: { application/json: { schema: { $ref: "#/components/schemas/SandboxUsage" } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+
   /v1/snapshots:
-    get: { summary: List snapshots, responses: { "200": { description: ok, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Snapshot" } } } } } } }
+    get:
+      operationId: listSnapshots
+      tags: [Snapshots]
+      summary: List snapshots
+      responses:
+        "200":
+          description: Every snapshot
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Snapshot" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
   /v1/snapshots/{id}:
-    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-    get: { summary: One snapshot, responses: { "200": { description: ok, content: { application/json: { schema: { $ref: "#/components/schemas/Snapshot" } } } } } }
-    delete: { summary: Delete it (sandboxes made from it keep what they cloned), responses: { "200": { description: gone } } }
+    parameters: [{ name: id, in: path, required: true, schema: { type: string }, description: "A snapshot's id or name" }]
+    get:
+      operationId: getSnapshot
+      tags: [Snapshots]
+      summary: One snapshot
+      responses:
+        "200":
+          description: The snapshot
+          content: { application/json: { schema: { $ref: "#/components/schemas/Snapshot" } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+    delete:
+      operationId: deleteSnapshot
+      tags: [Snapshots]
+      summary: Delete it (sandboxes made from it keep what they cloned)
+      responses:
+        "200": { $ref: "#/components/responses/Deleted" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+
   /v1/builds:
-    get: { summary: List builds, responses: { "200": { description: ok } } }
+    get:
+      operationId: listBuilds
+      tags: [Builds]
+      summary: List builds
+      description: As they were asked for. How one goes is in `GET /v1/builds/{id}`.
+      responses:
+        "200":
+          description: Every build
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Build" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
     post:
+      operationId: createBuild
+      tags: [Builds]
       summary: Bake a recipe into a disk
-      description: The script runs as root in a builder microVM of the image; its disk is what `from` boots. `::spunto:step:start|end:<id>` lines mark steps.
-      requestBody: { content: { application/json: { schema: { type: object, required: [image, script], properties: { image: { type: string }, script: { type: string }, size: { type: string }, registryAuth: { type: object, description: "as for a sandbox" } } } } } }
-      responses: { "200": { description: started, content: { application/json: { schema: { type: object, properties: { id: { type: string }, ref: { type: string } } } } } } }
+      description: |
+        The script runs as root in a builder microVM of the image; its disk is what `from` boots. Answers at once: follow
+        it with `GET /v1/builds/{id}`. `::spunto:step:start|end:<id>` lines mark steps.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [image, script]
+              properties:
+                image: { type: string, example: "node:24" }
+                script: { type: string, description: "Run as root" }
+                size: { type: string, default: small, description: "The builder's (GET /v1/sizes); `small` for one the machine does not know" }
+                registryAuth: { $ref: "#/components/schemas/RegistryAuth" }
+            example: { image: "node:24", script: "apt-get update && apt-get install -y git" }
+      responses:
+        "200":
+          description: Started
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, ref]
+                properties:
+                  id: { type: string, example: bld-k3v9x2m1qa, description: "What `from` takes" }
+                  ref: { type: string, description: "The engine's name for it" }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Capacity" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
   /v1/builds/{id}:
-    parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { name: cursor, in: query, schema: { type: integer }, description: "the log from this character on" }]
-    get: { summary: "A build: its state, phase and log", responses: { "200": { description: ok } } }
-    delete: { summary: Delete it, responses: { "200": { description: gone } } }
+    parameters: [{ name: id, in: path, required: true, schema: { type: string }, description: "A build's id" }]
+    get:
+      operationId: getBuild
+      tags: [Builds]
+      summary: "A build: its state, phase and log"
+      parameters:
+        - { name: cursor, in: query, schema: { type: integer, default: 0 }, description: "The log from this character on: the `cursor` of the answer before" }
+      responses:
+        "200":
+          description: The build
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BuildStatus" }
+              example:
+                id: bld-k3v9x2m1qa
+                ref: bld-bld-k3v9x2m1qa
+                image: "node:24"
+                size: small
+                createdAt: "2026-11-24T23:56:07.655Z"
+                state: running
+                phase: running the recipe
+                log: "Get:1 http://deb.debian.org/debian bookworm InRelease\n"
+                cursor: 412
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+    delete:
+      operationId: deleteBuild
+      tags: [Builds]
+      summary: Delete it, running or not (sandboxes made from it keep what they cloned)
+      responses:
+        "200": { $ref: "#/components/responses/Deleted" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, description: "TCP only: the daemon's SBX_API_TOKEN" }
+  parameters:
+    SandboxId: { name: id, in: path, required: true, schema: { type: string }, description: "A sandbox's id or name", example: hello }
+    Wait:
+      name: wait
+      in: query
+      schema: { type: boolean, default: true }
+      description: "Answer once it is done; `false`: at once, and GET follows (`state`, `transition`)"
+
+  responses:
+    Deleted:
+      description: Gone
+      content: { application/json: { schema: { type: object, required: [ok], properties: { ok: { type: boolean, const: true } } } } }
+    Invalid:
+      description: |
+        `invalid`: a mistake in the request, one the box's state refuses (pausing a stopped box), or a disk pool nearly full
+        where the call needs room on it
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: invalid, message: cannot pause a sandbox that is stopped } }
+    Unauthorized:
+      description: "`unauthorized`: TCP without the daemon's bearer token"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: unauthorized, message: "Authorization: Bearer <SBX_API_TOKEN>, please" } }
+    NotFound:
+      description: "`not_found`: no such sandbox, snapshot, build or file"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: not_found, message: no sandbox hello } }
+    Capacity:
+      description: "`capacity`: this machine has not the memory for it now. Try later, or elsewhere"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    TooLarge:
+      description: "`invalid`: a JSON body over 8 MiB"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: invalid, message: request body too large } }
+    Internal:
+      description: "`internal`, or a system error's own code: what the daemon did not foresee, and what the guest agent refuses"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Upstream:
+      description: "`upstream`: the engine or the box failed, the message says how"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, description: "`invalid`, `unauthorized`, `not_found`, `capacity`, `upstream`, `internal`; others may come with a 500" }
+            message: { type: string, description: "For people" }
+    Name: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$", description: "No two sandboxes have the same; the id when absent", example: hello }
+    SizeId: { type: string, enum: [nano, micro, small, default, large, xlarge] }
+    Env: { type: object, additionalProperties: { type: string }, propertyNames: { pattern: "^[A-Za-z_][A-Za-z0-9_]*$" }, description: "`SPUNTO_SANDBOX_TOKEN` and `SPUNTO_AGENT_*` are refused" }
+    EnvNames:
+      type: object
+      additionalProperties: { type: string, const: "…" }
+      description: "Names only: every value is `…`, they never leave the daemon"
+      example: { GREETING: "…" }
+    Labels: { type: object, additionalProperties: { type: string } }
+    Resources:
+      type: object
+      description: |
+        Overrides of the size, field by field, within the machine's `limits` (GET /v1/sizes): 400 outside them, or for
+        another field. `cpus` and `memoryMib` cannot be given for a box resumed from a memory snapshot.
+      properties:
+        cpus: { type: number, example: 1.5, description: "Cores' worth of CPU (fractions allowed); the guest sees ceil(cpus) vCPUs" }
+        memoryMib: { type: integer, example: 3072 }
+        diskGb: { type: integer, example: 60, description: "The system disk (/), GiB; never shrinks" }
+    NewVolume:
+      type: object
+      required: [name, size, mount]
+      properties:
+        name: { type: string, pattern: "^[a-z][a-z0-9-]{0,30}$", description: "`workspace` is the historical one, on /workspace" }
+        size: { type: integer, minimum: 1, description: "GiB" }
+        mount: { type: string, example: /data, description: "An absolute path in the box" }
+        persist: { type: string, enum: [box, keep], default: box, description: "`keep` survives a destroy that keeps volumes (a rebuild, which only the engine does: DELETE keeps none)" }
+    Volume: { allOf: [{ $ref: "#/components/schemas/NewVolume" }], required: [persist] }
+    RegistryAuth:
+      type: object
+      description: "A private image: its registry's credentials, as `docker login` takes them. Asked of the registry at every call, kept nowhere."
+      required: [username, password]
+      properties:
+        registry: { type: string, example: europe-west1-docker.pkg.dev, description: "The image's registry (the image's when absent)" }
+        username: { type: string, example: oauth2accesstoken }
+        password: { type: string, description: "A password or a token (Artifact Registry: an access token)" }
+    CreateSandbox:
+      type: object
+      anyOf: [{ required: [image] }, { required: [from] }]
+      properties:
+        image: { type: string, example: "node:24", description: "Any OCI image, pulled anonymously unless `registryAuth`; not needed with `from`" }
+        from: { type: string, description: "A snapshot (id or name) or a build (id) to start from. A snapshot's memory still being written is waited for" }
+        name: { $ref: "#/components/schemas/Name" }
+        size: { $ref: "#/components/schemas/SizeId", description: "`small` when absent (or the daemon's SBX_DEFAULT_SIZE); with `from`, its source's" }
+        resources: { $ref: "#/components/schemas/Resources" }
+        volumes:
+          type: array
+          items: { $ref: "#/components/schemas/NewVolume" }
+          description: "Data disks. Absent or `[]`: the system disk alone. Otherwise exactly these, mounted by the box's bootstrap; 8 at most unless the machine says otherwise. Not with a snapshot (its disks are its own)."
+        env: { $ref: "#/components/schemas/Env", description: "Over the snapshot's, with `from`" }
+        labels: { $ref: "#/components/schemas/Labels" }
+        registryAuth: { $ref: "#/components/schemas/RegistryAuth" }
+        wait: { type: boolean, default: true, description: "`false`: the same as `?wait=false`; either one is enough" }
+    Sandbox:
+      type: object
+      required: [id, name, image, size, env, createdAt, handle, state]
+      properties:
+        id: { type: string, example: az95j38feo }
+        name: { type: string, example: hello }
+        image: { type: string, example: "ubuntu:24.04" }
+        size: { $ref: "#/components/schemas/SizeId" }
+        resources: { $ref: "#/components/schemas/Resources", description: "As asked at its create" }
+        env: { $ref: "#/components/schemas/EnvNames" }
+        labels: { $ref: "#/components/schemas/Labels" }
+        from: { type: string, description: "As asked at its create: a snapshot, a build; or `fork:<sandbox id>`" }
+        createdAt: { type: string, format: date-time }
+        handle: { type: string, example: sbx-az95j38feo, description: "The engine's: `sbx-<id>` (its unit is `spunto-fc-sbx-<id>`)" }
+        state: { type: string, enum: [creating, running, stopped, missing, error], description: "`stopped` with `ram: saved` is a paused box. `missing`: the engine no longer has it" }
+        detail: { type: string, example: "memory saved — a start resumes it", description: "The state in words: the step of a create, why an error" }
+        transition: { type: string, enum: [pausing, stopping], description: "A pause or a stop still under way (`state` already says `stopped`)" }
+        ram: { type: string, enum: [saved, none], description: "`saved`: a start resumes it, processes and all; `none`: a start boots it" }
+        starts: { type: integer, minimum: 0, description: "How many times its microVM was started. Never goes down" }
+        volumes: { type: array, items: { $ref: "#/components/schemas/Volume" }, description: "Its data disks; `[]`: the system disk alone. Absent for a box with the implicit /workspace of before volumes" }
+        frozen: { type: string, examples: [pool_full], description: "The engine holds the box paused for now; `state` still says `running`. `pool_full`: the machine's disk pool is nearly full. It resumes on its own. A value you do not know is a hold too" }
+        frozenAt: { type: string, format: date-time, description: "Since when, with `frozen`" }
+        exit: { type: string, example: oom-kill, description: "How its VMM ended when it died on its own (`state` `error`)" }
+        reason: { type: string, examples: [oom_killed], description: "Why its VMM ended on its own, when known. `oom_killed`: the kernel's OOM killer took it. Absent otherwise; ignore values you do not know" }
+        reasonAt: { type: string, format: date-time, description: "When it ended, with `reason`" }
+        timings: { type: object, additionalProperties: { type: number }, description: "The engine's last measures, in ms", example: { createMs: 5722, startWarmMs: 96, pauseMs: 1 } }
+    SandboxTook:
+      allOf: [{ $ref: "#/components/schemas/Sandbox" }]
+      type: object
+      required: [tookMs]
+      properties:
+        tookMs: { type: integer, description: "How long the call took, on the daemon" }
+    Forked:
+      allOf: [{ $ref: "#/components/schemas/SandboxTook" }]
+      type: object
+      properties:
+        pauseMs: { type: integer, description: "How long the source was paused. Absent when its pause outlasted the engine's answer (7 s)" }
+    Snapshot:
+      type: object
+      required: [id, ref, sandboxId, image, size, env, kind, state, createdAt]
+      properties:
+        id: { type: string, example: snap-spn8xbwred }
+        ref: { type: string, description: "The engine's name for it" }
+        name: { type: string, example: warm }
+        sandboxId: { type: string, description: "The sandbox it was taken from" }
+        image: { type: string }
+        size: { $ref: "#/components/schemas/SizeId" }
+        env: { $ref: "#/components/schemas/EnvNames" }
+        kind: { type: string, enum: [memory, disks], description: "`memory`: a sandbox from it resumes with every process; `disks`: it boots" }
+        state: { type: string, enum: [pending, ready, error], description: "`pending`: its memory is being written" }
+        detail: { type: string, example: 2048 MB of RAM }
+        synced: { type: boolean, description: "`disks` only: false when what the box wrote in the last seconds may be missing" }
+        createdAt: { type: string, format: date-time }
+    Exec:
+      type: object
+      required: [cmd]
+      properties:
+        cmd:
+          description: "A string is run by `/bin/sh -c`, an array as it is"
+          oneOf: [{ type: string }, { type: array, minItems: 1, items: { type: string } }]
+        env: { $ref: "#/components/schemas/Env" }
+        cwd: { type: string, description: "/workspace when the box has one, else /" }
+        user: { type: string, default: root, description: "One of the box's /etc/passwd" }
+        stdin: { type: string }
+        timeoutMs: { type: number, description: "SIGKILL after this long" }
+        detach: { type: boolean, default: false }
+    ExecResult:
+      type: object
+      required: [exitCode, stdout, stderr, durationMs]
+      properties:
+        exitCode: { type: integer, description: "128 + the signal's number for one a signal ended" }
+        signal: { type: string, example: killed, description: "The signal that ended it, in words" }
+        stdout: { type: string }
+        stderr: { type: string }
+        truncated: { type: boolean, const: true, description: "Output past 16 MiB was dropped" }
+        pid: { type: integer, description: "With `detach`" }
+        log: { type: string, description: "With `detach`: where its output goes, in the box" }
+        durationMs: { type: integer }
+    Grown:
+      type: object
+      required: [disks, changed, running, resizeInGuest]
+      properties:
+        disks: { type: object, additionalProperties: { type: integer }, description: "Every disk's size in GiB, by name", example: { root: 80, data: 20 } }
+        changed: { type: boolean, description: "A disk grew" }
+        running: { type: boolean }
+        resizeInGuest: { type: boolean, description: "The guest's filesystem has to follow: the daemon tells the box right after" }
+    Usage:
+      type: object
+      description: |
+        Counters, as the kernel keeps them: cumulative since the box's start (CPU, network) or the pool's import (disk).
+        Take differences; one that goes down is a restart. One that cannot be read is absent.
+      properties:
+        cpuUsec: { type: integer, description: "CPU time, µs" }
+        memoryBytes: { type: integer, description: "What its unit holds now, the host's page cache of its disks included" }
+        ramBytes: { type: integer, description: "The same without the clean page cache: what the box holds" }
+        memoryPeakBytes: { type: integer }
+        netTxBytes: { type: integer, description: "Sent by the box" }
+        netRxBytes: { type: integer, description: "Received by the box" }
+        diskReadBytes: { type: integer }
+        diskWrittenBytes: { type: integer }
+        diskReads: { type: integer }
+        diskWrites: { type: integer }
+    SandboxUsage:
+      allOf: [{ $ref: "#/components/schemas/Usage" }]
+      type: object
+      required: [at]
+      properties:
+        at: { type: string, format: date-time }
+    Build:
+      type: object
+      required: [id, ref, image, size, createdAt]
+      properties:
+        id: { type: string, example: bld-k3v9x2m1qa }
+        ref: { type: string, description: "The engine's name for it" }
+        image: { type: string }
+        size: { type: string, description: "As asked" }
+        createdAt: { type: string, format: date-time }
+    BuildStatus:
+      allOf: [{ $ref: "#/components/schemas/Build" }]
+      type: object
+      required: [state, phase, log, cursor]
+      properties:
+        state: { type: string, enum: [running, ready, failed], description: "`ready`: `from` takes it" }
+        phase: { type: string, example: running the recipe, description: "What it is at, in words" }
+        log: { type: string, description: "From the `cursor` asked for on" }
+        cursor: { type: integer, description: "Where the log ends: the next call's `cursor`" }
+        error: { type: string, description: "With `failed`" }
+    Bounds:
+      type: object
+      required: [min, max]
+      properties: { min: { type: number }, max: { type: number } }
+    Size:
+      type: object
+      required: [id, label, cpus, memoryGb, diskGb, limits]
+      properties:
+        id: { $ref: "#/components/schemas/SizeId" }
+        label: { type: string, example: "Small — 1 vCPU, 2 GB" }
+        cpus: { type: number, description: "Cores it may use at most: 0.25 for nano, 0.5 for micro (its guest sees one vCPU)" }
+        memoryGb: { type: number }
+        diskGb: { type: number, description: "Its system disk, GiB" }
+        limits:
+          type: object
+          description: "What `resources` may ask for on this machine, per field: the same for every size"
+          required: [cpus, memoryMib, diskGb]
+          properties:
+            cpus: { $ref: "#/components/schemas/Bounds" }
+            memoryMib: { $ref: "#/components/schemas/Bounds" }
+            diskGb: { $ref: "#/components/schemas/Bounds" }
+    AgentVersion: { type: [string, "null"], description: "The guest agent new boxes get (the start of its sha256); null: none found, boxes boot but do not answer" }
+    Health:
+      type: object
+      required: [ok, version, agent]
+      properties:
+        ok: { type: boolean, const: true }
+        version: { type: string, description: "The daemon's own, not the package's" }
+        agent: { $ref: "#/components/schemas/AgentVersion" }
+    Host:
+      type: object
+      description: What cannot be read, or is off, is absent.
+      required: [version, agent, backend, kernel, sandboxes, running, maxDiskGb, usage]
+      properties:
+        version: { type: string, description: "The daemon's own, not the package's" }
+        agent: { $ref: "#/components/schemas/AgentVersion" }
+        backend: { type: string, const: firecracker }
+        kernel: { type: string, description: "What new boxes boot", example: 6.18.71-s1 }
+        poolFreeGb: { type: number, description: "Left on the disk pool, GiB. 0: it is full" }
+        memoryFilesGb: { type: number, description: "What the memory of paused boxes and snapshots takes on the pool, GiB" }
+        memAvailableGb: { type: number, description: "What the machine can still give, GiB" }
+        vmsRssGb: { type: number, description: "What the boxes' slice holds, GiB, page cache included" }
+        vmsSliceMemoryMb: { type: integer, description: "The same, MiB" }
+        vmsSliceRamMb: { type: integer, description: "The same without the page cache the kernel drops before an OOM, MiB" }
+        vmsSliceMaxMb: { type: integer, description: "The slice's ceiling (`MemoryMax`), MiB" }
+        oomKills: { type: integer, description: "Processes the OOM killer took among the boxes since the machine started" }
+        memoryReserveMb: { type: integer, description: "What stays free when a box that can wait starts, MiB" }
+        memoryFloorMb: { type: integer, description: "What a new box must find free, MiB" }
+        sandboxes: { type: integer, description: "Boxes the engine has, whatever their state" }
+        running: { type: integer }
+        network:
+          type: object
+          description: Each box's ceiling, each way, and what they share
+          required: [perBoxMbit, totalMbit, smtp]
+          properties:
+            perBoxMbit: { type: number }
+            totalMbit: { type: number }
+            smtp: { type: string, enum: [open, closed], description: "Port 25 from the boxes" }
+        maxDiskGb:
+          type: object
+          description: "The largest a disk may be, GiB: the system disk (`root`), a volume (`ws`)"
+          required: [root, ws]
+          properties: { root: { type: integer }, ws: { type: integer } }
+        usage:
+          type: object
+          required: [at, boxes]
+          properties:
+            at: { type: string, format: date-time }
+            boxes: { type: object, additionalProperties: { $ref: "#/components/schemas/Usage" }, description: "By handle, those that run, builders (`build-…`) too" }

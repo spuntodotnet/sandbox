@@ -22,6 +22,8 @@ README.md says what is where.
   its own (`sandbox.<what>`, linked, its id given back as `asyncTraceId`). Span names, attributes and
   `asyncTraceId` are a contract with Spunto's daemon: add, don't rename. No span for what is polled
   (`describe`, `list`…) nor on timers (`detached`).
+- **`openapi.yaml` says what the daemon answers**: a route, a field or a status changed in `src/daemon` changes it in the same
+  PR (`test/openapi.test.ts` fails otherwise), and a release changes its `info.version` with package.json.
 - Comments say why, in the voice of the existing code; `§ n` refers to the design notes (Spunto's
   RFC 0039), summarized in the « Design notes » page of the docs.
 
@@ -62,7 +64,7 @@ only); `<html lang>`, canonical, `hreflang`, Open Graph and the JSON-LD (`docs/c
 
 The site is a **Spunto Boiler** app on a Node server (`boiler start`, the Cloud site's model: `spuntodotnet/cloud`, `site/`):
 `docs/app.tsx` its routes (the home, `/docs` by `docsRoutes()` of `@spunto/boiler/docs`, `llms.txt`, each page's `.md`,
-the sitemap), `docs/lib/server.ts` what nginx did (`/healthz`, `/install.sh`, the RUM's `/o2/…`), `docs/components/docs-page.tsx`
+the sitemap), `docs/lib/server.ts` what nginx did (`/healthz`, `/install.sh`, `/openapi.yaml`, the RUM's `/o2/…`), `docs/components/docs-page.tsx`
 the design system's docs look (`@spunto/design-system/boiler`) with the « From zero » videos as `embed` blocks. The
 **documentation is written in Spunto CMS** (the list « Doc Sandbox » of the Work space, MCP `spunto-cms`), not in the
 repository: `docs/lib/docs.ts` reads it with `CMS_API_KEY` (a reader's key, a secret of the service `site`; refreshed every
@@ -91,7 +93,7 @@ itself, relayed to `https://<SPUNTO_RUM_SITE>/rum/…` by `docs/lib/server.ts` w
 
 ## Releases
 
-A tag `v<version>` (= package.json) → `.github/workflows/release.yml`: the tarball
+A tag `v<version>` (= package.json, and `info.version` of openapi.yaml) → `.github/workflows/release.yml`: the tarball
 `spunto-sandbox-linux-x64.tar.gz` (sandboxd.mjs, sbx.mjs, sbx-agent) and the npm tarball, as release
 assets, and that npm tarball published as `@spunto/sandbox` (trusted publishing: no npm token, the
 workflow's OIDC identity; 0.1.1 was published by hand to create the package).

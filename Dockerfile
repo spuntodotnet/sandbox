@@ -1,4 +1,4 @@
-# sandbox.spunto.net: the docs site (docs/, a Spunto Boiler app on a Node server: `boiler start`) and install.sh, on 8080.
+# sandbox.spunto.net: the docs site (docs/, a Spunto Boiler app on a Node server: `boiler start`), install.sh and openapi.yaml, on 8080.
 # The docs are read from Spunto CMS (the list « Doc Sandbox ») when the service has CMS_API_KEY, else from the snapshot
 # committed in docs/content/docs.json. Built and pushed by .github/workflows/site.yml; run on Spunto Cloud (project
 # « Spunto Sandbox », service `site`), which sets SPUNTO_RUM_* (docs/lib/server.ts).
@@ -16,7 +16,7 @@ ENV NODE_ENV=production PORT=8080
 COPY --from=build /src/docs/node_modules node_modules
 COPY --from=build /src/docs/package.json package.json
 COPY --from=build /src/docs/dist dist
-COPY install.sh install.sh
+COPY install.sh openapi.yaml ./
 USER node
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s CMD node -e "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
