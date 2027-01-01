@@ -73,6 +73,11 @@ key, a worker): `cd docs && CMS_API_KEY=… npm run docs:snapshot` rewrites it. 
 writes `docs/dist`, `npm test` builds then serves it as production does (`docs/lib/built-site.ts`) to check it.
 Server action: none; the client components are the RUM, the videos and `components/interactions.tsx` (the theme).
 
+A **diagram** is a whiteboard of the CMS (a `canvas` block, `{ nodes, edges }`: edited by hand there, or as JSON through the MCP), drawn as SVG on
+the server, no script: `docs/lib/diagram.ts` reads it (its top comment says what it makes of a title, a frame, « ✓ », a colour), lays it out twice (as placed
+in the CMS for a computer, one node under the other for a phone) and says it in words for `llms.txt`, the `.md`, the search and screen readers;
+`docs/components/diagram.tsx` draws it. `docs/lib/diagram.test.ts` refuses, in the snapshot, a text that overflows or nodes that overlap.
+
 The **API reference** (`/docs/api/reference`, a page per tag, under the CMS's « REST API » in the menu) is made of `openapi.yaml` at build time
 (`docs/vite.config.ts` parses it): `docs/lib/openapi.ts` its model and pages, `docs/lib/api-examples.ts` the curl and SDK calls (values from the
 spec's examples only: an operation whose JSON body has none shows no call; a method added to the SDK goes in its table),

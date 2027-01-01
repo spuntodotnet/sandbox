@@ -143,6 +143,169 @@
      ]
     },
     {
+     "id": "diagram-overview",
+     "type": "canvas",
+     "indent": 0,
+     "nodes": [
+      {
+       "id": "title",
+       "kind": "text",
+       "x": 262,
+       "y": -55,
+       "w": 375,
+       "h": 30,
+       "label": "One daemon, one machine, a microVM per sandbox"
+      },
+      {
+       "id": "clients",
+       "kind": "box",
+       "x": 0,
+       "y": 0,
+       "w": 208,
+       "h": 290
+      },
+      {
+       "id": "clientsTitle",
+       "kind": "text",
+       "x": 5,
+       "y": 8,
+       "w": 188,
+       "h": 32,
+       "label": "Clients"
+      },
+      {
+       "id": "sbx",
+       "kind": "box",
+       "x": 15,
+       "y": 50,
+       "w": 178,
+       "h": 62,
+       "label": "sbx\nthe CLI"
+      },
+      {
+       "id": "sdk",
+       "kind": "box",
+       "x": 15,
+       "y": 130,
+       "w": 178,
+       "h": 62,
+       "label": "@spunto/sandbox\nthe TypeScript SDK"
+      },
+      {
+       "id": "http",
+       "kind": "box",
+       "x": 15,
+       "y": 210,
+       "w": 178,
+       "h": 62,
+       "label": "Any HTTP client\nthe REST API"
+      },
+      {
+       "id": "machine",
+       "kind": "box",
+       "x": 320,
+       "y": 0,
+       "w": 580,
+       "h": 422
+      },
+      {
+       "id": "machineTitle",
+       "kind": "text",
+       "x": 325,
+       "y": 8,
+       "w": 375,
+       "h": 32,
+       "label": "Your Linux machine"
+      },
+      {
+       "id": "daemon",
+       "kind": "box",
+       "x": 335,
+       "y": 95,
+       "w": 188,
+       "h": 100,
+       "label": "spunto-sandboxd\nthe REST API and the engine",
+       "color": "blue"
+      },
+      {
+       "id": "vm",
+       "kind": "box",
+       "x": 625,
+       "y": 50,
+       "w": 260,
+       "h": 222,
+       "color": "green"
+      },
+      {
+       "id": "vmTitle",
+       "kind": "text",
+       "x": 630,
+       "y": 58,
+       "w": 250,
+       "h": 32,
+       "label": "A microVM"
+      },
+      {
+       "id": "agent",
+       "kind": "box",
+       "x": 640,
+       "y": 105,
+       "w": 230,
+       "h": 62,
+       "label": "sbx-agent\nthe guest agent"
+      },
+      {
+       "id": "procs",
+       "kind": "box",
+       "x": 640,
+       "y": 185,
+       "w": 230,
+       "h": 72,
+       "label": "Your processes\non a kernel of their own"
+      },
+      {
+       "id": "zfs",
+       "kind": "box",
+       "x": 335,
+       "y": 328,
+       "w": 550,
+       "h": 78,
+       "label": "ZFS pool\nImages, disks and saved memory: copies share their blocks"
+      }
+     ],
+     "edges": [
+      {
+       "id": "e1",
+       "from": "clients",
+       "to": "daemon",
+       "label": "socket"
+      },
+      {
+       "id": "e2",
+       "from": "daemon",
+       "to": "agent",
+       "label": "exec, files"
+      },
+      {
+       "id": "e3",
+       "from": "agent",
+       "to": "procs"
+      },
+      {
+       "id": "e4",
+       "from": "daemon",
+       "to": "zfs",
+       "label": "clones"
+      },
+      {
+       "id": "e5",
+       "from": "zfs",
+       "to": "vm",
+       "label": "disks"
+      }
+     ]
+    },
+    {
      "id": "0d9e9dea-b7ac-4f20-9a08-b0787b5b84aa",
      "type": "table",
      "indent": 0,
@@ -2163,10 +2326,112 @@
      ]
     },
     {
-     "id": "a2fcacc1-e603-4846-bee1-3ba8d4780341",
-     "type": "code",
+     "id": "diagram-lifecycle",
+     "type": "canvas",
      "indent": 0,
-     "code": "            create                 pause                     resume\n  (image) ─────────▶ running ──────────────▶ paused ─────────────────▶ running\n                       │  ▲                  (RAM on disk)\n                  stop │  │ start\n                       ▼  │\n                     stopped  (disks only: a start boots)"
+     "nodes": [
+      {
+       "id": "title",
+       "kind": "text",
+       "x": 262,
+       "y": -55,
+       "w": 375,
+       "h": 30,
+       "label": "The life of a sandbox, and what each state keeps"
+      },
+      {
+       "id": "image",
+       "kind": "ellipse",
+       "x": 0,
+       "y": 32,
+       "w": 162,
+       "h": 70,
+       "label": "OCI image"
+      },
+      {
+       "id": "running",
+       "kind": "box",
+       "x": 312,
+       "y": 0,
+       "w": 238,
+       "h": 135,
+       "label": "running\n✓ Processes\n✓ Memory, in RAM\n✓ Disks",
+       "color": "green"
+      },
+      {
+       "id": "paused",
+       "kind": "box",
+       "x": 662,
+       "y": 0,
+       "w": 238,
+       "h": 135,
+       "label": "paused\n✓ Processes, frozen\n✓ Memory, on the disk\n✓ Disks",
+       "color": "blue"
+      },
+      {
+       "id": "stopped",
+       "kind": "box",
+       "x": 312,
+       "y": 250,
+       "w": 238,
+       "h": 135,
+       "label": "stopped\n✗ Processes\n✗ Memory\n✓ Disks"
+      },
+      {
+       "id": "gone",
+       "kind": "ellipse",
+       "x": 0,
+       "y": 250,
+       "w": 212,
+       "h": 135,
+       "label": "destroyed\n✗ Memory\n✗ Disks\nfrom any state",
+       "color": "red"
+      }
+     ],
+     "edges": [
+      {
+       "id": "e1",
+       "from": "image",
+       "to": "running",
+       "label": "create"
+      },
+      {
+       "id": "e2",
+       "from": "running",
+       "to": "paused",
+       "label": "pause"
+      },
+      {
+       "id": "e3",
+       "from": "paused",
+       "to": "running",
+       "label": "resume"
+      },
+      {
+       "id": "e4",
+       "from": "running",
+       "to": "stopped",
+       "label": "stop"
+      },
+      {
+       "id": "e5",
+       "from": "stopped",
+       "to": "running",
+       "label": "start: a boot"
+      },
+      {
+       "id": "e6",
+       "from": "paused",
+       "to": "stopped",
+       "label": "stop"
+      },
+      {
+       "id": "e7",
+       "from": "running",
+       "to": "gone",
+       "label": "destroy"
+      }
+     ]
     },
     {
      "id": "befb541e-de95-4882-ad10-2eddc208f032",
@@ -3984,6 +4249,122 @@
      ]
     },
     {
+     "id": "diagram-copies",
+     "type": "canvas",
+     "indent": 0,
+     "nodes": [
+      {
+       "id": "title",
+       "kind": "text",
+       "x": 262,
+       "y": -55,
+       "w": 375,
+       "h": 30,
+       "label": "What a copy shares with its source"
+      },
+      {
+       "id": "source",
+       "kind": "box",
+       "x": 0,
+       "y": 120,
+       "w": 212,
+       "h": 122,
+       "label": "The source\nPaused for milliseconds, then it runs on",
+       "color": "green"
+      },
+      {
+       "id": "pool",
+       "kind": "box",
+       "x": 312,
+       "y": 60,
+       "w": 212,
+       "h": 242
+      },
+      {
+       "id": "poolTitle",
+       "kind": "text",
+       "x": 318,
+       "y": 68,
+       "w": 200,
+       "h": 32,
+       "label": "Copy-on-write"
+      },
+      {
+       "id": "memory",
+       "kind": "box",
+       "x": 328,
+       "y": 110,
+       "w": 182,
+       "h": 78,
+       "label": "Memory\nas of the pause"
+      },
+      {
+       "id": "disks",
+       "kind": "box",
+       "x": 328,
+       "y": 208,
+       "w": 182,
+       "h": 78,
+       "label": "Disks\nat the same instant"
+      },
+      {
+       "id": "fork",
+       "kind": "box",
+       "x": 650,
+       "y": 0,
+       "w": 250,
+       "h": 112,
+       "label": "sbx fork\nOne copy, made at once\n✓ Processes carry on\nIts own identity, network",
+       "color": "blue"
+      },
+      {
+       "id": "snap",
+       "kind": "box",
+       "x": 650,
+       "y": 132,
+       "w": 250,
+       "h": 112,
+       "label": "sbx snapshot\nMany copies, until deleted\n✓ Processes carry on\nIts own identity, network",
+       "color": "blue"
+      },
+      {
+       "id": "donly",
+       "kind": "box",
+       "x": 650,
+       "y": 265,
+       "w": 250,
+       "h": 112,
+       "label": "snapshot --disks-only\nMany copies, until deleted\n✗ Processes: it boots\nIts own identity, network"
+      }
+     ],
+     "edges": [
+      {
+       "id": "e1",
+       "from": "source",
+       "to": "pool",
+       "label": "freeze"
+      },
+      {
+       "id": "e2",
+       "from": "pool",
+       "to": "fork",
+       "label": "both"
+      },
+      {
+       "id": "e3",
+       "from": "pool",
+       "to": "snap",
+       "label": "both"
+      },
+      {
+       "id": "e4",
+       "from": "pool",
+       "to": "donly",
+       "label": "disks"
+      }
+     ]
+    },
+    {
      "id": "329e7a38-a43f-4591-bec4-aa5dbb096ebd",
      "type": "numbered",
      "indent": 0,
@@ -4532,6 +4913,128 @@
       },
       {
        "text": ", NATed out of the\nhost's uplink."
+      }
+     ]
+    },
+    {
+     "id": "diagram-network",
+     "type": "canvas",
+     "indent": 0,
+     "nodes": [
+      {
+       "id": "title",
+       "kind": "text",
+       "x": 262,
+       "y": -55,
+       "w": 375,
+       "h": 30,
+       "label": "What a box reaches, and what reaches it"
+      },
+      {
+       "id": "daemon",
+       "kind": "box",
+       "x": 0,
+       "y": 0,
+       "w": 268,
+       "h": 95,
+       "label": "The daemon\nIt opens every connection: exec, files, ports",
+       "color": "blue"
+      },
+      {
+       "id": "ns",
+       "kind": "box",
+       "x": 0,
+       "y": 162,
+       "w": 268,
+       "h": 258
+      },
+      {
+       "id": "nsTitle",
+       "kind": "text",
+       "x": 5,
+       "y": 170,
+       "w": 250,
+       "h": 32,
+       "label": "The box's own network"
+      },
+      {
+       "id": "guest",
+       "kind": "box",
+       "x": 15,
+       "y": 212,
+       "w": 238,
+       "h": 90,
+       "label": "The guest\n172.16.0.2\nroot in its own VM",
+       "color": "green"
+      },
+      {
+       "id": "gw",
+       "kind": "box",
+       "x": 15,
+       "y": 345,
+       "w": 238,
+       "h": 60,
+       "label": "172.16.0.1\nits gateway"
+      },
+      {
+       "id": "rules",
+       "kind": "box",
+       "x": 365,
+       "y": 162,
+       "w": 162,
+       "h": 258,
+       "label": "The host's rules\nA firewall, then NAT out of its uplink"
+      },
+      {
+       "id": "net",
+       "kind": "box",
+       "x": 645,
+       "y": 130,
+       "w": 255,
+       "h": 120,
+       "label": "The internet\n✓ Going out, a fair share\n✗ Port 25 (SMTP)\n✗ Coming in",
+       "color": "green"
+      },
+      {
+       "id": "no",
+       "kind": "box",
+       "x": 645,
+       "y": 278,
+       "w": 255,
+       "h": 142,
+       "label": "Dropped\n✗ The host itself\n✗ The other boxes\n✗ Private networks, CGNAT\n✗ Cloud metadata server",
+       "color": "red"
+      }
+     ],
+     "edges": [
+      {
+       "id": "e1",
+       "from": "daemon",
+       "to": "guest",
+       "label": "opens"
+      },
+      {
+       "id": "e2",
+       "from": "guest",
+       "to": "gw"
+      },
+      {
+       "id": "e3",
+       "from": "gw",
+       "to": "rules"
+      },
+      {
+       "id": "e4",
+       "from": "rules",
+       "to": "net",
+       "label": "allowed"
+      },
+      {
+       "id": "e5",
+       "from": "rules",
+       "to": "no",
+       "label": "blocked",
+       "style": "dashed"
       }
      ]
     },
@@ -11361,10 +11864,323 @@
      ]
     },
     {
-     "id": "23c474c4-9342-40b7-953d-a06716249383",
-     "type": "code",
+     "id": "diagram-traces",
+     "type": "canvas",
      "indent": 0,
-     "code": "trace of the request                         trace of the boot (its own)\nnode.create (the host's)                     sandbox.boot  ── link: triggered_by → engine.create\n└─ engine.create   async.trace_id=…          ├─ engine.source\n   ├─ engine.ensure_host                     ├─ image.ensure ─ image.resolve, image.unpack\n   ├─ engine.pool_room ─ zfs get             ├─ zfs clone, zfs set …\n   ├─ engine.memory_room ─ systemctl show    └─ vmm.boot\n   └─ registry.save                             ├─ vmm.spawn ─ network.ensure, jail.make, systemd-run\n                                                └─ firecracker PUT /boot-source … PUT /actions"
+     "nodes": [
+      {
+       "id": "title",
+       "kind": "text",
+       "x": 262,
+       "y": -55,
+       "w": 375,
+       "h": 30,
+       "label": "A create makes two traces"
+      },
+      {
+       "id": "call",
+       "kind": "box",
+       "x": 0,
+       "y": 0,
+       "w": 432,
+       "h": 328
+      },
+      {
+       "id": "callTitle",
+       "kind": "text",
+       "x": 5,
+       "y": 8,
+       "w": 412,
+       "h": 32,
+       "label": "What the caller waits for"
+      },
+      {
+       "id": "node",
+       "kind": "box",
+       "x": 15,
+       "y": 55,
+       "w": 256,
+       "h": 32,
+       "label": "node.create\nyour own span"
+      },
+      {
+       "id": "create",
+       "kind": "box",
+       "x": 38,
+       "y": 99,
+       "w": 153,
+       "h": 32,
+       "label": "engine.create",
+       "color": "blue"
+      },
+      {
+       "id": "host",
+       "kind": "box",
+       "x": 60,
+       "y": 142,
+       "w": 199,
+       "h": 32,
+       "label": "engine.ensure_host"
+      },
+      {
+       "id": "pool",
+       "kind": "box",
+       "x": 60,
+       "y": 186,
+       "w": 253,
+       "h": 32,
+       "label": "engine.pool_room\nzfs get"
+      },
+      {
+       "id": "mem",
+       "kind": "box",
+       "x": 60,
+       "y": 230,
+       "w": 288,
+       "h": 32,
+       "label": "engine.memory_room\nsystemctl"
+      },
+      {
+       "id": "save",
+       "kind": "box",
+       "x": 60,
+       "y": 274,
+       "w": 153,
+       "h": 32,
+       "label": "registry.save"
+      },
+      {
+       "id": "after",
+       "kind": "box",
+       "x": 458,
+       "y": 0,
+       "w": 442,
+       "h": 640
+      },
+      {
+       "id": "afterTitle",
+       "kind": "text",
+       "x": 462,
+       "y": 8,
+       "w": 425,
+       "h": 32,
+       "label": "What goes on after the answer"
+      },
+      {
+       "id": "boot",
+       "kind": "box",
+       "x": 472,
+       "y": 99,
+       "w": 144,
+       "h": 32,
+       "label": "sandbox.boot",
+       "color": "green"
+      },
+      {
+       "id": "source",
+       "kind": "box",
+       "x": 495,
+       "y": 142,
+       "w": 153,
+       "h": 32,
+       "label": "engine.source"
+      },
+      {
+       "id": "ensure",
+       "kind": "box",
+       "x": 495,
+       "y": 186,
+       "w": 144,
+       "h": 32,
+       "label": "image.ensure"
+      },
+      {
+       "id": "resolve",
+       "kind": "box",
+       "x": 518,
+       "y": 230,
+       "w": 153,
+       "h": 32,
+       "label": "image.resolve"
+      },
+      {
+       "id": "unpack",
+       "kind": "box",
+       "x": 518,
+       "y": 274,
+       "w": 144,
+       "h": 32,
+       "label": "image.unpack"
+      },
+      {
+       "id": "zfs",
+       "kind": "box",
+       "x": 495,
+       "y": 318,
+       "w": 188,
+       "h": 32,
+       "label": "zfs clone\nzfs set"
+      },
+      {
+       "id": "vmm",
+       "kind": "box",
+       "x": 495,
+       "y": 361,
+       "w": 106,
+       "h": 32,
+       "label": "vmm.boot"
+      },
+      {
+       "id": "spawn",
+       "kind": "box",
+       "x": 518,
+       "y": 405,
+       "w": 116,
+       "h": 32,
+       "label": "vmm.spawn"
+      },
+      {
+       "id": "net",
+       "kind": "box",
+       "x": 540,
+       "y": 449,
+       "w": 162,
+       "h": 32,
+       "label": "network.ensure"
+      },
+      {
+       "id": "jail",
+       "kind": "box",
+       "x": 540,
+       "y": 492,
+       "w": 116,
+       "h": 32,
+       "label": "jail.make"
+      },
+      {
+       "id": "unit",
+       "kind": "box",
+       "x": 540,
+       "y": 536,
+       "w": 134,
+       "h": 32,
+       "label": "systemd-run"
+      },
+      {
+       "id": "fc",
+       "kind": "box",
+       "x": 518,
+       "y": 580,
+       "w": 294,
+       "h": 32,
+       "label": "firecracker PUT\nset up, start"
+      }
+     ],
+     "edges": [
+      {
+       "id": "e1",
+       "from": "node",
+       "to": "create",
+       "arrow": false
+      },
+      {
+       "id": "e2",
+       "from": "create",
+       "to": "host",
+       "arrow": false
+      },
+      {
+       "id": "e3",
+       "from": "create",
+       "to": "pool",
+       "arrow": false
+      },
+      {
+       "id": "e4",
+       "from": "create",
+       "to": "mem",
+       "arrow": false
+      },
+      {
+       "id": "e5",
+       "from": "create",
+       "to": "save",
+       "arrow": false
+      },
+      {
+       "id": "e6",
+       "from": "boot",
+       "to": "source",
+       "arrow": false
+      },
+      {
+       "id": "e7",
+       "from": "boot",
+       "to": "ensure",
+       "arrow": false
+      },
+      {
+       "id": "e8",
+       "from": "ensure",
+       "to": "resolve",
+       "arrow": false
+      },
+      {
+       "id": "e9",
+       "from": "ensure",
+       "to": "unpack",
+       "arrow": false
+      },
+      {
+       "id": "e10",
+       "from": "boot",
+       "to": "zfs",
+       "arrow": false
+      },
+      {
+       "id": "e11",
+       "from": "boot",
+       "to": "vmm",
+       "arrow": false
+      },
+      {
+       "id": "e12",
+       "from": "vmm",
+       "to": "spawn",
+       "arrow": false
+      },
+      {
+       "id": "e13",
+       "from": "spawn",
+       "to": "net",
+       "arrow": false
+      },
+      {
+       "id": "e14",
+       "from": "spawn",
+       "to": "jail",
+       "arrow": false
+      },
+      {
+       "id": "e15",
+       "from": "spawn",
+       "to": "unit",
+       "arrow": false
+      },
+      {
+       "id": "e16",
+       "from": "vmm",
+       "to": "fc",
+       "arrow": false
+      },
+      {
+       "id": "e17",
+       "from": "create",
+       "to": "boot",
+       "label": "span link",
+       "style": "dashed"
+      }
+     ]
     },
     {
      "id": "02ccc9db-0193-4c16-91ac-58baeb7154e0",

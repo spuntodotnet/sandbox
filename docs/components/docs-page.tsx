@@ -5,7 +5,9 @@ import type { ComponentProps } from 'react'
 import { DOCS_BASE, hrefOf } from '../lib/docs'
 import { referencePages } from '../lib/openapi'
 import { siteUrl } from '../lib/shared'
+import { parseCanvas } from '../lib/diagram'
 import { ChapterVideo } from './chapter-video'
+import { Diagram } from './diagram'
 import { DocsSearch } from './docs-search'
 import { OpenGraph, SITE_IMAGE } from './open-graph'
 
@@ -31,6 +33,12 @@ function Link({ href, page, children }: ComponentProps<typeof blocks.Link>) {
 function Bookmark({ href, title }: { href: string; title: string }) {
   const video = /^(?:https:\/\/sandbox\.spunto\.net)?\/videos\/from-zero\/([a-z0-9-]+)\.mp4$/.exec(href)
   return video ? <ChapterVideo id={video[1]!} title={title} /> : <blocks.Bookmark href={href} title={title} />
+}
+
+/** A whiteboard of the CMS (lib/diagram.ts) is a code block in the language `canvas`: drawn, the others as snippets. */
+function Code({ code, language }: { code: string; language?: string }) {
+  const canvas = language === 'canvas' && parseCanvas(code)
+  return canvas ? <Diagram canvas={canvas} /> : <blocks.Code code={code} language={language} />
 }
 
 const SEARCH = { search: 'Search', placeholder: 'Search a page, a word…', empty: 'Nothing found.', results: 'Pages' }
@@ -89,4 +97,4 @@ function Page({ view, body }: ComponentProps<DocsComponents['Page']>) {
   )
 }
 
-export const components: Partial<DocsComponents> = { ...blocks, Page, Link, Bookmark }
+export const components: Partial<DocsComponents> = { ...blocks, Page, Link, Bookmark, Code }

@@ -4,6 +4,7 @@
 // it): it starts anywhere, and its tests never depend on the CMS. `DOCS_SOURCE=snapshot` serves it even with a key.
 import { createDocs, type DocPage, type DocSnapshot, docDescription, docHref, type SourcePage, spuntoCms, staticSource } from '@spunto/boiler/docs'
 import snapshot from '../content/docs.json'
+import { withDiagrams } from './diagram'
 import { CMS_COLLECTION, CMS_URL, CMS_WORKSPACE } from './docs-config'
 
 const apiKey = process.env.CMS_API_KEY
@@ -19,7 +20,8 @@ const source = fromCms
       Object.fromEntries(Object.entries(snapshot.files as Record<string, { type: string; base64: string }>).map(([id, f]) => [id, { type: f.type, body: Buffer.from(f.base64, 'base64') }])),
     )
 
-export const docs = createDocs({ source })
+// the CMS's whiteboards, as blocks Boiler hands to the page (lib/diagram.ts)
+export const docs = createDocs({ source: { ...source, pages: async () => withDiagrams(await source.pages()) } })
 
 export const DOCS_BASE = '/docs'
 
