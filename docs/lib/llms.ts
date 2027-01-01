@@ -1,6 +1,7 @@
 // The docs as markdown, for llms.txt, llms-full.txt (https://llmstxt.org) and each page's .md: a page's blocks written back
 // as the markdown they come from, their links absolute on the site.
 import type { DocBlock, DocPage, DocSnapshot, DocSpan } from '@spunto/boiler/docs'
+import { diagramText, parseCanvas } from './diagram'
 import { siteUrl as ORIGIN } from './shared'
 import { hrefOf } from './docs'
 
@@ -24,8 +25,15 @@ function block(b: DocBlock, docs: DocSnapshot, number: number): string {
     case 'heading':
       // under the page's title (#): ## and ###
       return `${'#'.repeat(Math.max(2, Math.min(b.level ?? 2, 3)))} ${inline(b.text, docs)}`
-    case 'code':
+    case 'code': {
+      // a diagram: what it shows, in words
+      const canvas = b.language === 'canvas' && parseCanvas(b.code ?? '')
+      if (canvas) {
+        const { title, lines } = diagramText(canvas)
+        return [`${pad}**Diagram: ${title}**`, '', ...lines.map((l) => `${pad}- ${l}`)].join('\n')
+      }
       return `${pad}\`\`\`${b.language ?? ''}\n${(b.code ?? '').replace(/^/gm, pad)}\n${pad}\`\`\``
+    }
     case 'bulleted':
       return `${pad}- ${inline(b.text, docs)}`
     case 'numbered':

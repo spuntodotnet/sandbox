@@ -21,7 +21,7 @@ async function read(path: string) {
 /** Every page by its file name in an export (`index.html`, `fr.html`, `docs/cli.html`, `404.html`), plus `sitemap.xml` and `robots.txt`. */
 export const site = new Map<string, string>()
 
-/** What is served besides pages (the API reference's JSON, search and markdown), by address: read while the site runs. */
+/** What is served besides pages (the docs' markdown, the API reference's JSON and search), by address: read while the site runs. */
 const others = new Map<string, string>()
 export const get = (path: string) => others.get(path) ?? ''
 
@@ -41,7 +41,7 @@ if (built) {
     site.set(path === '/' ? 'index.html' : `${path.slice(1)}.html`, (await read(path)).body)
   }
   site.set('404.html', (await read('/nope-not-a-page')).body)
-  const markdown = [...sitemap.matchAll(/<loc>[^<]+(\/docs\/api\/reference[^<]*)<\/loc>/g)].map((m) => `/llms.mdx${m[1]}.md`)
+  const markdown = [...sitemap.matchAll(/<loc>[^<]+(\/docs[^<]*)<\/loc>/g)].map((m) => `/llms.mdx${m[1]}.md`)
   for (const path of ['/openapi.json', '/llms.txt', '/docs/_search?q=snapshots', ...markdown]) others.set(path, (await read(path)).body)
   proc.kill()
 }
