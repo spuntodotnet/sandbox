@@ -21,7 +21,7 @@ export type Arrow = { d: string; dashed: boolean; head: boolean; label?: { text:
 export type Drawing = { width: number; height: number; boxes: Box[]; arrows: Arrow[] }
 
 /** The two widths drawn: a docs column on a computer, and a phone of 375 px less its margins. */
-export const WIDE = 704
+export const WIDE = 660
 export const NARROW = 300
 
 const DEFAULTS: Record<string, { w: number; h: number }> = { box: { w: 160, h: 56 }, ellipse: { w: 160, h: 72 }, diamond: { w: 140, h: 100 }, note: { w: 180, h: 110 }, text: { w: 160, h: 40 }, card: { w: 220, h: 56 } }

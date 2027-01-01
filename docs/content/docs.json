@@ -161,7 +161,7 @@
        "kind": "box",
        "x": 0,
        "y": 0,
-       "w": 208,
+       "w": 225,
        "h": 290
       },
       {
@@ -177,27 +177,27 @@
        "id": "sbx",
        "kind": "box",
        "x": 15,
-       "y": 50,
-       "w": 178,
-       "h": 62,
+       "y": 48,
+       "w": 195,
+       "h": 68,
        "label": "sbx\nthe CLI"
       },
       {
        "id": "sdk",
        "kind": "box",
        "x": 15,
-       "y": 130,
-       "w": 178,
-       "h": 62,
+       "y": 128,
+       "w": 195,
+       "h": 68,
        "label": "@spunto/sandbox\nthe TypeScript SDK"
       },
       {
        "id": "http",
        "kind": "box",
        "x": 15,
-       "y": 210,
-       "w": 178,
-       "h": 62,
+       "y": 208,
+       "w": 195,
+       "h": 68,
        "label": "Any HTTP client\nthe REST API"
       },
       {
@@ -4275,15 +4275,15 @@
       {
        "id": "pool",
        "kind": "box",
-       "x": 312,
+       "x": 308,
        "y": 60,
-       "w": 212,
+       "w": 235,
        "h": 242
       },
       {
        "id": "poolTitle",
        "kind": "text",
-       "x": 318,
+       "x": 312,
        "y": 68,
        "w": 200,
        "h": 32,
@@ -4292,18 +4292,18 @@
       {
        "id": "memory",
        "kind": "box",
-       "x": 328,
+       "x": 322,
        "y": 110,
-       "w": 182,
+       "w": 205,
        "h": 78,
        "label": "Memory\nas of the pause"
       },
       {
        "id": "disks",
        "kind": "box",
-       "x": 328,
+       "x": 322,
        "y": 208,
-       "w": 182,
+       "w": 205,
        "h": 78,
        "label": "Disks\nat the same instant"
       },
@@ -4935,7 +4935,7 @@
        "kind": "box",
        "x": 0,
        "y": 0,
-       "w": 268,
+       "w": 290,
        "h": 95,
        "label": "The daemon\nIt opens every connection: exec, files, ports",
        "color": "blue"
@@ -4945,7 +4945,7 @@
        "kind": "box",
        "x": 0,
        "y": 162,
-       "w": 268,
+       "w": 290,
        "h": 258
       },
       {
@@ -4962,7 +4962,7 @@
        "kind": "box",
        "x": 15,
        "y": 212,
-       "w": 238,
+       "w": 260,
        "h": 90,
        "label": "The guest\n172.16.0.2\nroot in its own VM",
        "color": "green"
@@ -4972,14 +4972,14 @@
        "kind": "box",
        "x": 15,
        "y": 345,
-       "w": 238,
+       "w": 260,
        "h": 60,
        "label": "172.16.0.1\nits gateway"
       },
       {
        "id": "rules",
        "kind": "box",
-       "x": 365,
+       "x": 355,
        "y": 162,
        "w": 162,
        "h": 258,
@@ -4988,9 +4988,9 @@
       {
        "id": "net",
        "kind": "box",
-       "x": 645,
+       "x": 622,
        "y": 130,
-       "w": 255,
+       "w": 278,
        "h": 120,
        "label": "The internet\n✓ Going out, a fair share\n✗ Port 25 (SMTP)\n✗ Coming in",
        "color": "green"
@@ -4998,9 +4998,9 @@
       {
        "id": "no",
        "kind": "box",
-       "x": 645,
+       "x": 622,
        "y": 278,
-       "w": 255,
+       "w": 278,
        "h": 142,
        "label": "Dropped\n✗ The host itself\n✗ The other boxes\n✗ Private networks, CGNAT\n✗ Cloud metadata server",
        "color": "red"
@@ -11899,8 +11899,8 @@
        "kind": "box",
        "x": 15,
        "y": 55,
-       "w": 256,
-       "h": 32,
+       "w": 278,
+       "h": 34,
        "label": "node.create\nyour own span"
       },
       {
@@ -11908,8 +11908,8 @@
        "kind": "box",
        "x": 38,
        "y": 99,
-       "w": 153,
-       "h": 32,
+       "w": 167,
+       "h": 34,
        "label": "engine.create",
        "color": "blue"
       },
@@ -11918,8 +11918,8 @@
        "kind": "box",
        "x": 60,
        "y": 142,
-       "w": 199,
-       "h": 32,
+       "w": 217,
+       "h": 34,
        "label": "engine.ensure_host"
       },
       {
@@ -11927,8 +11927,8 @@
        "kind": "box",
        "x": 60,
        "y": 186,
-       "w": 253,
-       "h": 32,
+       "w": 275,
+       "h": 34,
        "label": "engine.pool_room\nzfs get"
       },
       {
@@ -11936,8 +11936,8 @@
        "kind": "box",
        "x": 60,
        "y": 230,
-       "w": 288,
-       "h": 32,
+       "w": 313,
+       "h": 34,
        "label": "engine.memory_room\nsystemctl"
       },
       {
@@ -11945,8 +11945,8 @@
        "kind": "box",
        "x": 60,
        "y": 274,
-       "w": 153,
-       "h": 32,
+       "w": 167,
+       "h": 34,
        "label": "registry.save"
       },
       {
@@ -11971,8 +11971,8 @@
        "kind": "box",
        "x": 472,
        "y": 99,
-       "w": 144,
-       "h": 32,
+       "w": 156,
+       "h": 34,
        "label": "sandbox.boot",
        "color": "green"
       },
@@ -11981,8 +11981,8 @@
        "kind": "box",
        "x": 495,
        "y": 142,
-       "w": 153,
-       "h": 32,
+       "w": 167,
+       "h": 34,
        "label": "engine.source"
       },
       {
@@ -11990,8 +11990,8 @@
        "kind": "box",
        "x": 495,
        "y": 186,
-       "w": 144,
-       "h": 32,
+       "w": 156,
+       "h": 34,
        "label": "image.ensure"
       },
       {
@@ -11999,8 +11999,8 @@
        "kind": "box",
        "x": 518,
        "y": 230,
-       "w": 153,
-       "h": 32,
+       "w": 167,
+       "h": 34,
        "label": "image.resolve"
       },
       {
@@ -12008,8 +12008,8 @@
        "kind": "box",
        "x": 518,
        "y": 274,
-       "w": 144,
-       "h": 32,
+       "w": 156,
+       "h": 34,
        "label": "image.unpack"
       },
       {
@@ -12017,8 +12017,8 @@
        "kind": "box",
        "x": 495,
        "y": 318,
-       "w": 188,
-       "h": 32,
+       "w": 204,
+       "h": 34,
        "label": "zfs clone\nzfs set"
       },
       {
@@ -12026,8 +12026,8 @@
        "kind": "box",
        "x": 495,
        "y": 361,
-       "w": 106,
-       "h": 32,
+       "w": 116,
+       "h": 34,
        "label": "vmm.boot"
       },
       {
@@ -12035,8 +12035,8 @@
        "kind": "box",
        "x": 518,
        "y": 405,
-       "w": 116,
-       "h": 32,
+       "w": 126,
+       "h": 34,
        "label": "vmm.spawn"
       },
       {
@@ -12044,8 +12044,8 @@
        "kind": "box",
        "x": 540,
        "y": 449,
-       "w": 162,
-       "h": 32,
+       "w": 177,
+       "h": 34,
        "label": "network.ensure"
       },
       {
@@ -12053,8 +12053,8 @@
        "kind": "box",
        "x": 540,
        "y": 492,
-       "w": 116,
-       "h": 32,
+       "w": 126,
+       "h": 34,
        "label": "jail.make"
       },
       {
@@ -12062,8 +12062,8 @@
        "kind": "box",
        "x": 540,
        "y": 536,
-       "w": 134,
-       "h": 32,
+       "w": 146,
+       "h": 34,
        "label": "systemd-run"
       },
       {
@@ -12071,8 +12071,8 @@
        "kind": "box",
        "x": 518,
        "y": 580,
-       "w": 294,
-       "h": 32,
+       "w": 319,
+       "h": 34,
        "label": "firecracker PUT\nset up, start"
       }
      ],

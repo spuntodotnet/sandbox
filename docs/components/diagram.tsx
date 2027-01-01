@@ -102,8 +102,8 @@ export function Diagram({ canvas }: { canvas: Canvas }) {
         {title}
       </figcaption>
       <div role="img" aria-labelledby={`${id}-title`} aria-describedby={`${id}-text`}>
-        <Svg drawing={draw(canvas, 'narrow')} id={`${id}-n`} className="@min-[670px]:hidden" />
-        <Svg drawing={draw(canvas, 'wide')} id={`${id}-w`} className="hidden @min-[670px]:block" />
+        <Svg drawing={draw(canvas, 'narrow')} id={`${id}-n`} className="@min-[620px]:hidden" />
+        <Svg drawing={draw(canvas, 'wide')} id={`${id}-w`} className="hidden @min-[620px]:block" />
       </div>
       <p id={`${id}-text`} className="sr-only">
         {`${lines.join('. ')}.`}
