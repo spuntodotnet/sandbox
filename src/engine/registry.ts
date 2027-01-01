@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { SandboxError } from "./types"
 import { STATE } from "./config"
 import { stepSync } from "./trace"
-import type { RamKind, Resources } from "./types"
+import type { PendingUpdate, RamKind, Resources } from "./types"
 import type { StopReason } from "./oom"
 
 // ── Registry ────────────────────────────────────────────────────────────────
@@ -168,6 +168,26 @@ export type Build = {
    */
   usedAt?: string
 }
+/** What a box runs with that an `update` can change. */
+export type Settings = { size: string; resources?: Resources; env: Record<string, string> }
+/** What waits for a box's next cold boot: its size and resources as they will be, whole, and the variables that change (null: one that goes). */
+export type Change = { at: string; machine?: { size: string; resources?: Resources }; env?: Record<string, string | null> }
+/**
+ * Of a box that exists, what was asked of it since (update.ts). Beside its record, which an older engine shows whole in
+ * its `list`, and which is what the box runs with.
+ */
+export type Updates = {
+  /** The box's `createdAt`: a handle is used again, by a rebuild. */
+  of: string
+  /** For its next cold boot. */
+  pending?: Change
+  /** Its record holds new settings no boot went through with yet: those to go back to. */
+  trying?: { before: Settings; change: Change }
+  /** A restart under way, with what it takes along. `starts`: the box's when it began; `thenStop`: a stop came meanwhile. */
+  restart?: { starts: number; change?: Change; thenStop?: boolean }
+  /** Why the last one did not take. */
+  failed?: { at: string; reason: string; update?: PendingUpdate }
+}
 export type Registry = {
   vms: Record<string, Vm>
   templates: Record<string, Template>
@@ -175,6 +195,8 @@ export type Registry = {
   builds: Record<string, Build>
   /** Memory datasets to destroy once nothing maps their file any more (`destroyMem`). */
   memGraveyard?: string[]
+  /** By handle. An engine from before it keeps it as it is, and ignores it. */
+  updates?: Record<string, Updates>
 }
 
 export let registry: Registry | null = null

@@ -17,6 +17,7 @@ import { ensureHostNetwork, guardNet, netOf } from "./network"
 import { reg, save, serial } from "./registry"
 import { detached, step } from "./trace"
 import { finishStop, migrateLegacyMemory, sweepForks } from "./snapshots"
+import { resumeRestart } from "./update"
 import { EXITED, LAUNCH, settleDeadVms, settleIfDead, unitActive, unitOf } from "./vmm"
 import { exists } from "./zfs"
 
@@ -183,6 +184,8 @@ function setUpHost(): Promise<void> {
 async function resume() {
   for (const vm of Object.values(reg().vms)) {
     if (vm.state === "destroying") void removeVm(vm, vm.keepVolumes === true).catch((err) => console.error(`[firecracker] destroy ${vm.handle}:`, err))
+    // A restart is a stop to an engine from before it: first, or the box would stay down.
+    else if (resumeRestart(vm)) continue
     // The RAM may be half written: finishStop writes it again if the VMM is still there (paused).
     else if (vm.state === "stopping") void serial(vm.handle, () => finishStop(vm))
     else if (vm.state === "creating") {

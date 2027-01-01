@@ -191,7 +191,8 @@ export function committedMib(self: string): number {
  * `who`: what is starting, for the two settings above; a box that comes back or replaces one says `returns`.
  * Every refusal for memory starts with "not enough memory": a caller tells it by that from a full disk.
  */
-export type Who = { labels?: Record<string, string>; returns?: boolean }
+/** `frees`: it runs, and is stopped before it starts again (a restart): what it holds will be free. */
+export type Who = { labels?: Record<string, string>; returns?: boolean; frees?: boolean }
 export function assertMemoryRoom(size: string, key: string, memoryMib?: number, who: Who = {}) {
   return step("engine.memory_room", { "sandbox.size": size, "admission.key": key, ...(memoryMib != null ? { "sandbox.memory_mib": memoryMib } : {}) }, () => admit(size, key, memoryMib, who))
 }
@@ -205,7 +206,7 @@ async function admit(size: string, key: string, memoryMib: number | undefined, w
   const waits = tierOf(who) === "first" && !isInteractive(who)
   const reserve = waits ? admitReserveMib() * 1024 ** 2 : 0
   const pending = reserve ? growthNow(key, m.cgroup) : holding
-  const room = memoryRoom(m) - pending
+  const room = memoryRoom(m) - pending + (who.frees ? ramOf(m.cgroup, unitOf(key)) : 0)
   const own = admitMibFor(memMib) * 1024 ** 2
   const need = reserve ? own + reserve : waits || who.returns ? own : Math.max(own, admitFloorMib() * 1024 ** 2)
   const gb = (b: number) => (b / GIB).toFixed(1)

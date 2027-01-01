@@ -14,6 +14,7 @@ import { cleanShutdown, copyIn, readyTemplateOf, sameKernel, vmDir } from "./sna
 import { coldBoot, loadSnapshot, stopVmm } from "./vmm"
 import { destroyDataset, ds, exists, growTo, held, mkfs, waitDev } from "./zfs"
 import { annotate, mark, stepOf } from "./trace"
+import { forgetUpdates } from "./update"
 import { WORKSPACE, destroyVolumes, ensureVolume, tplPart, volumesToDestroy, volDataset, volParent } from "./volumes"
 
 // ── Creation ────────────────────────────────────────────────────────────────
@@ -273,7 +274,10 @@ export function removeVm(vm: Vm, keepVolumes: boolean): Promise<void> {
       for (const o of origins) await run("zfs", ["destroy", o]).catch(() => {})
       // A memory file from before the datasets.
       rmSync(vmDir(handle), { recursive: true, force: true })
-      if (reg().vms[handle] === vm) delete reg().vms[handle]
+      if (reg().vms[handle] === vm) {
+        forgetUpdates(vm)
+        delete reg().vms[handle]
+      }
     } catch (err) {
       vm.error = `destroy failed: ${err instanceof Error ? err.message : String(err)}`
       throw err

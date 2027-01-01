@@ -11,6 +11,7 @@ sbx exec hello -- uname -a
 sbx pause hello                          # RAM written, nothing runs, nothing is lost
 sbx resume hello                         # same processes, back in milliseconds
 sbx fork hello --name hello-2            # a second VM, same memory, same processes
+sbx update hello --size default -e A=1   # more memory, a variable: one restart, its files kept
 ```
 
 ```ts

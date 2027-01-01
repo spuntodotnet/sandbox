@@ -74,6 +74,24 @@ export const routes: Route[] = [
   ["POST", /^\/v1\/sandboxes\/([^/]+)\/pause$/, async ({ params, url }) => stopOrPause(params[0]!, "pause", wantWait(url))],
   [
     "POST",
+    /^\/v1\/sandboxes\/([^/]+)\/restart$/,
+    async ({ params, req, url }) => {
+      const t0 = performance.now()
+      const v = await svc.restart(params[0]!, await body(req), wantWait(url))
+      return { ...v, tookMs: Math.round(performance.now() - t0) }
+    },
+  ],
+  [
+    "POST",
+    /^\/v1\/sandboxes\/([^/]+)\/update$/,
+    async ({ params, req, url }) => {
+      const t0 = performance.now()
+      const v = await svc.update(params[0]!, await body(req), wantWait(url))
+      return { ...v, tookMs: Math.round(performance.now() - t0) }
+    },
+  ],
+  [
+    "POST",
     /^\/v1\/sandboxes\/([^/]+)\/fork$/,
     async ({ params, req, url }) => {
       const t0 = performance.now()
