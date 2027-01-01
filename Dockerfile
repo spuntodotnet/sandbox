@@ -7,6 +7,8 @@ WORKDIR /src/docs
 COPY docs/package.json docs/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY docs/ ./
+# the API reference is made of it, where the repository has it: one level up
+COPY openapi.yaml /src/openapi.yaml
 # `npm test` builds (vite build), then checks that build: the one the image serves
 RUN npx tsc --noEmit && npm test && npm prune --omit=dev --no-audit --no-fund
 
