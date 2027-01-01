@@ -7,6 +7,10 @@
 /* and the docs it draws for Boiler's `docsRoutes()` (components/docs-page.tsx). */
 @source './node_modules/@spunto/design-system/src/components/docs';
 @source './node_modules/@spunto/design-system/src/components/boiler';
+/* and its API reference (components/api-reference.tsx). */
+@source './node_modules/@spunto/design-system/src/components/developers';
+/* and the palette of its search (components/docs-search.tsx): without it, the results are there but hidden. */
+@source './node_modules/@spunto/design-system/src/components/command-palette.tsx';
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -78,6 +82,11 @@ html:has(dialog[open]) {
 .shiki {
   --padding-left: calc(var(--spacing) * 4);
   --padding-right: calc(var(--spacing) * 4);
+}
+/* the design system's tabs have a padding of their own */
+[data-slot='code-tabs'] .shiki {
+  --padding-left: 0px;
+  --padding-right: 0px;
 }
 .shiki code span {
   color: var(--shiki-light);

@@ -4,7 +4,7 @@
 // look) is not exported, and its page puts the whole tree in one section: the site draws its page (docs-page.tsx) with
 // the sections of the CMS, and this search, the same one.
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { FileTextIcon, HashIcon } from "lucide-react"
 
 import {
@@ -26,6 +26,7 @@ type Hit = { href: string; title: string; icon: string | null; excerpt: string; 
  */
 export function DocsSearch({ base, labels }: { base: string; labels: { search: string; placeholder: string; empty: string; results: string } }) {
   const [open, setOpen] = useState(false)
+  const trigger = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState("")
   const [hits, setHits] = useState<Hit[]>([])
   const [loading, setLoading] = useState(false)
@@ -55,10 +56,18 @@ export function DocsSearch({ base, labels }: { base: string; labels: { search: s
     }
   }, [base, query])
 
+  // The tree is drawn twice (the sidebar, the phone's drawer), this search with it: ⌘K opens one, the one in sight, else the first.
+  const toggle = (next: boolean) => {
+    const all = [...document.querySelectorAll("[data-docs-search]")]
+    if (!next || (all.find((e) => e.checkVisibility()) ?? all[0]) === trigger.current) setOpen(next)
+  }
+
   return (
     <>
-      <CommandPaletteTrigger onClick={() => setOpen(true)} className="w-full">{labels.search}</CommandPaletteTrigger>
-      <CommandPalette open={open} onOpenChange={setOpen} value={query} onValueChange={setQuery} filter={null} loading={loading} label={labels.search}>
+      <div ref={trigger} data-docs-search>
+        <CommandPaletteTrigger onClick={() => setOpen(true)} className="w-full">{labels.search}</CommandPaletteTrigger>
+      </div>
+      <CommandPalette open={open} onOpenChange={toggle} value={query} onValueChange={setQuery} filter={null} loading={loading} label={labels.search}>
         <CommandPaletteInput placeholder={labels.placeholder} escHint />
         <CommandPaletteList>
           <CommandPaletteEmpty>{query.trim() ? labels.empty : null}</CommandPaletteEmpty>

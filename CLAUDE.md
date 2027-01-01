@@ -73,6 +73,12 @@ key, a worker): `cd docs && CMS_API_KEY=… npm run docs:snapshot` rewrites it. 
 writes `docs/dist`, `npm test` builds then serves it as production does (`docs/lib/built-site.ts`) to check it.
 Server action: none; the client components are the RUM, the videos and `components/interactions.tsx` (the theme).
 
+The **API reference** (`/docs/api/reference`, a page per tag, under the CMS's « REST API » in the menu) is made of `openapi.yaml` at build time
+(`docs/vite.config.ts` parses it): `docs/lib/openapi.ts` its model and pages, `docs/lib/api-examples.ts` the curl and SDK calls (values from the
+spec's examples only: an operation whose JSON body has none shows no call; a method added to the SDK goes in its table),
+`docs/components/api-reference.tsx` the page, drawn by the design system's `ApiOperation`. To change what it says, change the spec. It is also in the
+search, the sitemap, `llms.txt`, as `.md`, and the spec as JSON on `/openapi.json`. `docs/lib/openapi.test.ts` typechecks every SDK call against `src/client`.
+
 A worker has **no KVM**: the daemon and boxes run on a throwaway GCP machine — `scripts/up.sh` then
 `scripts/try.sh` (above). gcloud is signed in by `scripts/start.sh` as `sandbox-e2e`, a service account that may
 only make, reach and delete machines and disks named `sbx-*` (its key: the project's secret

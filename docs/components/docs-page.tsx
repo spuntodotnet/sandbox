@@ -2,7 +2,8 @@ import { type DocNode, docSections, type DocsComponents } from '@spunto/boiler/d
 import { docsComponents } from '@spunto/design-system/boiler'
 import { DocsLayout, DocsNav, DocsPageHeader, DocsPager, DocsProse, DocsToc } from '@spunto/design-system/docs'
 import type { ComponentProps } from 'react'
-import { hrefOf } from '../lib/docs'
+import { DOCS_BASE, hrefOf } from '../lib/docs'
+import { referencePages } from '../lib/openapi'
 import { siteUrl } from '../lib/shared'
 import { ChapterVideo } from './chapter-video'
 import { DocsSearch } from './docs-search'
@@ -34,16 +35,26 @@ function Bookmark({ href, title }: { href: string; title: string }) {
 
 const SEARCH = { search: 'Search', placeholder: 'Search a page, a word…', empty: 'Nothing found.', results: 'Pages' }
 
-/** The tree in the sections the CMS gives the pages (Get started, Concepts…): the design system's page folds it into one. */
-function Navigation({ view, current }: { view: ComponentProps<DocsComponents['Page']>['view']; current?: string }) {
-  const item = (n: DocNode): ComponentProps<typeof DocsNav>['sections'][number]['items'][number] => ({
+/** The CMS's page the API reference is under, « REST API »; none when the tree has no page at /docs/api. */
+export const referenceParent = (tree: DocNode[]) => tree.find((n) => n.slug === 'api')
+
+/** The tree in the sections the CMS gives the pages (Get started, Concepts…): the design system's page folds it into one.
+    The API reference (lib/openapi.ts) goes under « REST API ». `current`: the address being read. */
+export function Navigation({ tree, current }: { tree: DocNode[]; current?: string }) {
+  type Item = ComponentProps<typeof DocsNav>['sections'][number]['items'][number]
+  const reference: Item[] = referencePages.map((p) => ({ label: p.title, href: p.path, active: p.path === current }))
+  const parent = referenceParent(tree)
+  const item = (n: DocNode): Item => ({
     label: n.title,
     href: hrefOf(n),
-    active: n.id === current,
-    items: n.children.map(item),
+    active: hrefOf(n) === current,
+    items: [...n.children.map(item), ...(n === parent ? reference : [])],
   })
-  const sections = docSections(view.docs.tree).map((s) => ({ title: s.title ?? undefined, items: s.nodes.map(item) }))
-  return <DocsNav label="Documentation" collapsible={false} counts={false} top={<DocsSearch base={view.base} labels={SEARCH} />} sections={sections} />
+  const sections = [
+    ...docSections(tree).map((s) => ({ title: s.title ?? undefined, items: s.nodes.map(item) })),
+    ...(parent ? [] : [{ title: 'API', items: reference }]),
+  ]
+  return <DocsNav label="Documentation" collapsible={false} counts={false} top={<DocsSearch base={DOCS_BASE} labels={SEARCH} />} sections={sections} />
 }
 
 /** The page: the design system's frame, with the sections in the sidebar, and what search engines and shares read of it
@@ -53,7 +64,7 @@ function Page({ view, body }: ComponentProps<DocsComponents['Page']>) {
   const link = (n: DocNode | null) => n && { label: n.title, href: hrefOf(n), kicker: docs.tree.find(function holds(t: DocNode): boolean { return t.id === n.id || t.children.some(holds) })?.section ?? undefined }
   const toc = view.headings.filter((h) => h.level <= 3).map((h) => ({ id: h.anchor, text: h.text, level: h.level }))
   return (
-    <DocsLayout drawerLabel={page?.title ?? 'Documentation'} nav={<Navigation view={view} current={page?.id} />} toc={toc.length > 1 ? <DocsToc headings={toc} label="On this page" /> : undefined}>
+    <DocsLayout drawerLabel={page?.title ?? 'Documentation'} nav={<Navigation tree={docs.tree} current={page ? hrefOf(page) : undefined} />} toc={toc.length > 1 ? <DocsToc headings={toc} label="On this page" /> : undefined}>
       {page && <OpenGraph path={hrefOf(page)} locale="en" image={SITE_IMAGE.en} />}
       <article>
         {page ? (
@@ -65,7 +76,7 @@ function Page({ view, body }: ComponentProps<DocsComponents['Page']>) {
               breadcrumbs={view.breadcrumbs.map((n) => ({ label: n.title, href: hrefOf(n) }))}
             />
             <DocsProse>{body}</DocsProse>
-            <DocsPager prev={link(view.prev)} next={link(view.next)} labels={{ previous: 'Previous', next: 'Next' }} />
+            <DocsPager prev={link(view.prev)} next={page.slug === 'api' ? { label: referencePages[0]!.title, href: referencePages[0]!.path } : link(view.next)} labels={{ previous: 'Previous', next: 'Next' }} />
           </>
         ) : (
           <div className="rounded-xl border border-dashed border-border px-6 py-12 text-center">

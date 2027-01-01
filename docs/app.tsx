@@ -1,13 +1,16 @@
 import { createApp } from '@spunto/boiler'
-import { docsRoutes } from '@spunto/boiler/docs'
+import { docsRoutes, searchDocs } from '@spunto/boiler/docs'
+import { ApiReferencePage } from './components/api-reference'
 import { components } from './components/docs-page'
 import { HomePage } from './components/home-page'
 import { Layout } from './components/layout'
 import { NotFoundPage } from './components/not-found'
 import { OgCard } from './components/og-card'
+import { referenceMarkdown } from './lib/api-markdown'
 import { DOCS_BASE, descriptionOf, docs, hrefOf, pagesOf } from './lib/docs'
 import { HOME } from './lib/home'
 import { markdownOf } from './lib/llms'
+import { document as openapi, referencePages, searchOperations } from './lib/openapi'
 import { server } from './lib/server'
 import { appName, homePath, locales, siteUrl } from './lib/shared'
 
@@ -27,6 +30,26 @@ for (const locale of locales)
 // dev server only.
 if (import.meta.env.DEV)
   for (const locale of locales) app.get(`/_og/${locale}`, (c) => c.render(<OgCard locale={locale} />, { title: 'Open Graph card' }))
+
+// The API reference, from openapi.yaml (lib/openapi.ts): /docs/api/reference, a page per tag under it, and the spec as
+// JSON (/openapi.yaml is lib/server.ts's).
+for (const page of referencePages)
+  app.get(page.path, async (c) =>
+    c.render(<ApiReferencePage page={page} docs={await docs.current()} />, { title: `${page.tag ? `${page.title} API` : page.title} — ${appName}`, description: page.description }),
+  )
+app.get('/openapi.json', (c) => c.json(openapi, 200, { 'access-control-allow-origin': '*', 'cache-control': 'no-cache' }))
+
+// The search of the docs (docsRoutes' own, below, for a page of results), its operations with its pages: a page named
+// by the search first, then the operations named by it, then what only speaks of it.
+app.get(`${DOCS_BASE}/_search`, async (c, next) => {
+  if (!c.req.header('accept')?.includes('application/json')) return next()
+  const query = c.req.query('q') ?? ''
+  const snapshot = await docs.current()
+  const pages = (snapshot ? searchDocs(snapshot, query, 8) : []).map((h) => ({ ...h, strong: !h.anchor && h.title.toLowerCase().includes(query.trim().toLowerCase()), href: `${hrefOf(h)}${h.anchor ? `#${h.anchor}` : ''}` }))
+  const operations = searchOperations(query)
+  const hits = [pages.filter((h) => h.strong), operations.filter((h) => h.strong), pages.filter((h) => !h.strong), operations.filter((h) => !h.strong)].flat()
+  return c.json({ hits: hits.slice(0, 16).map(({ strong: _, ...h }) => h) })
+})
 
 // The docs: /docs (the introduction), /docs/<slug>, their images (/docs/files/<id>) and their search (/docs/_search).
 app.route(
@@ -52,17 +75,23 @@ app.get('/llms.txt', async (c) => {
     section = p.section
     lines.push(`- [${p.title}](${siteUrl}/llms.mdx${hrefOf(p)}.md): ${descriptionOf(p)}`)
   }
+  lines.push('', '- **API reference**', ...referencePages.map((p) => `- [${p.title}](${siteUrl}/llms.mdx${p.path}.md): ${p.description}`))
   return c.text(`${lines.join('\n').trim()}\n`)
 })
 app.get('/llms-full.txt', async (c) => {
   const snapshot = await docs.current()
-  return c.text((snapshot ? pagesOf(snapshot) : []).map((p) => `# ${p.title} (${hrefOf(p)})\n\n${markdownOf(p, snapshot!)}\n`).join('\n\n'))
+  const pages = (snapshot ? pagesOf(snapshot) : []).map((p) => `# ${p.title} (${hrefOf(p)})\n\n${markdownOf(p, snapshot!)}\n`)
+  const reference = referencePages.map((p) => `# ${p.title} (${p.path})\n\n${referenceMarkdown(p)}\n`)
+  return c.text([...pages, ...reference].join('\n\n'))
 })
 app.get('/llms.mdx/:path{.+\\.md}', async (c) => {
   const snapshot = await docs.current()
   const url = `/${c.req.param('path').slice(0, -'.md'.length)}`
+  const markdown = { 'content-type': 'text/markdown; charset=utf-8' }
+  const reference = referencePages.find((p) => p.path === url)
+  if (reference) return c.body(`# ${reference.title} (${url})\n\n${referenceMarkdown(reference)}\n`, 200, markdown)
   const page = snapshot && pagesOf(snapshot).find((p) => hrefOf(p) === url)
-  return page ? c.body(`# ${page.title} (${url})\n\n${markdownOf(page, snapshot)}\n`, 200, { 'content-type': 'text/markdown; charset=utf-8' }) : c.notFound()
+  return page ? c.body(`# ${page.title} (${url})\n\n${markdownOf(page, snapshot)}\n`, 200, markdown) : c.notFound()
 })
 
 app.get('/robots.txt', (c) => c.text(`User-Agent: *\nAllow: /\n\nSitemap: ${siteUrl}/sitemap.xml\n`))
@@ -77,6 +106,7 @@ app.get('/sitemap.xml', async (c) => {
   const urls = [
     ...locales.map((l) => url(`${siteUrl}${homePath(l)}`, 1, [...homes, xDefault])),
     ...(snapshot ? pagesOf(snapshot) : []).map((p) => url(`${siteUrl}${hrefOf(p)}`, 0.8, [], p.updatedAt)),
+    ...referencePages.map((p) => url(`${siteUrl}${p.path}`, 0.8)),
   ]
   return c.body(
     `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n${urls.join('\n')}\n</urlset>\n`,
