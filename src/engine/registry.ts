@@ -64,7 +64,8 @@ export type Vm = {
   state: "creating" | "running" | "stopping" | "stopped" | "archived" | "destroying" | "error"
   /**
    * Of the `stopping` in progress (RFC 0039 § 20): `pause` writes the RAM (a start resumes it),
-   * `stop` shuts the guest down and drops it (a start boots). Absent: a pause (before § 20).
+   * `stop` shuts the guest down and drops it (a start boots) — a pause whose RAM could not be kept
+   * becomes one. Absent: a pause (before § 20).
    */
   stopKind?: "pause" | "stop"
   /** Of the destroy in progress: a rebuild keeps /workspace. */

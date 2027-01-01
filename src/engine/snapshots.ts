@@ -567,11 +567,17 @@ export async function finishStop(vm: Vm) {
     // RAM dropped on purpose: what the guest's page cache holds reaches the disk first. A paused
     // box is loaded once more for that (`cleanShutdown`).
     await cleanShutdown(vm)
-    vm.stoppedWhy = undefined
     vm.stopKind = undefined
     if (vm.state === "stopping") vm.state = "stopped"
     save()
     return
+  }
+  // Its RAM lost, it is a stop from then on: a start waits for its end, and a daemon that restarts shuts it down rather than pausing it again.
+  const notKept = (err: unknown) => {
+    if (vm.stopKind === "stop") return
+    vm.stopKind = "stop"
+    vm.stoppedWhy = `its memory could not be saved (${err instanceof Error ? err.message : err}): it was shut down cleanly, a start boots it`
+    save()
   }
   try {
     // Its RAM is saved, whole: a daemon before this one said so, and stopped before the end. Never said of a box that runs.
@@ -580,7 +586,17 @@ export async function finishStop(vm: Vm) {
       const went = await inTurn(vm.handle, async (waitedMs) => {
         // Before anything is awaited: a start that comes from now on finds it.
         const brake = new Brake(vm.handle)
-        if (await unitActive(vm.handle)) return saveRam(vm, waitedMs, brake).finally(() => brake.release())
+        if (await unitActive(vm.handle)) {
+          // Said while it still counts as being written: a start never finds it in between (`giveUpPause`).
+          try {
+            return await saveRam(vm, waitedMs, brake)
+          } catch (err) {
+            notKept(err)
+            throw err
+          } finally {
+            await brake.release()
+          }
+        }
         await brake.release()
         // A VMM already gone (OOM, crash): nothing to save, and its last RAM no longer matches the disk.
         const death = deathOf(vm.handle)
@@ -593,7 +609,7 @@ export async function finishStop(vm: Vm) {
     // The RAM is not kept (no room for it, a failed write or merge): a clean shutdown, so that the
     // disk has what the guest's page cache held — powered off, never a box whose disk lost writes.
     console.error(`[firecracker] pause ${vm.handle}: its RAM is not kept, shutting it down cleanly:`, err)
-    vm.stoppedWhy = `its memory could not be saved (${err instanceof Error ? err.message : err}): it was shut down cleanly, a start boots it`
+    notKept(err)
     await cleanShutdown(vm)
   }
   vm.stopKind = undefined

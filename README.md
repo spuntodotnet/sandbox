@@ -81,6 +81,9 @@ metadata service, on a test machine (ZFS 2.2.2, NVMe mirror, two other boxes wri
 | `200` | 2.1 s | 41 s |
 | `100` | 1.4 s | 76 s |
 
+With it set, a start refused for lack of memory does not let a second pause go at once; only one that waited 10 minutes
+goes beside another.
+
 Each pause says in the journal what it wrote, how fast, and how long it waited for its turn. A box started while its memory
 is being written is let go at once: the rest of its pause goes at full speed, which its neighbours feel. A copy of a running
 box (`fork`, `snapshot`) is not bounded. Nothing to install: the first step is held by the box's cgroup (`io.max`: a plain

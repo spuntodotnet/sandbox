@@ -1,3 +1,4 @@
+import { pauseWriteRate } from "./throttle"
 import { mark, step } from "./trace"
 
 // ── One pause at a time ─────────────────────────────────────────────────────
@@ -12,8 +13,11 @@ import { mark, step } from "./trace"
 
 /** A pause that waited this long goes, whatever is being written. */
 export const PAUSE_WAIT_MAX_MS = 10 * 60_000
-/** At once, when a start is refused for lack of memory: the RAM of the boxes that wait is what it needs. */
-const HURRIED_MAX = 2
+/**
+ * At once, when a start is refused for lack of memory: the RAM of the boxes that wait is what it needs. One, as ever, with
+ * `SPUNTO_FC_PAUSE_WRITE_MB_S` set: two writing together is what that setting is there to spare the neighbours.
+ */
+const hurriedMax = () => (pauseWriteRate() ? 1 : 2)
 
 type Turn = { handle: string; since: number; timer?: NodeJS.Timeout; go: (granted: boolean) => void }
 const waiting: Turn[] = []
@@ -69,11 +73,11 @@ export function leave(handle: string) {
   for (const t of waiting.filter((t) => t.handle === handle)) take(t, false)
 }
 
-/** A start was refused for lack of memory: the next pause goes now, two at once at most. What the refusal says of it, if any waits. */
+/** A start was refused for lack of memory: the next pause goes now, two at once at most, none sooner when their writes are bounded (`hurriedMax`). What the refusal says of it, if any waits. */
 export function hurry(): string {
   const n = waiting.length
   if (!n) return ""
-  const goes = writing.size < HURRIED_MAX
+  const goes = writing.size < hurriedMax()
   if (goes) take(waiting[0]!, true)
   return ` — ${n} pause${n > 1 ? "s" : ""} waiting to free theirs, ${goes ? "the next one goes now" : `${writing.size} being written already`}`
 }

@@ -219,7 +219,7 @@ async function admit(size: string, key: string, memoryMib: number | undefined, w
     return void held.push({ bytes: own, until: Date.now() + ADMIT_HOLD_MS, key, mib: memMib })
   }
   // The caller gets the reason, and may only wait: without this line the machine keeps no trace of it. The next
-  // pause in the queue no longer waits (`hurry`): its box's RAM is what is missing.
+  // pause in the queue may no longer wait (`hurry`): its box's RAM is what is missing.
   const refused = (why: string) => {
     const kind = JSON.stringify(who.labels?.["cloud.kind"] ?? "none")
     console.warn(`[firecracker] ${key} refused (kind ${kind}${isInteractive(who) ? ", interactive" : ""}, ${memMib} MB of RAM, reserve ${reserve ? "counted" : "not counted"}): ${why}${hurry()}`)

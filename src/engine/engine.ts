@@ -256,6 +256,7 @@ export const engine: Engine = {
       if (vm.state !== "running" && !paused) return {}
       vm.state = "stopping"
       vm.stopKind = "stop"
+      vm.stoppedWhy = undefined
       save()
       return finishLater(vm, "sandbox.stop")
     })

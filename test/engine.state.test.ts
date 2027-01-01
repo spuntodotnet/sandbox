@@ -647,6 +647,21 @@ describe("Firecracker backend — one pause at a time", () => {
     await until(() => of(3).state === "stopped")
   })
 
+  it("with its writes bounded, a refused start lets no second pause go: its line only says how many wait", async () => {
+    process.env.SPUNTO_FC_PAUSE_WRITE_MB_S = "120"
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const open = await oneWriting(box(1), box(2), box(4, { state: "stopped" }))
+    await fc.pause({ handle: "sbx-q2" })
+    host.active.delete("spunto-fc-sbx-q4")
+    host.slice = { max: 8 * 1024 ** 3, current: 8 * 1024 ** 3 }
+    await expect(fc.start({ handle: "sbx-q4" })).rejects.toThrow(/^not enough memory/)
+    expect(warn.mock.calls.flat().join("\n")).toMatch(/sbx-q4 refused .* — 1 pause waiting to free theirs, 1 being written already$/m)
+    await new Promise((r) => setTimeout(r, 30))
+    expect([of(2).state, pauses()]).toEqual(["stopping", 1])
+    open()
+    await until(() => of(2).state === "stopped")
+  })
+
   it("the pool panic holds a box that waits, as any that runs", async () => {
     const { poolPanic } = await import("../src/engine/panic")
     vi.spyOn(console, "warn").mockImplementation(() => {})
@@ -687,6 +702,51 @@ describe("Firecracker backend — one pause at a time", () => {
     expect(of(2).stoppedWhy).toMatch(/could not be saved/)
     const seen = host.commands.filter((c) => c.includes("IOWriteBandwidthMax") || c.includes("Resumed"))
     expect(seen.map((c) => c.replace(/.*IOWriteBandwidthMax=/, ""))).toEqual([`${STATE}/scratch 120000000`, "", "api PATCH /vm Resumed"])
+  })
+
+  it("a pause whose RAM could not be kept is a stop from then on: a start waits for it, then boots; a daemon that restarts shuts it down, and says why", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const log = vi.spyOn(console, "log").mockImplementation(() => {})
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const open = await oneWriting(box(1))
+    open()
+    await until(() => of(1).state === "stopped")
+    await fc.start({ handle: "sbx-q1" })
+    let down!: () => void
+    const gate = new Promise<void>((r) => (down = r))
+    let shutting = 0
+    host.onApi = (_vmm, path) => (path === "/actions" ? (shutting++, gate) : undefined)
+    host.apiFailing = /snapshot\/create/
+    host.api.length = 0
+    await fc.pause({ handle: "sbx-q1" })
+    await until(() => shutting === 1)
+    host.apiFailing = null
+    expect(of(1)).toMatchObject({ state: "stopping", stopKind: "stop", stoppedWhy: expect.stringMatching(/could not be saved/) })
+    expect(await fc.describe({ handle: "sbx-q1" })).toMatchObject({ state: "stopped", transition: "stopping" })
+    const before = registry()
+    const start = fc.start({ handle: "sbx-q1" })
+    await new Promise((r) => setTimeout(r, 30))
+    expect([of(1).state, boots(), loads()]).toEqual(["stopping", 0, 0])
+    host.onApi = null
+    down()
+    await start
+    expect(of(1)).toMatchObject({ state: "running" })
+    expect([of(1).stoppedWhy, of(1).stopKind, boots(), loads()]).toEqual([undefined, undefined, 1, 0])
+    expect([...log.mock.calls, ...warn.mock.calls].flat().join("\n")).not.toMatch(/given up|ended without being asked/)
+    // The daemon ended during that shutdown instead.
+    writeFileSync(join(STATE, "registry.json"), JSON.stringify(before))
+    host.active.add("spunto-fc-sbx-q1")
+    host.api.length = 0
+    _test.restart()
+    await ensureHost()
+    await until(() => of(1).state === "stopped")
+    expect([pauses(), host.api.filter((c) => c.body?.action_type === "SendCtrlAltDel").length]).toEqual([0, 1])
+    expect(await fc.describe({ handle: "sbx-q1" })).toMatchObject({ state: "stopped", ram: "none", detail: expect.stringMatching(/could not be saved/) })
+    // A stop asked for has no such reason left.
+    await fc.start({ handle: "sbx-q1" })
+    await fc.stop({ handle: "sbx-q1" })
+    await until(() => of(1).state === "stopped")
+    expect(of(1).stoppedWhy).toBeUndefined()
   })
 
   it("a start while its RAM is written: no longer held back, neither this step nor the next; the one behind it gains nothing", async () => {

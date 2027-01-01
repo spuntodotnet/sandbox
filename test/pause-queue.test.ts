@@ -90,4 +90,21 @@ describe("one pause at a time", () => {
     await Promise.all(all.map((p) => p.done))
     expect(log).toEqual(["a", "b", "c", "d"])
   })
+
+  it("with their writes bounded, a refusal says how many wait and lets none go", async () => {
+    process.env.SPUNTO_FC_PAUSE_WRITE_MB_S = "100"
+    try {
+      const log: string[] = []
+      const all = ["a", "b", "c"].map((h) => pause(h, log))
+      await settle()
+      expect(hurry()).toBe(" — 2 pauses waiting to free theirs, 1 being written already")
+      await settle()
+      expect(log).toEqual(["a"])
+      all.forEach((p) => p.end())
+      await Promise.all(all.map((p) => p.done))
+      expect(log).toEqual(["a", "b", "c"])
+    } finally {
+      delete process.env.SPUNTO_FC_PAUSE_WRITE_MB_S
+    }
+  })
 })

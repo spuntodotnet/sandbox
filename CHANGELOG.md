@@ -8,8 +8,9 @@
   - A box that waits for its turn still runs. A start gives it back at once, as it was, never paused; a stop or a destroy
     does not wait either. No pause waits more than 10 minutes.
   - A start asked for while the box's memory is being written lifts that bound for the rest of its pause.
-  - A start refused for lack of memory lets the next pause go at once, two at a time at most; its line in the journal says
-    how many were waiting.
+  - A start refused for lack of memory says in its journal line how many pauses were waiting. Without that bound, it also
+    lets the next one go at once, two at a time at most.
+  - A start asked for while a box whose memory could not be saved is shutting down waits for that, then boots it.
   - The journal says how much each pause wrote, how fast, and how long it waited, at the end of its `… snapshot in … ms` line.
 
 ## 0.8.7
