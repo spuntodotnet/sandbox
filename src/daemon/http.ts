@@ -49,13 +49,14 @@ async function body<T = any>(req: IncomingMessage, max = 8 * 1024 * 1024): Promi
 
 const wantWait = (url: URL) => url.searchParams.get("wait") !== "false"
 
-const routes: Route[] = [
+/** Exported, as `ATTACH`, for test/openapi.test.ts: what openapi.yaml must say. */
+export const routes: Route[] = [
   ["GET", /^\/v1\/health$/, async () => ({ ok: true, version: DAEMON_VERSION, agent: loadAgent()?.version ?? null })],
   ["GET", /^\/v1\/host$/, async () => ({ version: DAEMON_VERSION, agent: loadAgent()?.version ?? null, ...(await firecrackerHostInfo()) })],
   ["GET", /^\/v1\/sizes$/, async () => engine.sizes()],
 
   ["GET", /^\/v1\/sandboxes$/, async () => svc.list()],
-  ["POST", /^\/v1\/sandboxes$/, async ({ req }) => svc.create(await body(req))],
+  ["POST", /^\/v1\/sandboxes$/, async ({ req, url }) => svc.create({ ...(await body(req)), ...(wantWait(url) ? {} : { wait: false }) })],
   ["GET", /^\/v1\/sandboxes\/([^/]+)$/, async ({ params }) => svc.view(svc.find(params[0]!))],
   ["DELETE", /^\/v1\/sandboxes\/([^/]+)$/, async ({ params }) => (await svc.destroy(params[0]!), { ok: true })],
   [
@@ -272,6 +273,9 @@ function authorized(req: IncomingMessage, tcp: boolean) {
   return API_TOKEN !== "" && a.length === b.length && timingSafeEqual(a, b)
 }
 
+/** The one upgrade (`POST`), beside `routes`. */
+export const ATTACH = /^\/v1\/sandboxes\/([^/]+)\/attach$/
+
 export function server(opts: { tcp: boolean }) {
   const srv = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://sbx")
@@ -303,7 +307,7 @@ export function server(opts: { tcp: boolean }) {
   })
   srv.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url ?? "/", "http://sbx")
-    const m = /^\/v1\/sandboxes\/([^/]+)\/attach$/.exec(url.pathname)
+    const m = ATTACH.exec(url.pathname)
     if (!authorized(req, opts.tcp)) return socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n")
     if (!m || req.method !== "POST" || !/^sbx-agent\//i.test(req.headers.upgrade ?? "")) return socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
     let id: string

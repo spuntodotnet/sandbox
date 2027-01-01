@@ -1,4 +1,4 @@
-// What the site serves besides pages (it was nginx's, docs/nginx.conf): the installer, the health check, and the RUM's
+// What the site serves besides pages (it was nginx's, docs/nginx.conf): the installer, the API's spec, the health check, and the RUM's
 // two routes — its configuration, and the relay to Spunto Cloud's gate.
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -8,15 +8,20 @@ export const server = new Hono()
 
 server.get('/healthz', (c) => c.text('ok\n'))
 
-// `curl -fsSL https://sandbox.spunto.net/install.sh | sudo sh` — the repository's install.sh, as it is (copied next to
-// the app in the image, one level up in the repository).
-server.get('/install.sh', async (c) => {
-  for (const file of [path.resolve('install.sh'), path.resolve('../install.sh')]) {
-    const body = await readFile(file, 'utf8').catch(() => null)
-    if (body !== null) return c.body(body, 200, { 'content-type': 'text/x-shellscript; charset=utf-8', 'cache-control': 'no-cache' })
-  }
-  return c.text('install.sh: not found\n', 404)
-})
+// A file of the repository's root, as it is (copied next to the app in the image, one level up in the repository).
+const rootFile = (name: string, headers: Record<string, string>) =>
+  server.get(`/${name}`, async (c) => {
+    for (const file of [path.resolve(name), path.resolve('..', name)]) {
+      const body = await readFile(file, 'utf8').catch(() => null)
+      if (body !== null) return c.body(body, 200, { 'cache-control': 'no-cache', ...headers })
+    }
+    return c.text(`${name}: not found\n`, 404)
+  })
+
+// `curl -fsSL https://sandbox.spunto.net/install.sh | sudo sh`
+rootFile('install.sh', { 'content-type': 'text/x-shellscript; charset=utf-8' })
+// The API's spec, for a code generator or a viewer (in a browser, from another site: hence the origin)
+rootFile('openapi.yaml', { 'content-type': 'application/yaml; charset=utf-8', 'access-control-allow-origin': '*' })
 
 // The RUM (lib/rum.ts), to Spunto Cloud's observability. The console sets SPUNTO_RUM_* in the service; without them
 // (locally, on a worker) /o2/config answers 204 and nothing is sent.
