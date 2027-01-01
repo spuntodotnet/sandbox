@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.8
 
 - **A pause can be kept from freezing the other boxes for seconds: one at a time, its writes bounded.** A pause writes the box's memory twice on the disks all
   the boxes share, and ZFS kept their reads waiting: no network, no answer from the metadata service meanwhile. Pauses
