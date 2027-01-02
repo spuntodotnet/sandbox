@@ -1,12 +1,12 @@
 import { createHash, type Hash } from "node:crypto"
-import dns from "node:dns"
 import http from "node:http"
 import https from "node:https"
-import type { LookupFunction, Socket } from "node:net"
+import type { Socket } from "node:net"
 import { Readable, Transform, Writable, type TransformCallback } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import zlib from "node:zlib"
 import { MAX_ERROR_BODY, codeOf, passing, upload, type Again, type Put, type Uploaded } from "./artifact"
+import { SILENCE_MS, way } from "./bucket-address"
 import { SandboxError, type ImportSource, type WriteTarget } from "./types"
 
 // ── A disk's bytes, to a bucket and back ────────────────────────────────────
@@ -98,9 +98,6 @@ export class Pacer extends Transform {
   }
 }
 
-/** A bucket that says nothing for that long has gone. */
-const SILENCE_MS = 5 * 60_000
-
 /** How long a part may stand still before it is sent again. */
 export type Patience = {
   /** Before the connection takes its first byte: a name to resolve, a connection to open, TLS. */
@@ -147,25 +144,6 @@ type Attempt = {
 const mb = (n: number) => (n / 1e6).toFixed(1)
 const howFar = (a: Attempt) => `; ${mb(a.given)} of ${mb(a.total)} MB given to the kernel in ${((performance.now() - a.t0) / 1000).toFixed(1)} s`
 const where = (a?: Attempt) => (a?.ip ? `${a.ip} (IPv${a.family}), ${a.reused ? "reused" : "new"} connection` : "not connected")
-
-/**
- * The addresses of a bucket: those in IPv4 alone when it has some, those in IPv6 otherwise. Large uploads over IPv6 were seen to stall
- * where IPv4 never did. No « IPv4 first »: Node turns to the next address when one has not answered within 250 ms.
- */
-export const inIPv4: LookupFunction = (host, o, cb) =>
-  dns.lookup(host, { ...o, all: true }, (err, found) => {
-    if (err) return cb(err, [])
-    const four = found.filter((a) => a.family === 4)
-    const kept = four.length ? four : found
-    if (!kept.length) cb(Object.assign(new Error("no address"), { code: "ENOTFOUND" }), [])
-    else if (o.all) cb(null, kept)
-    else cb(null, kept[0]!.address, kept[0]!.family)
-  })
-// Not Node's own, whose connections may be anyone's, in IPv6. As it does, they drop one nobody used for 5 s.
-const KEPT = { keepAlive: true, timeout: 5_000, lookup: inIPv4 }
-const agents = { "http:": new http.Agent(KEPT), "https:": new https.Agent(KEPT) }
-/** What a request to this address is made with. `fresh`: a connection of its own, kept for nobody. */
-const way = (url: URL, fresh = false) => ({ lookup: inIPv4, agent: fresh ? (false as const) : agents[url.protocol as keyof typeof agents] })
 
 /**
  * By `node:http`, which follows no redirection, and writes the chunks as they are: `fetch` copies a body twice, and a part may be
@@ -241,18 +219,10 @@ function put(at: string, body: Buffer[], headers: Record<string, string> | undef
   })
 }
 
-export type Sent = Uploaded & { sha256: string }
+type Sending = { signal: AbortSignal; /** A line for the journal, for each attempt at a part that failed. */ onFailed?: (line: string) => void; patience?: Partial<Patience> }
 
-/**
- * `source` compressed into one object. `ended`: resolves once what makes `source` ended well. Waited for before the
- * object is finished: a `zfs send` that fails half-way ends its stream just like one that is done.
- */
-export async function sendObject(
-  source: Readable,
-  ended: Promise<void>,
-  target: WriteTarget,
-  opts: { mbPerS: number; signal: AbortSignal; onBytes?: (n: number) => void; /** A line for the journal, for each attempt at a part that failed. */ onFailed?: (line: string) => void; patience?: Partial<Patience> },
-): Promise<Sent> {
+/** How `upload` sends one object: a part that stands still is noticed, and sent again by a new connection. */
+export function sender(target: WriteTarget, opts: Sending): { send: Put; again: Again } {
   const { signal } = opts
   const patience = { ...PATIENCE, ...opts.patience }
   // A resumable object is not sent again: what may still come is waited for.
@@ -260,22 +230,6 @@ export async function sendObject(
     target.kind !== "multipart" ? { openMs: SILENCE_MS, stallMs: SILENCE_MS, answerMs: SILENCE_MS }
     : attempt > patience.quickAttempts ? { openMs: patience.openMs, stallMs: patience.slowStallMs, answerMs: patience.slowAnswerMs }
     : patience
-  const hash = createHash("sha256")
-  let up: Uploaded | undefined
-  let why: unknown
-  // Nobody reads it any more: what writes it ends, and so does the wait for its next bytes below.
-  const drop = () => void source.destroy()
-  signal.addEventListener("abort", drop, { once: true })
-  const whole = async function* () {
-    for await (const c of source) yield c as Buffer
-    await ended
-  }
-  const hashed = async function* (from: AsyncIterable<Buffer>) {
-    for await (const c of from) {
-      hash.update(c)
-      yield c
-    }
-  }
   let last: Attempt | undefined
   /** Since when the bucket cannot be reached at all. */
   let away: number | undefined
@@ -302,6 +256,39 @@ export async function sendObject(
       return wait !== undefined && now - away + wait <= patience.unreachableMs ? wait : undefined
     },
     failed: (part, err, wait) => opts.onFailed?.(`${part}: ${said(err)}; ${where(last)}; ${wait === undefined ? "given up" : `sent again in ${wait / 1000} s`}`),
+  }
+  return { send, again }
+}
+
+export type Sent = Uploaded & { sha256: string }
+
+/**
+ * `source` compressed into one object. `ended`: resolves once what makes `source` ended well. Waited for before the
+ * object is finished: a `zfs send` that fails half-way ends its stream just like one that is done.
+ */
+export async function sendObject(
+  source: Readable,
+  ended: Promise<void>,
+  target: WriteTarget,
+  opts: Sending & { mbPerS: number; onBytes?: (n: number) => void },
+): Promise<Sent> {
+  const { signal } = opts
+  const { send, again } = sender(target, opts)
+  const hash = createHash("sha256")
+  let up: Uploaded | undefined
+  let why: unknown
+  // Nobody reads it any more: what writes it ends, and so does the wait for its next bytes below.
+  const drop = () => void source.destroy()
+  signal.addEventListener("abort", drop, { once: true })
+  const whole = async function* () {
+    for await (const c of source) yield c as Buffer
+    await ended
+  }
+  const hashed = async function* (from: AsyncIterable<Buffer>) {
+    for await (const c of from) {
+      hash.update(c)
+      yield c
+    }
   }
   try {
     await pipeline(
