@@ -93,10 +93,13 @@ export function readBuildLog(ref: string, complete: boolean) {
 export function exited(child: ChildProcess, what: string): Promise<void> {
   let err = ""
   child.stderr?.on("data", (c: Buffer) => (err = (err + c.toString()).slice(-2000)))
-  return new Promise((resolve, reject) => {
+  const done = new Promise<void>((resolve, reject) => {
     child.on("error", reject)
     child.on("close", (code) => (code === 0 ? resolve() : reject(new SandboxError(`${what} exited with ${code}: ${err.trim()}`))))
   })
+  // Awaited only once the transfer is over: a child gone before would be an unhandled rejection, which takes the whole daemon down.
+  done.catch(() => {})
+  return done
 }
 
 /** Exports to the org's bucket in flight or done (RFC 0041 § 4.3), by build ref. Lost with a restart: the platform asks again. */

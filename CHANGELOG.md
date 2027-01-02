@@ -7,6 +7,9 @@
   fork), and a `restart` or an `update` could answer 200 for a sandbox already `stopped`.
   - Stopped or paused by someone during a `restart` or an `update`: 200 and `state` `stopped`, before its agent answers too.
   - Its agent alone missing, its kernel alive: waited for as before.
+- **A host command that dies early no longer stops the daemon.** One gone before it read its input (the probe of a sandbox's
+  agent), or a `zfs receive` or `zfs send` that failed while a build was still moving from or to its bucket: an error nobody
+  listened to ended the process. It is now that command's failure alone.
 
 ## 0.8.9
 

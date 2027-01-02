@@ -39,7 +39,7 @@ vi.mock("node:child_process", async (original) => {
     else if (line.startsWith("zfs get") && args.includes("available")) out = `${host.poolGb * 1024 ** 3}\n`
     else if (line.startsWith("zfs get")) out = `${10 * 1024 ** 3}\n`
     setImmediate(() => cb(err, out, err?.message ?? ""))
-    return { stdin: { end() {} } }
+    return { stdin: { on() {}, end() {} } }
   }
   // `nsenter … nc`: the way to a box's agent, here an agent of a few lines.
   const spawn = () => {

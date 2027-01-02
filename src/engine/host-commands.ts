@@ -31,7 +31,10 @@ function exec(cmd: string, args: string[], opts: RunOptions): Promise<string> {
       if (err) reject(new SandboxError(`${cmd} ${args.join(" ")}: ${(stderr || err.message).trim().slice(-2000)}`))
       else resolve(stdout)
     })
-    if (opts.input !== undefined) child.stdin?.end(opts.input)
+    if (opts.input === undefined) return
+    // A command gone before it read its input: EPIPE, which unheard would take the whole daemon down. Its exit code says what happened.
+    child.stdin?.on("error", () => {})
+    child.stdin?.end(opts.input)
   })
 }
 export const sh = (script: string, timeoutMs?: number) => run("bash", ["-o", "pipefail", "-ec", script], { timeoutMs })
