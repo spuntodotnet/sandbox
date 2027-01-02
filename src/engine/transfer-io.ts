@@ -140,10 +140,15 @@ function put(at: string, body: Buffer[], headers: Record<string, string> | undef
         resolve(new Response(status === 204 || status === 304 ? null : Buffer.concat(kept), { status, headers: h }))
       })().catch(reject)
     })
+    // One listener each for the whole request: a part waits hundreds of times.
+    let wake = () => {}
+    req.on("drain", () => wake())
+    req.on("close", () => wake())
     void (async () => {
       for (const c of body) {
         if (answered || req.destroyed) return
-        if (!req.write(c)) await new Promise<void>((r) => (req.once("drain", r), req.once("close", r)))
+        // Not destroyed here: its "close" is still to come, and ends the wait if "drain" never does.
+        if (!req.write(c) && !req.destroyed) await new Promise<void>((r) => (wake = r))
       }
       req.end()
     })()
