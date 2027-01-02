@@ -67,22 +67,55 @@ export async function list(): Promise<SandboxView[]> {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-/** Until the box runs and its agent answers — or it fails, saying why; or the engine holds it paused (`frozen`). */
-export async function waitRunning(r: SandboxRecord, timeoutMs = CREATE_TIMEOUT_MS): Promise<SandboxView> {
+/** How often a box whose agent is waited for is looked at: it may have died, and no agent will answer then. */
+const LOOK_MS = 1_000
+/**
+ * Its VMM is gone and nobody asked for that: an error, which says why. A kill is an `error` already; a guest's kernel that ends is
+ * a clean exit, `stopped` as after a stop, and so is a kill whose record is not written yet: only `detail` tells them apart
+ * (`settleIfDead`'s words, pinned by test/update.test.ts).
+ */
+function assertAlive(r: SandboxRecord, d: Description) {
+  if (d.state === "error" || (d.state === "stopped" && d.detail?.includes("ended without being asked to"))) throw new SandboxError(`${r.name}: ${d.detail ?? "failed"}`)
+}
+
+/**
+ * Until the box runs and its agent answers — or it fails, saying why; or the engine holds it paused (`frozen`). `orStopped`:
+ * or someone stops or pauses it meanwhile, which is then its answer.
+ */
+export async function waitRunning(r: SandboxRecord, timeoutMs = CREATE_TIMEOUT_MS, orStopped = false): Promise<SandboxView> {
   const end = Date.now() + timeoutMs
   const handle = handleOf(r.id)
   for (;;) {
     const d = await engine.describe({ handle })
-    if (d.state === "error") throw new SandboxError(`${r.name}: ${d.detail ?? "failed"}`)
+    assertAlive(r, d)
     if (d.state === "missing") throw new SandboxError(`${r.name} is gone`, "not_found")
     // Held paused by the engine: no agent answers until it resumes on its own. The answer says so, now.
     if (d.frozen) return view(r)
     if (d.state === "running") break
+    if (orStopped && d.state === "stopped") return waitSettled(r)
     if (Date.now() > end) throw new SandboxError(`${r.name} is still ${d.state} (${d.detail ?? ""}) after ${Math.round(timeoutMs / 1000)} s`)
     await sleep(d.state === "creating" ? 250 : 100)
   }
-  await waitAgent(handle, r.id, Math.max(5_000, end - Date.now()))
-  return view(r)
+  const over = new AbortController()
+  const down = async () => {
+    while (!over.signal.aborted) {
+      await sleep(LOOK_MS)
+      if (over.signal.aborted) return
+      const d = await engine.describe({ handle })
+      assertAlive(r, d)
+      if (orStopped && d.state === "stopped") return "stopped" as const
+    }
+  }
+  let first: unknown
+  try {
+    first = await Promise.race([waitAgent(handle, r.id, Math.max(5_000, end - Date.now()), over.signal), down()])
+  } finally {
+    over.abort()
+  }
+  const v = first === "stopped" ? await waitSettled(r) : await view(r)
+  // Dead since its agent answered.
+  assertAlive(r, v)
+  return v
 }
 
 /** Until a stop or a pause is done (its RAM written): `describe` has no `transition` any more. */
@@ -102,7 +135,7 @@ async function waitRestarted(r: SandboxRecord): Promise<SandboxView> {
   // Answered once it can be used again, as when it took.
   if (failed && v.state === "running") await waitRunning(r, 120_000).catch(() => {})
   if (failed) throw new SandboxError(`${r.name} did not ${failed.update ? "start with its new settings" : "restart"}: ${failed.reason}${v.state === "running" ? " — it runs with those it had" : ""}`)
-  return v.state === "stopped" && !v.transition ? v : waitRunning(r, 120_000)
+  return waitRunning(r, 120_000, true)
 }
 
 /** `apply`: `restart` unless said otherwise. */

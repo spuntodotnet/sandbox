@@ -531,6 +531,23 @@ describe("restart", () => {
     expect(host.boots.map((b) => b.env.includes("A='x'"))).toEqual([false, true])
   })
 
+  it("dead on its own once back, its guest gone or its record not written: said in the words the daemon looks for, never after a stop", async () => {
+    box()
+    await fc.restart({ handle })
+    expect((await settled()).state).toBe("running")
+    host.active.delete(unit)
+    expect(await desc()).toMatchObject({ state: "stopped", detail: expect.stringContaining("ended without being asked to") })
+    for (const halfway of [false, true]) {
+      box()
+      await fc.restart({ handle })
+      if (!halfway) await settled()
+      await fc.stop({ handle })
+      const d = await settled()
+      expect(d.state).toBe("stopped")
+      expect(d.detail).not.toContain("without being asked")
+    }
+  })
+
   it("a stop that comes meanwhile wins: stopped, and what was asked waits", async () => {
     box()
     let open!: () => void
