@@ -77,7 +77,7 @@ it("says so when the bucket goes away half-way, and does not wait for it", async
     for await (const c of req) if ((n += (c as Buffer).length) > 1024 ** 2) break
     socket.destroy()
   }
-  await expect(send()).rejects.toThrow(/^no answer from the bucket for the upload \((ECONNRESET|EPIPE)\)$/)
+  await expect(send()).rejects.toThrow(/^no answer from the bucket for the upload \((ECONNRESET|EPIPE)\); \d+\.\d of 12\.6 MB left the daemon in \d+\.\d s$/)
   // The error comes first, then the "close" that ends a wait for "drain".
   const { req } = made[0]!
   await vi.waitFor(() => expect({ destroyed: req.destroyed, closed: req.closed }).toEqual({ destroyed: true, closed: true }))

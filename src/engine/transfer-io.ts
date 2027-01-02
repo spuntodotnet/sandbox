@@ -1,10 +1,12 @@
 import { createHash, type Hash } from "node:crypto"
+import dns from "node:dns"
 import http from "node:http"
 import https from "node:https"
+import type { LookupFunction, Socket } from "node:net"
 import { Readable, Transform, Writable, type TransformCallback } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import zlib from "node:zlib"
-import { upload, type Put, type Uploaded } from "./artifact"
+import { upload, type Again, type Put, type Uploaded } from "./artifact"
 import { SandboxError, type ImportSource, type WriteTarget } from "./types"
 
 // ── A disk's bytes, to a bucket and back ────────────────────────────────────
@@ -59,7 +61,7 @@ export function checkHeaders(headers: unknown, what: string): Record<string, str
 
 const MAX_ERROR_BODY = 64 * 1024
 /** S3's `<Code>` in the first bytes of a refusal; nothing else of it is kept. */
-async function codeOf(body: AsyncIterable<Uint8Array> | null): Promise<string> {
+async function codeOf(body: AsyncIterable<Uint8Array> | null): Promise<string | undefined> {
   let text = ""
   try {
     if (body)
@@ -70,20 +72,25 @@ async function codeOf(body: AsyncIterable<Uint8Array> | null): Promise<string> {
   } catch {
     // Cut short: the status is enough.
   }
-  const code = /<Code>([A-Za-z0-9.]{1,64})<\/Code>/.exec(text)?.[1]
-  return code ? ` (${code})` : ""
+  return /<Code>([A-Za-z0-9.]{1,64})<\/Code>/.exec(text)?.[1]
 }
-const refusal = (what: string, status: number, code: string) =>
+/**
+ * Worth trying again. S3 says with a 400 that the connection went quiet (`RequestTimeout`), the only code of a 4xx that the AWS SDKs
+ * all try again as it is: the others want another signature, or another request.
+ */
+const passing = (status: number, code?: string) => status >= 500 || status === 408 || status === 429 || code === "RequestTimeout"
+const refusal = (what: string, status: number, code: string | undefined, more = "") =>
   new TransferError(
-    `the bucket refused ${what}: HTTP ${status}${code}${status === 401 || status === 403 ? ", the signed address has expired or does not allow it" : status >= 300 && status < 400 ? ", a redirection, which is not followed" : ""}`,
-    status < 500 && status !== 408 && status !== 429,
+    `the bucket refused ${what}: HTTP ${status}${code ? ` (${code})` : ""}${status === 401 || status === 403 ? ", the signed address has expired or does not allow it" : status >= 300 && status < 400 ? ", a redirection, which is not followed" : ""}${more}`,
+    !passing(status, code),
   )
 /** A request that got no answer: its code alone, the rest may quote the address. */
-function unanswered(what: string, err: unknown, signal: AbortSignal): TransferError {
+function unanswered(what: string, err: unknown, signal: AbortSignal, more = ""): TransferError {
   if (signal.aborted) return signal.reason instanceof TransferError ? signal.reason : new TransferError("stopped")
+  if (err instanceof TransferError) return new TransferError(`${err.message}${more}`, err.permanent)
   const e = err as { code?: unknown; cause?: { code?: unknown } } | null
   const code = [e?.cause?.code, e?.code].find((c): c is string => typeof c === "string" && /^[A-Z0-9_]{1,64}$/.test(c))
-  return new TransferError(`no answer from the bucket for ${what}${code ? ` (${code})` : ""}`, false)
+  return new TransferError(`no answer from the bucket for ${what}${code ? ` (${code})` : ""}${more}`, false)
 }
 
 /** How much lateness it may make up for: a transfer that was held up does not then hit the disks all at once. */
@@ -110,21 +117,91 @@ export class Pacer extends Transform {
   }
 }
 
+/** A bucket that says nothing for that long has gone. */
+const SILENCE_MS = 5 * 60_000
+
+/** How long a part may stand still before it is sent again. */
+export type Patience = {
+  /**
+   * The connection, its opening included, takes no byte. A slow one takes some all the same: the kernel asks for more each time a
+   * third of its buffer (4 MiB at most) has gone, every 14 s at 100 KB/s at the very worst.
+   */
+  stallMs: number
+  /** All is written, no answer yet. Longer: up to those 4 MiB are still on their way, then the bucket has its own work to do. */
+  answerMs: number
+  /** A part that fails for that long, from its first failure, ends the export. */
+  giveUpMs: number
+}
+const PATIENCE: Patience = { stallMs: 20_000, answerMs: 60_000, giveUpMs: 10 * 60_000 }
+const WAITS_MS = [1_000, 2_000, 5_000, 10_000, 20_000]
+/** Longer and longer, for a bucket that is overloaded or gone. An attempt that stood still has waited already. */
+export const waitAfter = (p: Patience) => (attempt: number, tookMs: number, sinceMs: number) => {
+  const wait = tookMs >= p.stallMs ? WAITS_MS[0]! : WAITS_MS[Math.min(attempt, WAITS_MS.length) - 1]!
+  return sinceMs + wait > p.giveUpMs ? undefined : wait
+}
+
+/** One request, as far as it went. */
+type Attempt = {
+  t0: number
+  total: number
+  /** Given to the kernel, which may still hold some of it: not what the bucket received. */
+  left: number
+  ip?: string
+  family?: 4 | 6
+  reused?: boolean
+}
+const mb = (n: number) => (n / 1e6).toFixed(1)
+const howFar = (a: Attempt) => `; ${mb(a.left)} of ${mb(a.total)} MB left the daemon in ${((performance.now() - a.t0) / 1000).toFixed(1)} s`
+const where = (a?: Attempt) => (a?.ip ? `${a.ip} (IPv${a.family}), ${a.reused ? "reused" : "new"} connection` : "not connected")
+
+/**
+ * Node connects to the first address that answers, in the order the system gives them, and stays there even if nothing then goes
+ * through: after a failure, those of the other family go first.
+ */
+const otherFirst = (avoid: 4 | 6): LookupFunction => (host, o, cb) =>
+  dns.lookup(host, { ...o, all: true }, (err, found) => {
+    if (err) return cb(err, [])
+    const all = [...found].sort((a, b) => Number(a.family === avoid) - Number(b.family === avoid))
+    if (o.all) cb(null, all)
+    else cb(null, all[0]!.address, all[0]!.family)
+  })
+
 /**
  * By `node:http`, which follows no redirection, and writes the chunks as they are: `fetch` copies a body twice, and a part may be
  * of 512 MiB.
  */
-function put(at: string, body: Buffer[], headers: Record<string, string> | undefined, signal: AbortSignal): Promise<Response> {
+function put(at: string, body: Buffer[], headers: Record<string, string> | undefined, signal: AbortSignal, a: Attempt, o: Pick<Patience, "stallMs" | "answerMs"> & { fresh: boolean; avoid?: 4 | 6 }): Promise<Response> {
   return new Promise((resolve, reject) => {
     const url = new URL(at)
-    const length = body.reduce((n, c) => n + c.length, 0)
-    const req = (url.protocol === "https:" ? https : http).request(url, { method: "PUT", headers: { ...headers, "content-length": length }, signal })
-    req.setTimeout(SILENCE_MS, () => req.destroy(Object.assign(new Error("silent"), { code: "ETIMEDOUT" })))
+    const req = (url.protocol === "https:" ? https : http).request(url, {
+      method: "PUT",
+      headers: { ...headers, "content-length": a.total },
+      signal,
+      // No agent: a connection of its own, kept for nobody.
+      ...(o.fresh ? { agent: false as const } : {}),
+      ...(o.avoid ? { lookup: otherFirst(o.avoid) } : {}),
+    })
+    let socket: Socket | undefined
+    req.on("socket", (s) => {
+      socket = s
+      const connected = () => Object.assign(a, { ip: s.remoteAddress, family: s.remoteFamily === "IPv6" ? 6 : 4, reused: req.reusedSocket })
+      if (s.connecting) s.once("connect", connected)
+      else connected()
+    })
+    let clock: NodeJS.Timeout | undefined
+    const within = (ms: number, why: string) => {
+      clearTimeout(clock)
+      if (!req.destroyed) clock = setTimeout(() => req.destroy(new TransferError(`${why} for ${ms / 1000} s`, false)), ms)
+    }
+    const moved = () => (a.left < a.total ? within(o.stallMs, "the upload stood still: the connection took nothing") : within(o.answerMs, "the upload stood still: all of it written, no answer"))
+    moved()
+    req.on("close", () => clearTimeout(clock))
     let answered = false
     req.on("error", (err) => answered || reject(err))
     req.on("response", (res) => {
       // A refusal may come before the whole part is sent: the rest is not.
       answered = true
+      within(o.answerMs, "the upload stood still: an answer not ended")
       void (async () => {
         const kept: Buffer[] = []
         let n = 0
@@ -133,10 +210,13 @@ function put(at: string, body: Buffer[], headers: Record<string, string> | undef
         } catch {
           // Cut short: the status is enough.
         }
+        clearTimeout(clock)
+        const status = res.statusCode ?? 0
         if (!req.writableFinished) req.destroy()
+        // Nor is the connection of a refused one kept for the next part.
+        if (status >= 400) socket?.destroy()
         const h = new Headers()
         for (const k of ["etag", "range", "location"]) if (typeof res.headers[k] === "string") h.set(k, res.headers[k])
-        const status = res.statusCode ?? 0
         resolve(new Response(status === 204 || status === 304 ? null : Buffer.concat(kept), { status, headers: h }))
       })().catch(reject)
     })
@@ -148,7 +228,12 @@ function put(at: string, body: Buffer[], headers: Record<string, string> | undef
       for (const c of body) {
         if (answered || req.destroyed) return
         // Not destroyed here: its "close" is still to come, and ends the wait if "drain" never does.
-        if (!req.write(c) && !req.destroyed) await new Promise<void>((r) => (wake = r))
+        const more = req.write(c, (err) => {
+          if (err || answered) return
+          a.left += c.length
+          moved()
+        })
+        if (!more && !req.destroyed) await new Promise<void>((r) => (wake = r))
       }
       req.end()
     })()
@@ -161,8 +246,16 @@ export type Sent = Uploaded & { sha256: string }
  * `source` compressed into one object. `ended`: resolves once what makes `source` ended well. Waited for before the
  * object is finished: a `zfs send` that fails half-way ends its stream just like one that is done.
  */
-export async function sendObject(source: Readable, ended: Promise<void>, target: WriteTarget, opts: { mbPerS: number; signal: AbortSignal; onBytes?: (n: number) => void }): Promise<Sent> {
+export async function sendObject(
+  source: Readable,
+  ended: Promise<void>,
+  target: WriteTarget,
+  opts: { mbPerS: number; signal: AbortSignal; onBytes?: (n: number) => void; /** A line for the journal, for each attempt at a part that failed. */ onFailed?: (line: string) => void; patience?: Partial<Patience> },
+): Promise<Sent> {
   const { signal } = opts
+  const patience = { ...PATIENCE, ...opts.patience }
+  // A resumable object is not sent again: what may still come is waited for.
+  const o = target.kind === "multipart" ? patience : { stallMs: SILENCE_MS, answerMs: SILENCE_MS }
   const hash = createHash("sha256")
   let up: Uploaded | undefined
   let why: unknown
@@ -179,16 +272,27 @@ export async function sendObject(source: Readable, ended: Promise<void>, target:
       yield c
     }
   }
-  const send: Put = async (url, body, headers) => {
+  let last: Attempt | undefined
+  /** Of the last attempt that failed: the next parts keep away from it too. */
+  let avoid: 4 | 6 | undefined
+  const send: Put = async (url, body, headers, attempt = 1) => {
+    const a: Attempt = (last = { t0: performance.now(), total: body.reduce((n, c) => n + c.length, 0), left: 0 })
     let res: Response
     try {
-      res = await put(url, body, headers, signal)
+      res = await put(url, body, headers, signal, a, { ...o, fresh: attempt > 1, avoid })
     } catch (err) {
-      throw unanswered("the upload", err, signal)
+      avoid = a.family ?? avoid
+      throw unanswered("the upload", err, signal, howFar(a))
     }
     // GCS says « go on » with a 308 that leads nowhere.
     if (res.ok || (target.kind === "resumable" && res.status === 308 && !res.headers.has("location"))) return res
-    throw refusal("the upload", res.status, await codeOf(res.body))
+    avoid = a.family ?? avoid
+    throw refusal("the upload", res.status, await codeOf(res.body), howFar(a))
+  }
+  const again: Again = {
+    signal,
+    wait: waitAfter(patience),
+    failed: (part, err, wait) => opts.onFailed?.(`${part}: ${said(err)}; ${where(last)}; ${wait === undefined ? "given up" : `sent again in ${wait / 1000} s`}`),
   }
   try {
     await pipeline(
@@ -197,7 +301,7 @@ export async function sendObject(source: Readable, ended: Promise<void>, target:
       zlib.createZstdCompress({ params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 } }),
       async (from: AsyncIterable<Buffer>) => {
         try {
-          up = await upload(hashed(from), target, opts.onBytes, send)
+          up = await upload(hashed(from), target, opts.onBytes, send, again)
         } catch (err) {
           why = err
           drop()
@@ -281,9 +385,6 @@ class Checked extends Transform {
     cb()
   }
 }
-
-/** A bucket that says nothing for that long has gone. */
-const SILENCE_MS = 5 * 60_000
 
 /**
  * One object into `sink` (a `zfs receive`'s input), decompressed, its size and sha256 checked at its end. By `node:http`, which

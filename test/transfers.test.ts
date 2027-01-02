@@ -372,12 +372,26 @@ describe("export", () => {
     odd = (req, res) => req.url!.includes("workspace") && (req.resume(), res.writeHead(403).end(`<Error><Code>AccessDenied</Code><Message>Request has expired</Message><Url>${url("workspace.1")}</Url></Error>`), true)
     await engine.exportTemplate({ ref: "dsk-a-1", targets: both })
     const st = await exported("dsk-a-1", "failed")
-    expect(st).toMatchObject({ error: "part 1: the bucket refused the upload: HTTP 403 (AccessDenied), the signed address has expired or does not allow it", disks: { root: { state: "done" }, workspace: { state: "failed" } } })
+    expect(st).toMatchObject({ error: expect.stringMatching(/^disk workspace: part 1: the bucket refused the upload: HTTP 403 \(AccessDenied\), the signed address has expired or does not allow it; 0\.\d of 0\.1 MB left the daemon in \d\.\d s$/), disks: { root: { state: "done" }, workspace: { state: "failed" } } })
     odd = null
     const again = { root: multipart("root-2"), workspace: multipart("workspace-2") }
     await engine.exportTemplate({ ref: "dsk-a-1", targets: again })
     expect((await exported("dsk-a-1")).error).toBeUndefined()
     expect(assemble("root-2").length).toBeGreaterThan(0)
+  })
+
+  it("sends a part again when the bucket says it heard nothing, and the journal says of which disk", async () => {
+    template("dsk-a-1")
+    const from = printed.length
+    let once = true
+    odd = (req, res) => once && req.url!.includes("workspace") && ((once = false), req.resume(), res.writeHead(400).end(`<Error><Code>RequestTimeout</Code><Message>${SECRET}</Message></Error>`), true)
+    await engine.exportTemplate({ ref: "dsk-a-1", targets: both })
+    const st = await exported("dsk-a-1")
+    expect(st.error).toBeUndefined()
+    expect(zlib.zstdDecompressSync(assemble("workspace")).equals(streamOf(pool.get(`${T}dsk-a-1-ws`)!))).toBe(true)
+    expect(printed.slice(from).filter((l) => l.includes("again"))).toEqual([
+      expect.stringMatching(/^'?\[firecracker\] export of dsk-a-1: disk workspace, part 1: the bucket refused the upload: HTTP 400 \(RequestTimeout\); .* MB left the daemon in .* s; 127\.0\.0\.1 \(IPv4\), (new|reused) connection; sent again in 1 s'?$/),
+    ])
   })
 
   it("follows no redirection, and gives up on a bucket that is gone", async () => {
@@ -395,7 +409,7 @@ describe("export", () => {
     host.sendExit.set(`${T}dsk-a-1-root`, 1)
     for (const root of [both.root, { kind: "resumable", url: url("session") }]) {
       await engine.exportTemplate({ ref: "dsk-a-1", targets: { ...both, root } as never })
-      expect(await exported("dsk-a-1", "failed")).toMatchObject({ error: "zfs send exited with 1: I/O error", disks: { root: { state: "failed" }, workspace: { state: "failed" } } })
+      expect(await exported("dsk-a-1", "failed")).toMatchObject({ error: "disk root: zfs send exited with 1: I/O error", disks: { root: { state: "failed" }, workspace: { state: "failed" } } })
     }
     expect(objects.has("/session")).toBe(false)
   })
