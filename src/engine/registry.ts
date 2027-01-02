@@ -258,6 +258,23 @@ export function serial<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return next
 }
 
+/**
+ * What has a box its state does not say: a start leaves it `stopped` until it runs, an archive until it is sent, and each
+ * then writes the state it ends in. From before the lock, which may make them wait. In memory: gone with the daemon, as they are.
+ */
+const taken = new Map<string, string[]>()
+export const takenBy = (handle: string) => taken.get(handle)?.[0]
+export async function taking<T>(handle: string, what: "being started" | "being archived", fn: () => Promise<T>): Promise<T> {
+  taken.set(handle, [...(taken.get(handle) ?? []), what])
+  try {
+    return await fn()
+  } finally {
+    const left = taken.get(handle)!
+    left.splice(left.indexOf(what), 1)
+    if (!left.length) taken.delete(handle)
+  }
+}
+
 /** Forget the registry in memory: the next `reg()` reads the file again (a test's restart). */
 export function resetRegistry() {
   registry = null

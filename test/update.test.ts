@@ -373,6 +373,60 @@ describe("restart", () => {
     expect(host.did).toEqual(["shutdown", "boot 2048", "shutdown"])
   })
 
+  /** `go`, held at the API's `path`, with what comes meanwhile. */
+  async function during<T>(path: RegExp, go: () => Promise<T>, meanwhile: () => Promise<unknown>) {
+    let open!: () => void
+    let there!: () => void
+    const reached = new Promise<void>((r) => (there = r))
+    host.hold = { path, open: new Promise((r) => (open = r)) }
+    host.onApi = (p) => void (path.test(p) && there())
+    const going = go()
+    going.catch(() => {})
+    await reached
+    await meanwhile().finally(open)
+    return going
+  }
+
+  it("while a start has the box, paused or stopped: refused, nothing kept of it; what is for later does not wait", async () => {
+    for (const make of [paused, () => (box({ state: "stopped" }), void host.active.delete(unit))]) {
+      make()
+      await during(/snapshot\/load|machine-config/, () => fc.start({ handle }), async () => {
+        const before = readFileSync(join(STATE, "registry.json"), "utf8")
+        for (const dropMemory of [true, false]) {
+          await expect(fc.restart({ handle, dropMemory })).rejects.toThrow(/being started: ask again/)
+          await expect(fc.update({ handle, apply: "restart", env: { A: "x" }, dropMemory })).rejects.toThrow(/being started: ask again/)
+        }
+        expect(readFileSync(join(STATE, "registry.json"), "utf8")).toBe(before)
+        await fc.update({ handle, apply: "next-boot", env: { A: "later" } })
+      })
+      expect(await desc()).toMatchObject({ state: "running", pending: { env: ["A"] } })
+      expect(file().updates[handle].restart).toBeUndefined()
+      // Over: asked again, it is done.
+      await fc.restart({ handle })
+      expect((await settled()).pending).toBeUndefined()
+      expect(host.boots.at(-1)!.env).toContain("A='later'")
+    }
+  })
+
+  it("while a start waits for the box: the same", async () => {
+    paused()
+    let free!: () => void
+    void _test.serial(handle, () => new Promise<void>((r) => (free = r)))
+    const start = fc.start({ handle })
+    await new Promise((r) => setTimeout(r, 20))
+    await expect(fc.restart({ handle, dropMemory: true })).rejects.toThrow(/being started/).finally(() => free())
+    await start
+    expect(await desc()).toMatchObject({ state: "running" })
+  })
+
+  it("while it is being archived, its memory gone to its disk: refused", async () => {
+    paused()
+    const target = { root: { url: "http://bucket/root" } }
+    // The fake host sends nothing: the archive fails after that, the box is stopped.
+    await expect(during(/snapshot\/load/, () => fc.archive({ handle, targets: target }), () => expect(fc.restart({ handle, dropMemory: true })).rejects.toThrow(/being archived: ask again/))).rejects.toThrow()
+    expect(file().updates?.[handle]).toBeUndefined()
+  })
+
   it("a destroy meanwhile: the box goes, and what waited with it", async () => {
     box()
     await fc.update({ handle, apply: "restart", env: { A: "x" } })

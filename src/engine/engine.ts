@@ -17,7 +17,7 @@ import { addLabels } from "./labels"
 import { createInBackground, removeLeftVolumes, removeVm } from "./lifecycle"
 import { destroyMem } from "./memory"
 import { freeNet, netOf } from "./network"
-import { Build, Vm, reg, save, serial, vmOf } from "./registry"
+import { Build, Vm, reg, save, serial, taking, vmOf } from "./registry"
 import { canLoad, cleanShutdown, finishStop, freezeDisks, freezeTemplate, giveUpPause, sameKernel } from "./snapshots"
 import { asyncTrace, background, detached, op, type Outcome } from "./trace"
 import { bootLate, bootFresh, nextOf, pendingOf, restartOf, restartVm, sizesOf, updateVm, updateView } from "./update"
@@ -155,7 +155,7 @@ export const engine: Engine = {
   },
 
   start({ handle, labels }) {
-    return op("start", { "sandbox.handle": handle }, async (span) => {
+    return taking(handle, "being started", () => op("start", { "sandbox.handle": handle }, async (span) => {
       await ensureHost()
       // Still waiting for its turn to be paused: it never stopped. Before the lock, which its pause holds until then.
       const given = giveUpPause(reg().vms[handle])
@@ -229,7 +229,7 @@ export const engine: Engine = {
         span.setAttribute("sandbox.start.how", how)
         console.log(`[firecracker] ${handle} started in ${ms(t0)} ms (${how})`)
       })
-    })
+    }))
   },
 
   // Both answer at once and finish on their own: writing the RAM, or a guest shutting down, takes
@@ -654,7 +654,7 @@ export const engine: Engine = {
     return op("archive", { "sandbox.handle": handle }, async () => {
       await ensureHost()
       assertLegacyDisks(vmOf(handle), "archive")
-      return serial(handle, () => archiveVm(vmOf(handle), targets))
+      return taking(handle, "being archived", () => serial(handle, () => archiveVm(vmOf(handle), targets)))
     })
   },
 

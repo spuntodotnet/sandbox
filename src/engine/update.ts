@@ -4,7 +4,7 @@ import { FC_ARGS, GIB, SIZES, checkResources, rootSizeOf, specOf } from "./confi
 import { ms } from "./host-commands"
 import { addLabels } from "./labels"
 import { oomScoreOf, setOomScore } from "./oom-priority"
-import { type Change, type Settings, type Updates, type Vm, reg, save, serial, vmOf } from "./registry"
+import { type Change, type Settings, type Updates, type Vm, reg, save, serial, takenBy, vmOf } from "./registry"
 import { canLoad, cleanShutdown, finishStop } from "./snapshots"
 import { asyncTrace, background, type Outcome } from "./trace"
 import { bootstrapFor, coldBoot, mmdsData, refreshDrives, settleIfDead, stopVmm, unitActive, unitOf } from "./vmm"
@@ -185,6 +185,9 @@ function notNow(vm: Vm, dropMemory: boolean): string | undefined {
   if (vm.state === "archived") return "this sandbox is archived: restore it first"
   if (vm.state === "stopping") return `this sandbox is ${vm.stopKind === "stop" ? "stopping" : "pausing"}: ask again after`
   if (vm.state === "running" && vm.frozenAt) return "the machine's disk pool is nearly full and holds this sandbox paused: it cannot be restarted until it resumes"
+  // Begun now, the restart would find what these leave of the box: running again, or archived.
+  const taken = takenBy(vm.handle)
+  if (taken) return `this sandbox is ${taken}: ask again after`
   if (isPaused(vm) && !dropMemory) return "this sandbox is paused: a restart would lose its memory and the programs in it. Resume it first, or ask with `dropMemory`; an update can also wait for its next boot (`apply: \"next-boot\"`)"
 }
 const isPaused = (vm: Vm) => vm.state === "stopped" && canLoad(vm.snapshot)
