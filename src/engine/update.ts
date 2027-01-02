@@ -136,6 +136,9 @@ export async function bootFresh(vm: Vm, change: Change | undefined): Promise<voi
     put(vm, trying.before)
     writable(vm).failed = failure(err, trying.change)
     delete writable(vm).trying
+    // Still the restart under way: its second boot is counted from here (`restartOf`), for a stop or a daemon that comes meanwhile.
+    const r = restartOf(vm)
+    if (r) r.starts = vm.starts ?? 0
     save()
     await coldBoot(vm)
   }

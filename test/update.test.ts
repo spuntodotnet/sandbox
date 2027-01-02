@@ -398,6 +398,19 @@ describe("a boot that fails with the new settings", () => {
     expect((await settled()).updateFailed).toBeUndefined()
   })
 
+  it("while the old ones boot it is still the same restart: said so, and a stop that comes then wins", async () => {
+    box()
+    host.refuses.add(8192)
+    let seen: Promise<unknown[]> | undefined
+    // The second boot, on the old settings.
+    host.onApi = (path, given) => void (path === "/machine-config" && given.mem_size_mib === 2048 && (seen ??= (async () => [await desc(), await fc.stop({ handle }), await desc()])()))
+    await fc.update({ handle, apply: "restart", size: "large" })
+    const d = await settled()
+    expect(await seen).toMatchObject([{ transition: "restarting", current: { size: "small" } }, {}, { transition: "stopping" }])
+    expect(d).toMatchObject({ state: "stopped", current: { size: "small" }, updateFailed: { update: { size: "large" } } })
+    expect(file().updates[handle].restart).toBeUndefined()
+  })
+
   it("the same at a start", async () => {
     box({ state: "stopped" })
     host.active.delete(unit)
@@ -462,6 +475,28 @@ describe("the daemon killed halfway", () => {
     }
     for (const e of ended) expect(['small {"SPUNTO_SANDBOX_TOKEN":"tok","A":"1","B2":"2"}', 'large {"SPUNTO_SANDBOX_TOKEN":"tok","A":"x"}']).toContain(e)
     expect(ended.has('large {"SPUNTO_SANDBOX_TOKEN":"tok","A":"x"}')).toBe(true)
+  })
+
+  it("at any step of an update that does not boot, the boot on the old settings included: the next ends with the box running on those", async () => {
+    box()
+    host.refuses.add(8192)
+    const left = await everyWrite(() => fc.update({ handle, apply: "restart", size: "large", env: { A: "x" } }))
+    const second = left.filter(([registry]) => JSON.parse(registry).updates?.[handle]?.failed && JSON.parse(registry).vms[handle].state === "stopping")
+    expect(second.length).toBeGreaterThan(0)
+    for (const [registry, active] of left) {
+      if (JSON.parse(registry).vms[handle].state === "running") continue
+      for (const there of new Set([active, false])) {
+        host.active.clear()
+        if (there) host.active.add(unit)
+        writeFileSync(join(STATE, "registry.json"), registry)
+        _test.restart()
+        _test.held.length = 0
+        await fc.checkRoom({ sandboxId: "other", size: "nano" })
+        expect(await settled()).toMatchObject({ state: "running", current: { size: "small" }, updateFailed: { update: { size: "large", env: ["A"] } } })
+        expect(file().vms[handle].env.A).toBe("1")
+        expect(Object.keys(file().updates[handle]).sort()).toEqual(["failed", "of"])
+      }
+    }
   })
 
   it("while trying settings that do not boot: the next daemon goes back to the old ones all the same", async () => {
