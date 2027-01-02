@@ -99,6 +99,8 @@ export async function waitSettled(r: SandboxRecord, timeoutMs = 10 * 60_000): Pr
 async function waitRestarted(r: SandboxRecord): Promise<SandboxView> {
   const v = await waitSettled(r, 3 * 60_000)
   const failed = v.updateFailed
+  // Answered once it can be used again, as when it took.
+  if (failed && v.state === "running") await waitRunning(r, 120_000).catch(() => {})
   if (failed) throw new SandboxError(`${r.name} did not ${failed.update ? "start with its new settings" : "restart"}: ${failed.reason}${v.state === "running" ? " — it runs with those it had" : ""}`)
   return v.state === "stopped" && !v.transition ? v : waitRunning(r, 120_000)
 }
