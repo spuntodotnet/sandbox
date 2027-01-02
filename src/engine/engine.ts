@@ -20,7 +20,7 @@ import { freeNet, netOf } from "./network"
 import { Build, Vm, reg, save, serial, taking, vmOf } from "./registry"
 import { canLoad, cleanShutdown, finishStop, freezeDisks, freezeTemplate, giveUpPause, sameKernel } from "./snapshots"
 import { asyncTrace, background, detached, op, type Outcome } from "./trace"
-import { bootLate, bootFresh, nextOf, pendingOf, restartOf, restartVm, sizesOf, updateVm, updateView } from "./update"
+import { bootLate, bootWith, nextOf, pendingOf, restartOf, restartVm, sizesOf, updateVm, updateView } from "./update"
 import { boxUsage } from "./usage"
 import { bootExtraOf, bootstrapFor, fc, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive, unitOf } from "./vmm"
 import { hasten, limitScratch } from "./throttle"
@@ -186,6 +186,8 @@ export const engine: Engine = {
         // The panic's pause went with that process: left here, the next look would take the new one for paused.
         vm.frozenAt = undefined
         // What an update left waiting goes with a boot, never with a RAM: that one only loads as the box was.
+        // Read once: an update that comes from here on was not looked at, and waits for the next boot.
+        const waiting = pendingOf(vm)
         const next = canLoad(vm.snapshot) && sameKernel(vm.snapshot!) ? vm : nextOf(vm)
         // After it: a leftover VMM of this very box would count against it.
         await assertMemoryRoom(next.size, handle, specOf(next).memMib, { labels: vm.labels, returns: true })
@@ -218,7 +220,7 @@ export const engine: Engine = {
         else {
           vm.snapshot = undefined
           // Its room was asked for the memory it was to load into.
-          await (next === vm ? bootLate(vm) : bootFresh(vm, pendingOf(vm)))
+          await (next === vm ? bootLate(vm) : bootWith(vm, waiting))
           vm.timings = { ...vm.timings, startColdMs: ms(t0) }
         }
         vm.state = "running"

@@ -27,6 +27,8 @@ const host = vi.hoisted(() => {
     /** Held until it resolves, before the API answers this path. */
     hold: null as null | { path: RegExp; open: Promise<void> },
     onApi: null as null | ((path: string, body: any) => void),
+    /** Before a command answers, which waits for it. */
+    onExec: null as null | ((line: string) => Promise<unknown> | undefined),
   }
 })
 
@@ -38,6 +40,7 @@ vi.mock("node:child_process", async (orig) => {
     const last = args.at(-1)!
     let out = ""
     let fail = false
+    const first = host.onExec?.(line)
     if (cmd === "systemctl" && args[0] === "is-active") fail = !host.active.has(last)
     if (cmd === "systemctl" && args[0] === "stop" && host.active.delete(last)) host.did.push("killed")
     if (cmd === "systemctl" && args[0] === "--version") out = "systemd 255\n"
@@ -55,7 +58,9 @@ vi.mock("node:child_process", async (orig) => {
       mkdirSync(dirname(sock), { recursive: true })
       writeFileSync(sock, "")
     }
-    setImmediate(() => cb(fail ? new Error(`${line} failed`) : null, out, ""))
+    const answer = () => setImmediate(() => cb(fail ? new Error(`${line} failed`) : null, out, ""))
+    if (first) void first.finally(answer)
+    else answer()
     return { stdin: { end() {} } }
   }
   return { ...(await orig<typeof import("node:child_process")>()), execFile }
@@ -134,7 +139,7 @@ beforeEach(() => {
   writeFileSync(join(host.root, "meminfo"), "MemTotal: 33554432 kB\nMemAvailable: 30000000 kB\n")
   writeFileSync(join(host.root, "cgroup/vms.slice/memory.stat"), "file 0\n")
   rmSync(join(host.root, "cgroup/vms.slice", `${unit}.service`), { recursive: true, force: true })
-  Object.assign(host, { did: [], boots: [], poolFree: 500 * 1024 ** 3, slice: { max: 64 * 1024 ** 3, current: 0 }, hold: null, onApi: null })
+  Object.assign(host, { did: [], boots: [], poolFree: 500 * 1024 ** 3, slice: { max: 64 * 1024 ** 3, current: 0 }, hold: null, onApi: null, onExec: null })
   host.active.clear()
   host.refuses.clear()
   host.volsizes.clear()
@@ -304,6 +309,50 @@ describe("next-boot", () => {
     host.slice = { max: 9 * 1024 ** 3, current: 7.5 * 1024 ** 3 }
     await expect(fc.start({ handle })).rejects.toThrow(/^not enough memory.*xlarge/)
     expect((await desc()).pending).toMatchObject({ size: "xlarge" })
+  })
+})
+
+describe("an update that comes once the room was looked at", () => {
+  /** `input` asked for the next boot while the room in memory is being read. */
+  const meanwhile = (input: object) => {
+    let asked: Promise<unknown> | undefined
+    host.onExec = (line) => (line.startsWith("systemctl show vms.slice") && !asked ? (asked = fc.update({ handle, apply: "next-boot", ...input })) : undefined)
+    return () => asked
+  }
+  const stopped = () => (box({ state: "stopped" }), void host.active.delete(unit))
+  const ways: [string, () => void, () => Promise<unknown>][] = [
+    ["a start", stopped, () => fc.start({ handle })],
+    ["a start whose RAM does not load", () => (paused(), rmSync(join(STATE, "mem", handle, "mem"))), () => fc.start({ handle })],
+    ["a restart", box, () => fc.restart({ handle })],
+    ["an update", box, () => fc.update({ handle, apply: "restart", env: { N: "n" } })],
+  ]
+  for (const [what, make, go] of ways) {
+    it(`${what}: boots what was looked at, the rest waits for the next one`, async () => {
+      make()
+      await fc.update({ handle, apply: "next-boot", size: "default", env: { A: "x", C: "c" } })
+      const asked = meanwhile({ size: "xlarge", env: { A: "1", D: "d" } })
+      await go()
+      await asked()
+      const d = await settled()
+      expect(host.boots.map((b) => b.memMib)).toEqual([4096])
+      expect(host.boots[0]!.env).toMatch(/A='x'[^]*C='c'/)
+      // `A` was given back the value it had: that too is for the next boot, not lost.
+      expect(d).toMatchObject({ state: "running", current: { size: "default" }, pending: { size: "xlarge", env: ["A", "D"] } })
+      await fc.restart({ handle })
+      expect((await settled()).current).toMatchObject({ size: "xlarge" })
+      expect(file().vms[handle].env).toMatchObject({ A: "1", C: "c", D: "d" })
+      expect(file().updates).toEqual({})
+    })
+  }
+
+  it("the boot fails, and the old settings come back: what waits is counted from those", async () => {
+    stopped()
+    host.refuses.add(4096)
+    await fc.update({ handle, apply: "next-boot", size: "default", env: { A: "x" } })
+    const asked = meanwhile({ env: { A: "1", D: "d" } })
+    await fc.start({ handle })
+    await asked()
+    expect(await desc()).toMatchObject({ state: "running", current: { size: "small" }, pending: { env: ["D"] }, updateFailed: { update: { size: "default" } } })
   })
 })
 

@@ -69,6 +69,23 @@ function needed(c: Change, s: Settings): Change | undefined {
   if (!machine && !Object.keys(env).length) return undefined
   return { at: c.at, ...(machine ? { machine } : {}), ...(Object.keys(env).length ? { env } : {}) }
 }
+/**
+ * `change`, read when the room for it was looked at, goes with the boot that comes: with the lock of it, and nothing awaited
+ * before the registry says so. What was asked since waits for the next boot, counted from the settings of this one: a
+ * variable given back its value too.
+ */
+function take(vm: Vm, change: Change | undefined) {
+  if (!change) return
+  const u = writable(vm)
+  const asked = u.pending
+  delete u.pending
+  if (asked === change) return
+  const from = withChange(settingsOf(vm), change)
+  const { env, ...machine } = withChange(settingsOf(vm), asked)
+  const gone = Object.fromEntries(Object.keys(from.env).filter((k) => !Object.hasOwn(env, k)).map((k) => [k, null]))
+  const rest = needed({ at: asked?.at ?? change.at, machine, env: { ...gone, ...env } }, from)
+  if (rest) u.pending = rest
+}
 function put(vm: Vm, s: Settings) {
   vm.size = s.size
   vm.env = s.env
@@ -117,7 +134,6 @@ export async function bootFresh(vm: Vm, change: Change | undefined): Promise<voi
     const u = writable(vm)
     // Settings still being tried never booted: what they replaced is what to go back to.
     u.trying = { before: u.trying?.before ?? settingsOf(vm), change: join(u.trying?.change, change)! }
-    if (u.pending === change) delete u.pending
     put(vm, withChange(settingsOf(vm), change))
     save()
     // The system disk a larger size has: no reason not to boot on the one there is.
@@ -134,6 +150,11 @@ export async function bootFresh(vm: Vm, change: Change | undefined): Promise<voi
     console.warn(`[firecracker] ${vm.handle}: did not boot with its new settings (${said(trying.change)}): ${why(err)} — back to those before`)
     await stopVmm(vm.handle)
     put(vm, trying.before)
+    const u = writable(vm)
+    // Counted from the settings that did not boot: what these have already waits for nothing.
+    const waits = u.pending && needed(u.pending, settingsOf(vm))
+    if (waits) u.pending = waits
+    else delete u.pending
     writable(vm).failed = failure(err, trying.change)
     delete writable(vm).trying
     // Still the restart under way: its second boot is counted from here (`restartOf`), for a stop or a daemon that comes meanwhile.
@@ -154,6 +175,11 @@ function said(c: Change) {
   return [v.resources && `${v.size}, ${v.resources.cpus} CPU, ${v.resources.memoryMib} MiB`, v.env && `env ${v.env.join(", ")}`].filter(Boolean).join("; ")
 }
 
+/** The boot of a start, with what it read of what waited (`pendingOf`) as it looked at the room. */
+export async function bootWith(vm: Vm, change: Change | undefined) {
+  take(vm, change)
+  await bootFresh(vm, change)
+}
 /** A start whose RAM did not load boots after all, and only its old memory was asked for: what waits is taken if it fits, else it goes on waiting. */
 export async function bootLate(vm: Vm) {
   let change = updatesOf(vm)?.pending
@@ -161,7 +187,7 @@ export async function bootLate(vm: Vm) {
     const next = nextOf(vm)
     await assertMemoryRoom(next.size, vm.handle, specOf(next).memMib, { labels: vm.labels, returns: true }).catch(() => (change = undefined))
   }
-  await bootFresh(vm, change)
+  await bootWith(vm, change)
 }
 /** What a start that boots takes. */
 export const pendingOf = (vm: Vm) => updatesOf(vm)?.pending
@@ -213,8 +239,8 @@ function assertBoots(next: Vm) {
 
 /** From here on the box is being restarted, `change` taken along. Nothing is awaited before it is in the registry. */
 function begin(vm: Vm, change: Change | undefined) {
+  take(vm, change)
   const u = writable(vm)
-  if (change && u.pending === change) delete u.pending
   u.restart = { starts: vm.starts ?? 0, ...(change ? { change } : {}) }
   delete u.failed
   vm.state = "stopping"
@@ -323,11 +349,14 @@ export async function restartVm(handle: string, dropMemory: boolean): Promise<Re
   }
   refuse()
   if (!canRestart(vm)) return "start"
+  // What waits is read once: one that comes while the room is looked at was not counted in it.
+  const change = pendingOf(vm)
+  const starts = vm.starts
   await assertRestarts(vm, nextOf(vm))
   if (restartOf(vm)) return { restarting: true }
   refuse()
-  if (!canRestart(vm)) throw new SandboxError("this sandbox stopped meanwhile: ask again", "invalid")
-  return { restarting: true, ...begin(vm, pendingOf(vm)) }
+  if (!canRestart(vm) || vm.starts !== starts) throw new SandboxError("this sandbox was stopped or started meanwhile: ask again", "invalid")
+  return { restarting: true, ...begin(vm, change) }
 }
 
 // ── update ──────────────────────────────────────────────────────────────────
@@ -397,19 +426,21 @@ export async function updateVm(input: UpdateInput): Promise<UpdateResult> {
     const toGrow: { dataset: string; gb: number }[] = []
     for (const [name, gb] of disks) toGrow.push({ dataset: await diskToGrow(vm, name, gb as number), gb: gb as number })
     if (toGrow.length) await assertPoolRoom({ grow: true })
-    let change = asked()
-    if (change) assertBoots(nextWith(change))
-    const looked = now && !!change && canRestart(vm)
-    if (looked) await assertRestarts(vm, nextWith(change))
+    const checked = asked()
+    const starts = vm.starts
+    if (checked) assertBoots(nextWith(checked))
+    const looked = now && !!checked && canRestart(vm)
+    if (looked) await assertRestarts(vm, nextWith(checked))
 
     for (const { dataset, gb } of toGrow) await growTo(dataset, `${gb}G`)
     const running = vm.state === "running" && !!toGrow.length && (await unitActive(vm.handle))
     if (running) await refreshDrives(vm.handle, vm)
-    // Nothing is awaited from here to the restart. Another update may have come through meanwhile: counted again with it.
+    // Nothing is awaited from here to the restart. Another update may have come through meanwhile: counted again with it. A
+    // restart takes what was looked at, the rest waits (`take`).
     refuse()
-    change = asked()
+    const change = asked()
     const restarting = now && !!change && canRestart(vm)
-    if (restarting && !looked) throw new SandboxError("this sandbox was started meanwhile: ask again", "invalid")
+    if (restarting && (!looked || vm.starts !== starts)) throw new SandboxError("this sandbox was started or changed meanwhile: ask again", "invalid")
     const before = oomScoreOf(vm)
     addLabels(vm, input.labels)
     const score = oomScoreOf(vm)
@@ -420,7 +451,7 @@ export async function updateVm(input: UpdateInput): Promise<UpdateResult> {
     } else if (updatesOf(vm)?.pending) delete writable(vm).pending
     tidy(vm)
     save()
-    const trace = restarting ? begin(vm, change) : {}
+    const trace = restarting ? begin(vm, checked) : {}
     if (change && !restarting) console.log(`[firecracker] ${vm.handle}: to update at its next cold boot (${said(change)})`)
     if (!restarting && vm.state === "running" && score !== before) await setOomScore(unitOf(vm.handle), score).catch((err) => console.warn(`[firecracker] ${vm.handle}: OOM priority not set (${why(err)})`))
     return { restarting, ...pick(updateView(vm)), ...(toGrow.length ? { disks: await sizesOf(vm), resizeInGuest: running && !restarting } : {}), ...trace }
