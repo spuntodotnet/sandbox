@@ -27,7 +27,9 @@ export type SnapshotRecord = {
   id: string
   /** The engine's template ref. */
   ref: string
+  /** Empty for one that came from a bucket (`imported`): its sandbox may be another machine's. */
   sandboxId: string
+  imported?: true
   name?: string
   image: string
   size: string

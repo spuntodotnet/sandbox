@@ -90,6 +90,16 @@ is being written is let go at once: the rest of its pause goes at full speed, wh
 box (`fork`, `snapshot`) is not bounded. Nothing to install: the first step is held by the box's cgroup (`io.max`: a plain
 disk, LVM or md under it, not ZFS), the second by stopping and restarting the copy.
 
+## How fast a copy goes to a bucket and back
+
+An export (`POST /v1/snapshots/{id}/export`) reads the pool of every box, an import writes into it. `SPUNTO_FC_TRANSFER_MB_S` (default
+50) bounds each of them, in MB a second of the disk itself, before compression, so that the other boxes do not wait for their
+disks: 50 MB/s is 20 s per GB used, however little of it travels. `0` removes the limit. One export and one import go at a time on
+a machine, the next ones wait for their turn: count it in how long the signed addresses must last.
+
+An import is refused (`capacity`) when its disks would not fit above what the machine keeps free, and stopped if the pool gets there
+meanwhile.
+
 ## Disk cache of the boxes' drives
 
 `SPUNTO_FC_DRIVE_CACHE=unsafe|writeback` (default `unsafe`) sets Firecracker's `cache_type` on the writable drives of

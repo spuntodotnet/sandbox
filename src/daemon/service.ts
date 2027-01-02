@@ -6,7 +6,7 @@
 
 import { execFile } from "node:child_process"
 import { isDeepStrictEqual } from "node:util"
-import { engine, envInService, registryOf, SandboxError, sizeOf, specOf, type Description, type RegistryAuth, type Resources, type UpdateInput, type VolumeInput } from "../engine"
+import { engine, envInService, IMAGE_REF, registryOf, SandboxError, sizeOf, specOf, type Description, type ImportSource, type RegistryAuth, type Resources, type TemplateDisk, type TemplateManifest, type UpdateInput, type VolumeInput, type WriteTarget } from "../engine"
 import { frame, T, type Exit, type Hello } from "../protocol"
 import { agentRequest, dialAgent, waitAgent } from "./agent"
 import { CREATE_TIMEOUT_MS, DEFAULT_SIZE } from "./config"
@@ -19,7 +19,7 @@ const SYNC_TIMEOUT_MS = 10_000
 const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/
 
 export type SandboxView = SandboxRecord & Description & { handle: string }
-export type SnapshotView = SnapshotRecord & { state: "pending" | "ready" | "error"; detail?: string }
+export type SnapshotView = SnapshotRecord & { state: "pending" | "ready" | "error"; detail?: string; disks?: TemplateDisk[] }
 
 export function find(idOrName: string): SandboxRecord {
   const s = db().sandboxes
@@ -305,7 +305,40 @@ export async function snapshot(idOrName: string, req: { name?: string; memory?: 
 
 export async function snapshotView(s: SnapshotRecord): Promise<SnapshotView> {
   const st = await engine.templateStatus({ ref: s.ref })
-  return { ...s, env: redact(s.env), state: st.state, ...(st.detail ? { detail: st.detail } : {}) }
+  return { ...s, env: redact(s.env), state: st.state, ...(st.detail ? { detail: st.detail } : {}), ...(st.disks ? { disks: st.disks } : {}) }
+}
+
+/** The engine's, and the image its sandboxes are made with. Their variables are not in it: given again at the create. */
+export type SnapshotManifest = TemplateManifest & { image: string }
+
+export async function exportSnapshot(idOrName: string, req: { targets?: Record<string, WriteTarget> } = {}) {
+  const s = findSnapshot(idOrName)
+  const { format, manifest } = await engine.exportTemplate({ ref: s.ref, targets: req.targets as Record<string, WriteTarget> })
+  return { format, manifest: { ...manifest, image: s.image } satisfies SnapshotManifest }
+}
+export const snapshotExport = (idOrName: string) => engine.templateExportStatus({ ref: findSnapshot(idOrName).ref })
+
+export async function importSnapshot(req: { name?: string; manifest?: SnapshotManifest; sources?: Record<string, ImportSource> } = {}): Promise<SnapshotView> {
+  const { image, ...manifest } = req.manifest && typeof req.manifest === "object" ? req.manifest : ({} as Partial<SnapshotManifest>)
+  const taken = () => {
+    if (req.name !== undefined && (typeof req.name !== "string" || !req.name)) throw new SandboxError("name: a string", "invalid")
+    if (req.name && Object.values(db().snapshots).some((s) => s.name === req.name)) throw new SandboxError(`a snapshot is already named ${req.name}`, "invalid")
+  }
+  taken()
+  const id = newId("snap-")
+  if (!manifest.format) throw new SandboxError("manifest: the one the export answered, please", "invalid")
+  if (typeof image !== "string" || !IMAGE_REF.test(image)) throw new SandboxError("manifest: image is the one of the sandbox it was taken from", "invalid")
+  const { ref } = await engine.importTemplate({ ref: `imp-${id}`, manifest: manifest as TemplateManifest, sources: req.sources as Record<string, ImportSource> })
+  const s: SnapshotRecord = { id, ref, sandboxId: "", imported: true, ...(req.name ? { name: req.name } : {}), image, size: manifest.size!, env: {}, kind: "disks", createdAt: new Date().toISOString() }
+  try {
+    taken()
+  } catch (err) {
+    await engine.deleteTemplate({ ref })
+    throw err
+  }
+  db().snapshots[s.id] = s
+  persist()
+  return snapshotView(s)
 }
 
 export function findSnapshot(idOrName: string): SnapshotRecord {

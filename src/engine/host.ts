@@ -17,6 +17,7 @@ import { ensureHostNetwork, guardNet, netOf } from "./network"
 import { reg, save, serial } from "./registry"
 import { detached, step } from "./trace"
 import { finishStop, migrateLegacyMemory, sweepForks } from "./snapshots"
+import { resumeTransfers, sweepImports } from "./transfers"
 import { resumeRestart } from "./update"
 import { EXITED, LAUNCH, settleDeadVms, settleIfDead, unitActive, unitOf } from "./vmm"
 import { exists } from "./zfs"
@@ -182,6 +183,8 @@ function setUpHost(): Promise<void> {
 
 /** What a previous daemon left running or halfway, taken up. */
 async function resume() {
+  // First: none of them is going on, whatever the registry says.
+  resumeTransfers()
   for (const vm of Object.values(reg().vms)) {
     if (vm.state === "destroying") void removeVm(vm, vm.keepVolumes === true).catch((err) => console.error(`[firecracker] destroy ${vm.handle}:`, err))
     // A restart is a stop to an engine from before it: first, or the box would stay down.
@@ -199,7 +202,7 @@ async function resume() {
     else if (vm.state === "running") await settleIfDead(vm, "its microVM was not running when the node daemon started (the machine restarted?)")
   }
   // A box that dies while nobody asks about it is settled within 10 min, not at the next describe.
-  setInterval(() => void settleDeadVms().then(sweepForks).then(sweepMem).then(() => pruneDisks()).catch(() => {}), 10 * 60_000).unref()
+  setInterval(() => void settleDeadVms().then(sweepForks).then(sweepMem).then(() => pruneDisks()).then(sweepImports).catch(() => {}), 10 * 60_000).unref()
   // A destroy that failed is tried again within the minute, not at the next start of the daemon.
   setInterval(() => void sweepDestroying().catch(() => {}), 60_000).unref()
   // The pool panic looks every 30 s, every 5 s once the pool is low, apart from the GC (which keeps running while boxes are paused).

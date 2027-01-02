@@ -41,6 +41,9 @@ const SDK: Record<string, Sdk> = {
   'GET /v1/sandboxes/{id}/usage': box(() => ['const usage = await box.usage()']),
   'GET /v1/snapshots': snapshot(() => ['const all = await snapshots.list()']),
   'GET /v1/snapshots/{id}': snapshot(({ params }) => [`const snapshot = await snapshots.get(${q(params.id)})`]),
+  'POST /v1/snapshots/{id}/export': snapshot(({ params, body }) => [`const { manifest } = await snapshots.export(${q(params.id)}, ${literal(body.targets)})`]),
+  'GET /v1/snapshots/{id}/export': snapshot(({ params }) => [`const { state, disks } = await snapshots.exportStatus(${q(params.id)})`]),
+  'POST /v1/snapshots/import': snapshot(({ body }) => [`const snapshot = await snapshots.import(${literal(body)})`]),
   'DELETE /v1/snapshots/{id}': snapshot(({ params }) => [`await snapshots.delete(${q(params.id)})`]),
 }
 export const sdkOperations = Object.keys(SDK)

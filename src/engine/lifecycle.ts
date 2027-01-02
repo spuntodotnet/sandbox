@@ -73,12 +73,15 @@ export const sourceOf = stepOf("engine.source", (from: string | undefined) => (f
     build.error = "its disk is gone from this machine"
     save()
   }
+  // An import is somebody's data, as a fork is: never the plain image in its place.
+  if (template?.import) throw new SandboxError(`the import ${from} cannot be used: ${template.error}`, "invalid")
   const why = template?.error ?? build?.error ?? "unknown on this machine"
   console.warn(`[firecracker] ${from}: ${why} — booting the image instead`)
   return {}
 })
 
-export async function createInBackground(vm: Vm, input: CreateInput) {
+/** `cloned`: called once nothing of a template is needed any more, its disks cloned. */
+export async function createInBackground(vm: Vm, input: CreateInput, cloned: () => void = () => {}) {
   // Each step `describe` shows is an event on the boot's trace too (`machine.step` of the platform's).
   const progress = (step: string) => {
     vm.step = step
@@ -165,6 +168,7 @@ export async function createInBackground(vm: Vm, input: CreateInput) {
         if (!keepWs) await run("zfs", ["clone", `${ds.tpl(template.ref, "ws")}@ready`, ws])
         await waitDev(ws)
       }
+      cloned()
       await waitDev(ds.root(vm.handle))
       vm.size = template.size
       inheritResources(vm, template)

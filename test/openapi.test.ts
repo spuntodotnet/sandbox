@@ -36,13 +36,23 @@ vi.mock("node:child_process", async (original) => {
     else if (line.startsWith("systemctl show vms.slice")) out = `MemoryMax=${64 * 1024 ** 3}\nMemoryCurrent=${8 * 1024 ** 3}\nControlGroup=/vms.slice\n`
     else if (line.startsWith("systemctl show")) out = args.filter((a) => a.endsWith(".service")).map((u) => `Id=${u}\nControlGroup=/vms.slice/box\n`).join("\n")
     else if (line.startsWith("zfs list") && line.includes("/ws/")) err = new Error("dataset does not exist")
+    else if (line.startsWith("zfs list") && line.includes("/imports")) err = new Error("dataset does not exist")
+    else if (args.includes("volsize,referenced,logicalreferenced")) out = `${20 * 1024 ** 3}\n4096\n8192\n`
+    else if (line.startsWith("zfs send -nP")) out = "full\tx@ready\t9000\nsize\t9000\n"
     else if (line.startsWith("zfs get") && args.includes("available")) out = `${host.poolGb * 1024 ** 3}\n`
     else if (line.startsWith("zfs get")) out = `${10 * 1024 ** 3}\n`
     setImmediate(() => cb(err, out, err?.message ?? ""))
     return { stdin: { on() {}, end() {} } }
   }
   // `nsenter … nc`: the way to a box's agent, here an agent of a few lines.
-  const spawn = () => {
+  const spawn = (cmd: string) => {
+    // A disk sent to a bucket; a received one is refused, as any stream of this fake host would be.
+    if (cmd === "zfs") {
+      const zfs = Object.assign(new EventEmitter(), { stdin: new PassThrough().resume(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => zfs.emit("close", 1) })
+      zfs.stdout.on("end", () => zfs.emit("close", 0))
+      zfs.stdout.end("a disk")
+      return zfs
+    }
     const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => child.emit("close", null) })
     const reader = new FrameReader()
     let op: any
@@ -290,6 +300,25 @@ describe("what the daemon answers", () => {
     expect(await call("GET", "/v1/snapshots/warm")).toMatchObject({ state: "error" })
     await call("DELETE", "/v1/snapshots/warm")
 
+    // The disks to a bucket and back: this one takes every part, and has nothing to give.
+    const bucket = http.createServer((req, res) => void req.resume().on("end", () => res.writeHead(req.method === "PUT" ? 200 : 404, { etag: '"e"' }).end()))
+    await new Promise<void>((r) => bucket.listen(0, "127.0.0.1", r))
+    const object = (name: string) => `http://127.0.0.1:${(bucket.address() as AddressInfo).port}/${name}`
+    const cold = await call("POST", "/v1/sandboxes/b/snapshots", { memory: false, name: "cold" })
+    expect(cold.disks).toEqual([expect.objectContaining({ name: "root", sizeGb: 20, usedBytes: 4096 }), expect.objectContaining({ name: "workspace" })])
+    expect(await call("GET", "/v1/snapshots/cold/export")).toEqual({ state: "none", disks: {} })
+    const part = (name: string) => ({ kind: "multipart", uploadId: "u", partSize: 1024 ** 2, parts: [object(name)] })
+    const { manifest } = await call("POST", "/v1/snapshots/cold/export", { targets: { root: part("root"), workspace: part("workspace") } })
+    expect(manifest).toMatchObject({ image: "node:24", version: 1 })
+    await vi.waitFor(async () => expect(await call("GET", "/v1/snapshots/cold/export")).toMatchObject({ state: "done", disks: { root: { state: "done", parts: [{ partNumber: 1, etag: '"e"' }] } } }))
+    const { disks } = await call("GET", "/v1/snapshots/cold/export")
+    const source = (name: string) => ({ url: object(name), bytes: disks[name].bytes, sha256: disks[name].sha256 })
+    const back = await call("POST", "/v1/snapshots/import", { name: "back", manifest, sources: { root: source("root"), workspace: source("workspace") } })
+    expect(back).toMatchObject({ imported: true, sandboxId: "", state: "pending", image: "node:24" })
+    await vi.waitFor(async () => expect(await call("GET", "/v1/snapshots/back")).toMatchObject({ state: "error", detail: expect.stringContaining("HTTP 404") }))
+    await call("DELETE", "/v1/snapshots/back")
+    bucket.close()
+
     expect(await call("POST", "/v1/sandboxes/a/exec", { cmd: "ls", env: { A: "b" }, stdin: "x" })).toMatchObject({ exitCode: 0, stdout: "out", stderr: "err" })
     expect(await call("POST", "/v1/sandboxes/a/exec", { cmd: ["killed"] })).toMatchObject({ exitCode: 137, signal: "killed" })
     expect(await call("POST", "/v1/sandboxes/a/exec", { cmd: "serve", detach: true })).toMatchObject({ pid: 412, log: "/var/log/sbx/412.log" })
@@ -340,6 +369,7 @@ describe("what the daemon answers", () => {
     await error(400, "invalid", "PUT", "/v1/sandboxes/z/files", "x")
     await error(400, "invalid", "POST", "/v1/sandboxes", {})
     await error(400, "invalid", "POST", "/v1/builds", {})
+    await error(400, "invalid", "POST", "/v1/snapshots/import", {})
     await error(400, "invalid", "POST", "/v1/sandboxes/z/exec", {})
     await error(400, "invalid", "POST", "/v1/sandboxes/z/fork", { name: "Not A Name" })
     await error(400, "invalid", "POST", "/v1/sandboxes/z/grow", { gb: 20 })
@@ -350,6 +380,8 @@ describe("what the daemon answers", () => {
     // The pool is the 400, the memory the 409.
     host.poolGb = 1
     await error(400, "invalid", "POST", "/v1/sandboxes", { image: "node:24" })
+    const MANIFEST = { format: "firecracker-zfs", version: 1, image: "i", size: "small", volumes: [], disks: [{ name: "root", sizeBytes: 1, usedBytes: 1 }] }
+    await error(409, "capacity", "POST", "/v1/snapshots/import", { manifest: MANIFEST, sources: { root: { url: "http://127.0.0.1:1/", bytes: 1, sha256: "0".repeat(64) } } })
     host.poolGb = 100
     file("meminfo", "MemTotal: 1024 kB\nMemAvailable: 1024 kB\n")
     await error(409, "capacity", "POST", "/v1/sandboxes", { image: "node:24" })

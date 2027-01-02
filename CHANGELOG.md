@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A copy of a sandbox's disks can be sent to an S3 bucket, and a sandbox made from it, on another machine too**
+  (`POST /v1/snapshots/{id}/export`, `GET` the same, `POST /v1/snapshots/import`, `snapshots.export`, `sbx snapshots export`,
+  `engine.exportTemplate`, `templateExportStatus`, `importTemplate`). By signed addresses: the machine holds no key. The
+  sandbox runs on meanwhile. An object per disk, its size and sha256 said by the export and checked by the import: one that is cut short,
+  changed or not a disk never makes a snapshot, and leaves nothing behind.
+  - `disks` of a snapshot of the disks says what each can take once sent (`maxBytes`): how many parts to sign.
+  - `SPUNTO_FC_TRANSFER_MB_S` bounds what an export reads and an import writes a second (50 MB by default, `0` for no limit).
+  - The local copy stays until it is deleted. Deleted right after a create from it, the create has its disks all the same.
 - **A sandbox that dies as it starts is said dead, at once.** A call that waits for it (create, `start`, `fork`, `restart`, `update`)
   answers 502 with the reason within a few seconds. It waited for the agent to the end, 2 minutes (15 for a create or a
   fork), and a `restart` or an `update` could answer 200 for a sandbox already `stopped`.

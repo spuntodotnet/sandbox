@@ -33,6 +33,8 @@ Sandboxes
 Snapshots and builds
   sbx snapshot <sandbox> [--name <n>] [--disks-only]   keep it as it is now; sbx run --from <it>
   sbx snapshots                      list them;  sbx snapshots rm <snapshot>
+  sbx snapshots export <snapshot> --targets <file|->   its disks to a bucket (signed addresses, as JSON); without it: how far it is
+  sbx snapshots import <file|->      a snapshot from a bucket: { name?, manifest, sources } as JSON
   sbx build <image> <script.sh>      bake a recipe into a disk; sbx run --from <build>  (--registry-user…)
 
 Files, ports, logs
@@ -53,7 +55,7 @@ type Args = { _: string[]; flags: Record<string, string | boolean>; multi: Recor
 
 function parse(argv: string[]): Args {
   const out: Args = { _: [], flags: {}, multi: {}, rest: [] }
-  const takesValue = new Set(["name", "size", "from", "e", "env", "w", "workdir", "u", "user", "n", "host", "token", "lines", "registry-user", "unset", "disk"])
+  const takesValue = new Set(["name", "size", "from", "e", "env", "w", "workdir", "u", "user", "n", "host", "token", "lines", "registry-user", "unset", "disk", "targets"])
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!
     if (a === "--") {
@@ -325,6 +327,29 @@ async function main() {
           console.log(`${id} removed`)
         }
         return
+      }
+      // Signed addresses: from a file or stdin, never on a command line, which the whole machine can read.
+      const jsonOf = (file: string) => {
+        try {
+          return JSON.parse(readFileSync(file === "-" ? 0 : file, "utf8"))
+        } catch (err) {
+          die(err instanceof SyntaxError ? `${file}: not JSON` : `${file}: ${err instanceof Error ? err.message : err}`)
+        }
+      }
+      if (args[0] === "export") {
+        const id = args[1] ?? die("sbx snapshots export <snapshot> [--targets <file|->]")
+        const file = a.flags.targets as string | undefined
+        // The manifest is the answer: on stdout, to be kept.
+        if (file) return console.log(JSON.stringify((await snapshots.export(id, jsonOf(file), client)).manifest, null, 2))
+        const st = await snapshots.exportStatus(id, client)
+        return print(st, () => {
+          console.log(`${bold(id)} ${st.state}${st.error ? `: ${st.error}` : ""}`)
+          for (const [name, d] of Object.entries(st.disks)) console.log(`  ${name.padEnd(12)} ${d.state.padEnd(10)} ${(d.bytes / 1e6).toFixed(1)} MB${d.sha256 ? `  sha256 ${d.sha256}` : ""}`)
+        })
+      }
+      if (args[0] === "import") {
+        const s = await snapshots.import(jsonOf(args[1] ?? die("sbx snapshots import <file|->")), client)
+        return print(s, () => console.log(`${bold(s.name ?? s.id)} ${dim(`(${s.state}: sbx snapshots)`)}\n  sbx run --from ${s.name ?? s.id}`))
       }
       const list = await snapshots.list(client)
       return print(list, () => {

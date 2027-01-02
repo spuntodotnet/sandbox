@@ -12,7 +12,7 @@ import https from "node:https"
 import { Readable, Transform } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import zlib from "node:zlib"
-import type { ReadTarget, WriteTarget } from "./types"
+import { SandboxError, type ReadTarget, type WriteTarget } from "./types"
 
 /** GCS wants chunks in multiples of 256 KiB; 32 MiB like an S3 part. */
 const RESUMABLE_CHUNK = 32 * 1024 * 1024
@@ -53,14 +53,16 @@ async function retried<T>(what: string, fn: () => Promise<T>): Promise<T> {
       await new Promise((r) => setTimeout(r, attempt * 1000))
     }
   }
-  throw new Error(`${what}: ${last instanceof Error ? last.message : String(last)}`)
+  const message = `${what}: ${last instanceof Error ? last.message : String(last)}`
+  // Ours stays ours: whoever shows no other error's words (`said`) can tell.
+  throw last instanceof SandboxError ? new SandboxError(message, last.code) : new Error(message)
 }
 
 const refused = (what: string, res: Response, body: string) =>
   Object.assign(new Error(`${what} refused: HTTP ${res.status} ${body.slice(0, 300)}`), { permanent: res.status < 500 })
 
-/** Upload a stream into a write target. `onBytes`: the bytes sent so far, as they go. */
-export async function upload(source: AsyncIterable<Buffer>, target: WriteTarget, onBytes: (n: number) => void = () => {}): Promise<Uploaded> {
+/** Upload a stream into a write target. `onBytes`: the bytes sent so far, as they go. `send`: what makes each request, and may refuse its answer. */
+export async function upload(source: AsyncIterable<Buffer>, target: WriteTarget, onBytes: (n: number) => void = () => {}, send: (url: string, init: RequestInit) => Promise<Response> = fetch): Promise<Uploaded> {
   const buf = new Pending()
   let sent = 0
   if (target.kind === "multipart") {
@@ -68,13 +70,13 @@ export async function upload(source: AsyncIterable<Buffer>, target: WriteTarget,
     const put = async (body: Buffer) => {
       const partNumber = parts.length + 1
       const url = target.parts[partNumber - 1]
-      if (!url) throw new Error(`the build is larger than one upload allows (${target.parts.length} parts × ${Math.round(target.partSize / 1024 ** 2)} MiB)`)
+      if (!url) throw Object.assign(new SandboxError(`the stream is larger than one upload allows (${target.parts.length} parts × ${Math.round(target.partSize / 1024 ** 2)} MiB)`), { permanent: true })
       // A part is idempotent (same number, same bytes): a transient failure is retried.
       const etag = await retried(`part ${partNumber}`, async () => {
-        const res = await fetch(url, { method: "PUT", body: new Uint8Array(body) })
+        const res = await send(url, { method: "PUT", body: new Uint8Array(body) })
         if (!res.ok) throw refused(`part ${partNumber}`, res, await res.text().catch(() => ""))
         const tag = res.headers.get("etag")
-        if (!tag) throw new Error("no ETag in the part response")
+        if (!tag) throw new SandboxError("no ETag in the part response")
         return tag
       })
       parts.push({ partNumber, etag })
@@ -92,7 +94,7 @@ export async function upload(source: AsyncIterable<Buffer>, target: WriteTarget,
     // `Content-Range: bytes a-b/*` answered 308, the last request carries the total. Google may keep
     // fewer bytes than sent — the 308's `Range` says how many — so the rest goes back in front.
     const put = (body: Buffer, total: number | null) =>
-      fetch(target.url, {
+      send(target.url, {
         method: "PUT",
         headers: { "Content-Range": body.length === 0 ? `bytes */${total}` : `bytes ${sent}-${sent + body.length - 1}/${total ?? "*"}` },
         body: new Uint8Array(body),
