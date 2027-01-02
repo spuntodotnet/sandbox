@@ -122,17 +122,26 @@ const SILENCE_MS = 5 * 60_000
 
 /** How long a part may stand still before it is sent again. */
 export type Patience = {
+  /** Before the connection takes its first byte: a name to resolve, a connection to open, TLS. */
+  openMs: number
   /**
-   * The connection, its opening included, takes no byte. A slow one takes some all the same: the kernel asks for more each time a
-   * third of its buffer (4 MiB at most) has gone, every 14 s at 100 KB/s at the very worst.
+   * The connection takes no byte. Once it is no longer acknowledged, the kernel's buffer fills and nothing more goes in: seen at once.
+   * A slow one stands still too, for the time a third of that buffer (4 MiB at most) takes to go: 3 s are for 470 KB/s and up.
    */
   stallMs: number
-  /** All is written, no answer yet. Longer: up to those 4 MiB are still on their way, then the bucket has its own work to do. */
+  /** All is written, no answer yet: up to those 4 MiB are still on their way, unseen, then the bucket has its own work to do. */
   answerMs: number
-  /** A part that fails for that long, from its first failure, ends the export. */
+  /** After that many attempts the network may simply be slow: the two below then take the place of the two above. Enough from 70 KB/s. */
+  quickAttempts: number
+  slowStallMs: number
+  slowAnswerMs: number
+  /**
+   * A part that fails for that long, from its first failure, ends the export. 33 attempts that stand still half-way, 13 if they all do at
+   * the very end: with 3 new connections out of 10 that stall, 1500 parts of which one has to fail 13 times is 1 export in 4000.
+   */
   giveUpMs: number
 }
-const PATIENCE: Patience = { stallMs: 20_000, answerMs: 60_000, giveUpMs: 10 * 60_000 }
+export const PATIENCE: Patience = { openMs: 10_000, stallMs: 3_000, answerMs: 30_000, quickAttempts: 5, slowStallMs: 20_000, slowAnswerMs: 60_000, giveUpMs: 10 * 60_000 }
 const WAITS_MS = [1_000, 2_000, 5_000, 10_000, 20_000]
 /** Longer and longer, for a bucket that is overloaded or gone. An attempt that stood still has waited already. */
 export const waitAfter = (p: Patience) => (attempt: number, tookMs: number, sinceMs: number) => {
@@ -144,14 +153,14 @@ export const waitAfter = (p: Patience) => (attempt: number, tookMs: number, sinc
 type Attempt = {
   t0: number
   total: number
-  /** Given to the kernel, which may still hold some of it: not what the bucket received. */
-  left: number
+  /** To the kernel, which may hold up to 4 MiB of it: not what the bucket received. */
+  given: number
   ip?: string
   family?: 4 | 6
   reused?: boolean
 }
 const mb = (n: number) => (n / 1e6).toFixed(1)
-const howFar = (a: Attempt) => `; ${mb(a.left)} of ${mb(a.total)} MB left the daemon in ${((performance.now() - a.t0) / 1000).toFixed(1)} s`
+const howFar = (a: Attempt) => `; ${mb(a.given)} of ${mb(a.total)} MB given to the kernel in ${((performance.now() - a.t0) / 1000).toFixed(1)} s`
 const where = (a?: Attempt) => (a?.ip ? `${a.ip} (IPv${a.family}), ${a.reused ? "reused" : "new"} connection` : "not connected")
 
 /**
@@ -170,7 +179,7 @@ const otherFirst = (avoid: 4 | 6): LookupFunction => (host, o, cb) =>
  * By `node:http`, which follows no redirection, and writes the chunks as they are: `fetch` copies a body twice, and a part may be
  * of 512 MiB.
  */
-function put(at: string, body: Buffer[], headers: Record<string, string> | undefined, signal: AbortSignal, a: Attempt, o: Pick<Patience, "stallMs" | "answerMs"> & { fresh: boolean; avoid?: 4 | 6 }): Promise<Response> {
+function put(at: string, body: Buffer[], headers: Record<string, string> | undefined, signal: AbortSignal, a: Attempt, o: Pick<Patience, "openMs" | "stallMs" | "answerMs"> & { fresh: boolean; avoid?: 4 | 6 }): Promise<Response> {
   return new Promise((resolve, reject) => {
     const url = new URL(at)
     const req = (url.protocol === "https:" ? https : http).request(url, {
@@ -193,8 +202,9 @@ function put(at: string, body: Buffer[], headers: Record<string, string> | undef
       clearTimeout(clock)
       if (!req.destroyed) clock = setTimeout(() => req.destroy(new TransferError(`${why} for ${ms / 1000} s`, false)), ms)
     }
-    const moved = () => (a.left < a.total ? within(o.stallMs, "the upload stood still: the connection took nothing") : within(o.answerMs, "the upload stood still: all of it written, no answer"))
-    moved()
+    const moved = () => (a.given < a.total ? within(o.stallMs, "the upload stood still: the connection took nothing") : within(o.answerMs, "the upload stood still: all of it written, no answer"))
+    if (a.total) within(o.openMs, "the upload never began: the connection took nothing")
+    else moved()
     req.on("close", () => clearTimeout(clock))
     let answered = false
     req.on("error", (err) => answered || reject(err))
@@ -230,7 +240,7 @@ function put(at: string, body: Buffer[], headers: Record<string, string> | undef
         // Not destroyed here: its "close" is still to come, and ends the wait if "drain" never does.
         const more = req.write(c, (err) => {
           if (err || answered) return
-          a.left += c.length
+          a.given += c.length
           moved()
         })
         if (!more && !req.destroyed) await new Promise<void>((r) => (wake = r))
@@ -255,7 +265,10 @@ export async function sendObject(
   const { signal } = opts
   const patience = { ...PATIENCE, ...opts.patience }
   // A resumable object is not sent again: what may still come is waited for.
-  const o = target.kind === "multipart" ? patience : { stallMs: SILENCE_MS, answerMs: SILENCE_MS }
+  const limits = (attempt: number) =>
+    target.kind !== "multipart" ? { openMs: SILENCE_MS, stallMs: SILENCE_MS, answerMs: SILENCE_MS }
+    : attempt > patience.quickAttempts ? { openMs: patience.openMs, stallMs: patience.slowStallMs, answerMs: patience.slowAnswerMs }
+    : patience
   const hash = createHash("sha256")
   let up: Uploaded | undefined
   let why: unknown
@@ -276,10 +289,10 @@ export async function sendObject(
   /** Of the last attempt that failed: the next parts keep away from it too. */
   let avoid: 4 | 6 | undefined
   const send: Put = async (url, body, headers, attempt = 1) => {
-    const a: Attempt = (last = { t0: performance.now(), total: body.reduce((n, c) => n + c.length, 0), left: 0 })
+    const a: Attempt = (last = { t0: performance.now(), total: body.reduce((n, c) => n + c.length, 0), given: 0 })
     let res: Response
     try {
-      res = await put(url, body, headers, signal, a, { ...o, fresh: attempt > 1, avoid })
+      res = await put(url, body, headers, signal, a, { ...limits(attempt), fresh: attempt > 1, avoid })
     } catch (err) {
       avoid = a.family ?? avoid
       throw unanswered("the upload", err, signal, howFar(a))

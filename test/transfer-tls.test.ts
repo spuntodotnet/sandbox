@@ -15,7 +15,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import tls from "node:tls"
 import zlib from "node:zlib"
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest"
-import { sendObject, waitAfter, type Patience } from "../src/engine/transfer-io"
+import { PATIENCE, sendObject, waitAfter, type Patience } from "../src/engine/transfer-io"
 
 // Made here: no key in the repository.
 const dir = mkdtempSync(`${tmpdir()}/fc-tls-`)
@@ -121,7 +121,7 @@ async function send(size: number, patience: Partial<Patience> = {}, signal = new
     expect(lines.join()).not.toMatch(/s3cr3t|localhost/)
   }
 }
-const FAR = String.raw`\d+\.\d of 1\.0 MB left the daemon in \d+\.\d s`
+const FAR = String.raw`\d+\.\d of 1\.0 MB given to the kernel in \d+\.\d s`
 
 it("sends a part again after a hole the bucket took for a silence, by another connection", async () => {
   silenceMs = 300
@@ -132,23 +132,24 @@ it("sends a part again after a hole the bucket took for a silence, by another co
   expect(seen[1]!.on).not.toBe(seen[0]!.on)
 }, 10_000)
 
-it("does not wait for the bucket when the connection takes nothing any more", async () => {
+it("sends a part again each time its connection stops being acknowledged half-way, new ones too, until one goes through", async () => {
   // More than the buffers between the two hold.
   const big = { kind: "multipart" as const, uploadId: "u", partSize: 32 * PART, parts: [`https://localhost:${port}/1`] }
-  through = (nth, n, ended) => nth === 1 && n > 300_000 && forever(ended)
+  through = (nth, n, ended) => nth <= 3 && n > nth * 3_000_000 && forever(ended)
   const said: string[] = []
   const sent = await sendObject(Readable.from([randomBytes(24 * PART)]), Promise.resolve(), big, { mbPerS: 0, signal: new AbortController().signal, onFailed: (l) => said.push(l), patience: { stallMs: 500 } })
   expect(parts.get(1)!.length).toBe(sent.bytes)
-  expect(said).toEqual([expect.stringMatching(/^part 1: the upload stood still: the connection took nothing for 0\.5 s; \d+\.\d of 25\.2 MB left the daemon in \d+\.\d s; 127\.0\.0\.1 \(IPv4\), new connection; sent again in 1 s$/)])
-  const [, left] = /; (\d+\.\d) of/.exec(said[0]!)!
-  expect(Number(left)).toBeGreaterThan(0.2)
-  expect(Number(left)).toBeLessThan(25)
-}, 15_000)
+  expect(opened).toBe(4)
+  expect(said).toEqual(Array(3).fill(expect.stringMatching(/^part 1: the upload stood still: the connection took nothing for 0\.5 s; \d+\.\d of 25\.2 MB given to the kernel in \d+\.\d s; 127\.0\.0\.1 \(IPv4\), new connection; sent again in 1 s$/)))
+  const given = said.map((l) => Number(/; (\d+\.\d) of/.exec(l)![1]))
+  given.forEach((mb, i) => expect(mb).toBeGreaterThan((i + 1) * 3 - 0.5))
+  expect(Math.max(...given)).toBeLessThan(25)
+}, 20_000)
 
 it("sends it again when all of it is written and no answer comes", async () => {
   odd = (_s, nth) => nth === 1
   await send(0.5 * PART, { answerMs: 300 })
-  expect(lines).toEqual([expect.stringMatching(/^part 1: the upload stood still: all of it written, no answer for 0\.3 s; 0\.5 of 0\.5 MB left the daemon in 0\.\d s; 127\.0\.0\.1 \(IPv4\), new connection; sent again in 1 s$/)])
+  expect(lines).toEqual([expect.stringMatching(/^part 1: the upload stood still: all of it written, no answer for 0\.3 s; 0\.5 of 0\.5 MB given to the kernel in 0\.\d s; 127\.0\.0\.1 \(IPv4\), new connection; sent again in 1 s$/)])
 }, 10_000)
 
 it("leaves alone one that is slow, and moves", async () => {
@@ -182,7 +183,7 @@ it("keeps a connection from part to part, never one that failed, nor one of a pa
 
 it("gives up at once on what the bucket will refuse again", async () => {
   odd = (s) => (s.res.writeHead(400).end("<Error><Code>InvalidArgument</Code><Message>RequestTimeout s3cr3t</Message></Error>"), true)
-  await expect(send(0.5 * PART)).rejects.toThrow(/^part 1: the bucket refused the upload: HTTP 400 \(InvalidArgument\); 0\.5 of 0\.5 MB left the daemon in 0\.\d s$/)
+  await expect(send(0.5 * PART)).rejects.toThrow(/^part 1: the bucket refused the upload: HTTP 400 \(InvalidArgument\); 0\.5 of 0\.5 MB given to the kernel in 0\.\d s$/)
   expect(seen).toHaveLength(1)
   expect(lines).toEqual([expect.stringMatching(/; given up$/)])
 })
@@ -214,20 +215,32 @@ it("after a failure, tries the addresses of the other family first, for the next
   if (!six) return console.warn("no IPv6 here: not tried")
   vi.spyOn(dns, "lookup").mockImplementation(((_h: string, _o: unknown, cb: (e: null, a: dns.LookupAddress[]) => void) => cb(null, [{ address: "::1", family: 6 }, { address: "127.0.0.1", family: 4 }])) as never)
   try {
-    await send(2.5 * PART, { stallMs: 500, answerMs: 500 })
+    await send(2.5 * PART, { openMs: 500 })
     expect(lines).toEqual([expect.stringMatching(/^part 1: .*; ::1 \(IPv6\), new connection; sent again in 1 s$/)])
   } finally {
     hole.close()
   }
 }, 10_000)
 
+it("has more patience after a few attempts: a slow network gets there", async () => {
+  // All written at once, and answered after 600 ms.
+  odd = async () => void (await sleep(600))
+  await send(0.5 * PART, { answerMs: 200, slowAnswerMs: 3000, quickAttempts: 2 })
+  expect(lines).toEqual(Array(2).fill(expect.stringMatching(/no answer for 0\.2 s/)))
+  expect(seen).toHaveLength(3)
+}, 10_000)
+
 it("waits longer and longer for a bucket that fails at once, hardly after one that stood still, 10 minutes in all", () => {
-  const wait = waitAfter({ stallMs: 20_000, answerMs: 60_000, giveUpMs: 600_000 })
+  const wait = waitAfter(PATIENCE)
   expect([1, 2, 3, 4, 5, 6, 30].map((n) => wait(n, 50, 0))).toEqual([1000, 2000, 5000, 10_000, 20_000, 20_000, 20_000])
   expect(wait(7, 20_001, 300_000)).toBe(1000)
   expect(wait(7, 50, 580_001)).toBeUndefined()
-  // Every attempt standing still: how many there are.
-  let attempts = 1
-  for (let since = 0; wait(attempts, 20_000, since) !== undefined; since += 21_000) attempts++
-  expect(attempts).toBe(30)
+  // How many attempts that makes when each stands still.
+  const attempts = (quick: number, slow: number) => {
+    let n = 1
+    for (let since = 0; wait(n, quick, since) !== undefined; since += 1000 + (n > PATIENCE.quickAttempts ? slow : quick)) n++
+    return n
+  }
+  expect(attempts(PATIENCE.stallMs, PATIENCE.slowStallMs)).toBe(33)
+  expect(attempts(PATIENCE.answerMs, PATIENCE.slowAnswerMs)).toBe(13)
 })

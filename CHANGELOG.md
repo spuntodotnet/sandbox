@@ -4,10 +4,11 @@
 
 - **An export to a bucket gets over a connection that stands still.** S3 says so with a 400 (`RequestTimeout`), which was taken for a
   refusal: the export ended at once. Such a part is now sent again.
-  - So is a part whose connection takes nothing for 20 s, or that has no answer 60 s after its last byte. Both waited 5 minutes.
+  - So is a part whose connection takes nothing for 3 s, or that has no answer 30 s after its last byte. Both waited 5 minutes.
+    From the sixth attempt at a part, 20 s and 60 s: the network may simply be slow.
   - Always by a new connection, to an address of the other family (IPv4 or IPv6) first when the bucket has both.
   - For up to 10 minutes a part, where three attempts within seconds were all. A bucket that is really gone takes that long to be said so.
-  - The error says which disk, and how much of the part left the daemon in how long. The journal has a line for each attempt that
+  - The error says which disk, and how much of the part was given to the kernel in how long. The journal has a line for each attempt that
     failed, with the bucket's IP address too, and whether the connection was new or reused.
 
 ## 0.8.10
