@@ -25,6 +25,8 @@ const SDK: Record<string, Sdk> = {
   'POST /v1/sandboxes/{id}/resume': box(() => ['await box.resume()']),
   'POST /v1/sandboxes/{id}/start': box(() => ['await box.start()']),
   'POST /v1/sandboxes/{id}/stop': box(() => ['await box.stop()']),
+  'POST /v1/sandboxes/{id}/restart': box(({ body }) => [body.dryRun ? `const { restarting } = await box.restart(${literal(body)})` : `await box.restart(${literal(body)})`]),
+  'POST /v1/sandboxes/{id}/update': box(({ body }) => [body.dryRun ? `const { restarting, pending } = await box.update(${literal(body)})` : `await box.update(${literal(body)})`]),
   'POST /v1/sandboxes/{id}/fork': box(({ body }) => [`const copy = await box.fork(${literal(body)})`]),
   'POST /v1/sandboxes/{id}/snapshots': box(({ body }) => [`const snapshot = await box.snapshot(${literal(body)})`]),
   'POST /v1/sandboxes/{id}/exec': box(({ body: { cmd, detach, ...opts } }) => {
