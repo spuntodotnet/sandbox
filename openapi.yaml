@@ -338,6 +338,10 @@ paths:
         a refusal leaves it running. A stopped sandbox is started. A paused one is refused (409, `reason` `paused`) without `dropMemory`.
         `dryRun` only looks: to know before its programs are told to stop, say.
         With `wait=false`, follow `transition` (`restarting`), then look at `updateFailed`: `running` alone does not say it took.
+
+        A kernel that dies after its microVM started, or an agent that does not start, is not in `updateFailed`. The call
+        answers 502, after 2 minutes at most; rarely 200 with `state` `stopped`, when it died at once. Look at `state`, then run
+        a command in it.
       requestBody:
         content:
           application/json:
@@ -395,6 +399,11 @@ paths:
         its new settings, it gets those it had back and boots with them: 502, and `updateFailed` keeps the reason.
         Nothing to change, no restart. `dryRun` only looks. A paused sandbox is refused (409, `reason` `paused`)
         without `dropMemory`, `next-boot` aside.
+
+        That only covers a microVM that does not start. One that starts, then whose kernel dies or whose agent does not
+        answer (a `PATH` or an `LD_PRELOAD` that breaks its programs), keeps its new settings: 502 after 2 minutes at most, no
+        `updateFailed`. Its kernel dead, `state` is `stopped` or `error`: start it. Its agent alone missing, `state` stays
+        `running`: another update that takes the variable away (`null`) brings it back, its files kept.
       requestBody:
         content:
           application/json:
