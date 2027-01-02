@@ -336,34 +336,43 @@ paths:
       description: |
         Its disks kept, its programs started over, with what an update left waiting (`pending`). Everything is checked first:
         a refusal leaves it running. A stopped sandbox is started. A paused one is refused (400) without `dropMemory`.
+        `dryRun` only looks: to know before its programs are told to stop, say.
         With `wait=false`, follow `transition` (`restarting`), then look at `updateFailed`: `running` alone does not say it took.
       requestBody:
         content:
           application/json:
-            schema: { type: object, properties: { dropMemory: { $ref: "#/components/schemas/DropMemory" } } }
-            example: { dropMemory: false }
+            schema: { type: object, properties: { dropMemory: { $ref: "#/components/schemas/DropMemory" }, dryRun: { $ref: "#/components/schemas/DryRun" } } }
+            examples:
+              now: { summary: Restart it, value: { dropMemory: false } }
+              dry: { summary: "Would it be refused? Nothing is done", value: { dryRun: true } }
       responses:
         "200":
-          description: Running again
+          description: Running again; with `dryRun`, what it would do
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/SandboxTook" }
-              example:
-                id: az95j38feo
-                name: hello
-                image: "node:24"
-                size: small
-                env: { GREETING: "…" }
-                createdAt: "2026-11-24T23:56:07.655Z"
-                handle: sbx-az95j38feo
-                state: running
-                detail: firecracker · small
-                timings: { createMs: 5722, shutdownMs: 1240, restartMs: 1490 }
-                starts: 2
-                ram: none
-                volumes: []
-                current: { size: small, resources: { cpus: 1, memoryMib: 2048 }, env: [GREETING] }
-                tookMs: 2310
+              schema: { oneOf: [{ $ref: "#/components/schemas/SandboxTook" }, { $ref: "#/components/schemas/WouldRestart" }] }
+              examples:
+                done:
+                  summary: Done
+                  value:
+                    id: az95j38feo
+                    name: hello
+                    image: "node:24"
+                    size: small
+                    env: { GREETING: "…" }
+                    createdAt: "2026-11-24T23:56:07.655Z"
+                    handle: sbx-az95j38feo
+                    state: running
+                    detail: firecracker · small
+                    timings: { createMs: 5722, shutdownMs: 1240, restartMs: 1490 }
+                    starts: 2
+                    ram: none
+                    volumes: []
+                    current: { size: small, resources: { cpus: 1, memoryMib: 2048 }, env: [GREETING] }
+                    tookMs: 2310
+                dry:
+                  summary: With `dryRun`
+                  value: { dryRun: true, restarting: true, tookMs: 12 }
         "400": { $ref: "#/components/responses/Invalid" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -384,34 +393,42 @@ paths:
 
         Everything is checked before anything is done: a refusal leaves it running, as it was. When it does not boot with
         its new settings, it gets those it had back and boots with them: 502, and `updateFailed` keeps the reason.
-        Nothing to change, no restart. A paused sandbox is refused (400) without `dropMemory`, `next-boot` aside.
+        Nothing to change, no restart. `dryRun` only looks. A paused sandbox is refused (400) without `dropMemory`, `next-boot` aside.
       requestBody:
         content:
           application/json:
             schema: { $ref: "#/components/schemas/UpdateSandbox" }
-            example: { size: default, env: { LOG_LEVEL: debug, OLD_FLAG: null } }
+            examples:
+              now: { summary: "More memory and a variable, with one restart", value: { size: default, env: { LOG_LEVEL: debug, OLD_FLAG: null } } }
+              dry: { summary: "Would it be refused, would it restart? Nothing is done", value: { size: default, env: { LOG_LEVEL: debug, OLD_FLAG: null }, dryRun: true } }
       responses:
         "200":
-          description: Changed, and running if it was; or what waits, in `pending`
+          description: "Changed, and running if it was; or what waits, in `pending`. With `dryRun`, what it would do"
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/SandboxTook" }
-              example:
-                id: az95j38feo
-                name: hello
-                image: "node:24"
-                size: default
-                env: { GREETING: "…", LOG_LEVEL: "…" }
-                createdAt: "2026-11-24T23:56:07.655Z"
-                handle: sbx-az95j38feo
-                state: running
-                detail: firecracker · default
-                timings: { createMs: 5722, shutdownMs: 1240, restartMs: 1490 }
-                starts: 2
-                ram: none
-                volumes: []
-                current: { size: default, resources: { cpus: 2, memoryMib: 4096 }, env: [GREETING, LOG_LEVEL] }
-                tookMs: 2310
+              schema: { oneOf: [{ $ref: "#/components/schemas/SandboxTook" }, { $ref: "#/components/schemas/WouldRestart" }] }
+              examples:
+                done:
+                  summary: Done
+                  value:
+                    id: az95j38feo
+                    name: hello
+                    image: "node:24"
+                    size: default
+                    env: { GREETING: "…", LOG_LEVEL: "…" }
+                    createdAt: "2026-11-24T23:56:07.655Z"
+                    handle: sbx-az95j38feo
+                    state: running
+                    detail: firecracker · default
+                    timings: { createMs: 5722, shutdownMs: 1240, restartMs: 1490 }
+                    starts: 2
+                    ram: none
+                    volumes: []
+                    current: { size: default, resources: { cpus: 2, memoryMib: 4096 }, env: [GREETING, LOG_LEVEL] }
+                    tookMs: 2310
+                dry:
+                  summary: With `dryRun`
+                  value: { dryRun: true, restarting: true, pending: { since: "2026-11-25T00:20:15.402Z", size: default, resources: { cpus: 2, memoryMib: 4096 }, env: [LOG_LEVEL] }, tookMs: 14 }
         "400": { $ref: "#/components/responses/Invalid" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -1036,6 +1053,21 @@ components:
         env: { type: array, items: { type: string }, description: "The names of the variables that change, those that go included" }
         envRemoved: { type: array, items: { type: string }, description: "The names of those that go" }
     DropMemory: { type: boolean, default: false, description: "A paused sandbox: restarted all the same, its memory and its programs lost" }
+    DryRun:
+      type: boolean
+      default: false
+      description: |
+        Everything is looked at as for the real call, and refused the same; nothing is done nor kept. A yes holds nothing: the
+        memory may be taken by another sandbox before the real call
+    WouldRestart:
+      type: object
+      description: "What the call would do (`dryRun`)"
+      required: [dryRun, restarting, tookMs]
+      properties:
+        dryRun: { type: boolean, const: true }
+        restarting: { type: boolean, description: "It would be restarted. False: an update would leave it running, or stopped; a restart would start it, it is stopped" }
+        pending: { $ref: "#/components/schemas/PendingUpdate", description: "An update: what would wait for its next cold boot, or go with this restart" }
+        tookMs: { type: integer }
     UpdateSandbox:
       type: object
       properties:
@@ -1053,6 +1085,7 @@ components:
         disks: { type: object, additionalProperties: { type: integer, minimum: 1 }, description: "New sizes in GiB, by name (`root`, or a volume's): at once, and never smaller", example: { root: 60 } }
         labels: { $ref: "#/components/schemas/Labels", description: "Added to those it has, at once" }
         dropMemory: { $ref: "#/components/schemas/DropMemory" }
+        dryRun: { $ref: "#/components/schemas/DryRun" }
     Forked:
       allOf: [{ $ref: "#/components/schemas/SandboxTook" }]
       type: object

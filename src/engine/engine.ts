@@ -20,7 +20,7 @@ import { freeNet, netOf } from "./network"
 import { Build, Vm, reg, save, serial, taking, vmOf } from "./registry"
 import { canLoad, cleanShutdown, finishStop, freezeDisks, freezeTemplate, giveUpPause, sameKernel } from "./snapshots"
 import { asyncTrace, background, detached, op, type Outcome } from "./trace"
-import { bootLate, bootWith, nextOf, pendingOf, restartOf, restartVm, sizesOf, updateVm, updateView } from "./update"
+import { assertStarts, bootLate, bootWith, isDry, nextOf, pendingOf, restartOf, restartVm, sizesOf, updateVm, updateView } from "./update"
 import { boxUsage } from "./usage"
 import { bootExtraOf, bootstrapFor, fc, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive, unitOf } from "./vmm"
 import { hasten, limitScratch } from "./throttle"
@@ -190,7 +190,7 @@ export const engine: Engine = {
         const waiting = pendingOf(vm)
         const next = canLoad(vm.snapshot) && sameKernel(vm.snapshot!) ? vm : nextOf(vm)
         // After it: a leftover VMM of this very box would count against it.
-        await assertMemoryRoom(next.size, handle, specOf(next).memMib, { labels: vm.labels, returns: true })
+        await assertStarts(vm, next)
         // A box made before system disks went by size (§ 4.12) still has 10 GB: grown to its size's
         // now (sparse, never shrunk) — its ext4 follows at the agent's hello (§ 16).
         // Not a reason to refuse the start (the box boots on the disk it has): said, and on.
@@ -280,10 +280,10 @@ export const engine: Engine = {
     })
   },
 
-  restart({ handle, dropMemory }) {
-    return op("restart", { "sandbox.handle": handle, "sandbox.drop_memory": dropMemory === true }, async () => {
+  restart({ handle, dropMemory, dryRun }) {
+    return op("restart", { "sandbox.handle": handle, "sandbox.drop_memory": dropMemory === true, ...(dryRun ? { "sandbox.dry_run": true } : {}) }, async () => {
       await ensureHost()
-      const done = await restartVm(handle, dropMemory === true)
+      const done = await restartVm(handle, dropMemory === true, isDry(dryRun))
       if (done !== "start") return done
       await engine.start({ handle })
       return { restarting: false }
@@ -291,7 +291,7 @@ export const engine: Engine = {
   },
 
   update(input) {
-    const about = { "sandbox.handle": input.handle, "sandbox.update.apply": String(input.apply), ...(input.size ? { "sandbox.size": String(input.size) } : {}), ...resourceAttrs(input.resources), ...(input.env && typeof input.env === "object" ? { "sandbox.update.env": Object.keys(input.env).join(",") } : {}) }
+    const about = { "sandbox.handle": input.handle, "sandbox.update.apply": String(input.apply), ...(input.dryRun ? { "sandbox.dry_run": true } : {}), ...(input.size ? { "sandbox.size": String(input.size) } : {}), ...resourceAttrs(input.resources), ...(input.env && typeof input.env === "object" ? { "sandbox.update.env": Object.keys(input.env).join(",") } : {}) }
     return op("update", about, async () => {
       await ensureHost()
       return updateVm(input)

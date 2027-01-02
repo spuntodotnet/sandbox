@@ -312,6 +312,97 @@ describe("next-boot", () => {
   })
 })
 
+describe("dryRun", () => {
+  /** What `go` answers or is refused with, and nothing else of it: not a byte of the registry, nothing of the host, no room held. */
+  async function untouched<T>(go: () => Promise<T>): Promise<T | string> {
+    const registry = () => readFileSync(join(STATE, "registry.json"), "utf8")
+    await fc.checkRoom({ sandboxId: "other", size: "nano" })
+    const before = registry()
+    const held = JSON.stringify(_test.held)
+    const active = [...host.active]
+    host.did = []
+    const out = await go().catch((err: Error) => err.message)
+    expect(registry()).toBe(before)
+    expect(JSON.stringify(_test.held)).toBe(held)
+    expect([...host.active]).toEqual(active)
+    expect(host.did).toEqual([])
+    return out
+  }
+  const off = (more = {}) => (box({ state: "stopped" }, more), void host.active.delete(unit))
+
+  it("accepted: what the real call answers, its trace aside", async () => {
+    box()
+    const input = { handle, apply: "restart" as const, size: "large", env: { A: SECRET, B2: null }, disks: { root: 60 }, labels: { l: "1" } }
+    const dry = await untouched(() => fc.update({ ...input, dryRun: true }))
+    expect(dry).toEqual({ dryRun: true, restarting: true, pending: { since: expect.any(String), size: "large", resources: { cpus: 4, memoryMib: 8192 }, env: ["A", "B2"], envRemoved: ["B2"] } })
+    const real = await fc.update(input)
+    expect({ ...real, pending: { ...real.pending, since: "" } }).toMatchObject({ restarting: true, pending: { ...(dry as { pending: object }).pending, since: "" } })
+    expect(real.dryRun).toBeUndefined()
+    expect((await settled()).current!.size).toBe("large")
+  })
+
+  it("an update that restarts nothing says so: nothing to change, labels and disks, the next boot, a box stopped", async () => {
+    box()
+    expect(await untouched(() => fc.update({ handle, apply: "restart", env: { A: "1" }, dryRun: true }))).toEqual({ dryRun: true, restarting: false })
+    expect(await untouched(() => fc.update({ handle, apply: "restart", disks: { root: 60 }, labels: { l: "1" }, dryRun: true }))).toEqual({ dryRun: true, restarting: false })
+    expect(await untouched(() => fc.update({ handle, apply: "next-boot", env: { A: "2" }, dryRun: true }))).toMatchObject({ restarting: false, pending: { env: ["A"] } })
+    off()
+    expect(await untouched(() => fc.update({ handle, apply: "restart", env: { A: "2" }, dryRun: true }))).toMatchObject({ restarting: false, pending: { env: ["A"] } })
+  })
+
+  it("does not clear what waits, nor why the last one did not take", async () => {
+    const kept = { of: "t", pending: { at: "t", env: { A: "x" } }, failed: { at: "t", reason: "why" } }
+    box({}, { updates: { [handle]: kept } })
+    expect(await untouched(() => fc.update({ handle, apply: "restart", env: { A: "1" }, dryRun: true }))).toEqual({ dryRun: true, restarting: false })
+    expect(await untouched(() => fc.restart({ handle, dryRun: true }))).toEqual({ dryRun: true, restarting: true })
+    expect(file().updates[handle]).toEqual(kept)
+  })
+
+  it("restart: one that runs, one that is paused, one that is stopped", async () => {
+    box()
+    expect(await untouched(() => fc.restart({ handle, dryRun: true }))).toEqual({ dryRun: true, restarting: true })
+    paused()
+    expect(await untouched(() => fc.restart({ handle, dryRun: true }))).toMatch(/paused.*dropMemory/)
+    expect(await untouched(() => fc.update({ handle, apply: "restart", env: { A: "x" }, dryRun: true }))).toMatch(/paused.*dropMemory/)
+    expect(await untouched(() => fc.restart({ handle, dropMemory: true, dryRun: true }))).toEqual({ dryRun: true, restarting: true })
+    off()
+    expect(await untouched(() => fc.restart({ handle, dryRun: true }))).toEqual({ dryRun: true, restarting: false })
+  })
+
+  it("refused as the real call is, word for word", async () => {
+    const same = async (go: (dryRun?: boolean) => Promise<unknown>, message: RegExp) => {
+      const dry = await untouched(() => go(true))
+      expect(dry).toMatch(message)
+      await expect(go()).rejects.toThrow(dry as string)
+    }
+    const xlarge = { updates: { [handle]: { of: "t", pending: { at: "t", machine: { size: "xlarge" } } } } }
+    const full = { max: 9 * 1024 ** 3, current: 7.5 * 1024 ** 3 }
+    box()
+    await same((dryRun) => fc.update({ handle, apply: "restart", size: "huge", dryRun }), /no size/)
+    await same((dryRun) => fc.update({ handle, apply: "restart", env: { B: "x".repeat(125_000) }, dryRun }), /with this env/)
+    await same((dryRun) => fc.update({ handle, apply: "restart", labels: { a: 1 } as never, dryRun }), /labels/)
+    await same((dryRun) => fc.update({ handle, apply: "restart", disks: { root: 30 }, dryRun }), /already/)
+    host.poolFree = 1024 ** 3
+    await same((dryRun) => fc.update({ handle, apply: "restart", disks: { root: 60 }, dryRun }), /disk pool is nearly full/)
+    host.slice = full
+    await same((dryRun) => fc.update({ handle, apply: "restart", size: "xlarge", dryRun }), /^not enough memory/)
+    box({}, xlarge)
+    await same((dryRun) => fc.restart({ handle, dryRun }), /^not enough memory.*xlarge/)
+    off(xlarge)
+    await same((dryRun) => fc.restart({ handle, dryRun }), /^not enough memory.*xlarge/)
+    box({ frozenAt: "2026-12-31T10:00:00.000Z" })
+    await same((dryRun) => fc.restart({ handle, dryRun }), /holds this sandbox paused/)
+  })
+
+  it("anything but true or false is refused: never taken for the real call", async () => {
+    box()
+    for (const dryRun of ["true", 1, null] as never[]) {
+      expect(await untouched(() => fc.update({ handle, apply: "restart", env: { A: "x" }, dryRun }))).toMatch(/dryRun: true or false/)
+      expect(await untouched(() => fc.restart({ handle, dryRun }))).toMatch(/dryRun: true or false/)
+    }
+  })
+})
+
 describe("an update that comes once the room was looked at", () => {
   /** `input` asked for the next boot while the room in memory is being read. */
   const meanwhile = (input: object) => {

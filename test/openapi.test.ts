@@ -268,6 +268,10 @@ describe("what the daemon answers", () => {
     // Kept for later, then taken by a restart; names, never a value.
     const later = await call("POST", "/v1/sandboxes/b/update", { apply: "next-boot", size: "default", env: { NEW: "secret", GONE: null }, disks: { root: 50 } })
     expect(later).toMatchObject({ state: "running", size: "small", current: { size: "small", resources: { cpus: 1, memoryMib: 2048 }, env: [] }, pending: { size: "default", resources: { cpus: 2, memoryMib: 4096 }, env: ["NEW"] } })
+    const would = await call("POST", "/v1/sandboxes/b/update", { size: "large", env: { NEW: null }, dryRun: true })
+    expect(would).toMatchObject({ dryRun: true, restarting: true, pending: { size: "large" }, tookMs: expect.any(Number) })
+    expect(await call("POST", "/v1/sandboxes/b/restart", { dryRun: true })).toEqual({ dryRun: true, restarting: true, tookMs: expect.any(Number) })
+    expect(await call("GET", "/v1/sandboxes/b")).toMatchObject({ state: "running", starts: later.starts, pending: later.pending })
     expect(await call("POST", "/v1/sandboxes/b/restart?wait=false")).toMatchObject({ state: "stopped", transition: "restarting", pending: { size: "default" } })
     const restarted = await call("POST", "/v1/sandboxes/b/restart", {})
     expect(restarted).toMatchObject({ state: "running", size: "default", env: { NEW: "…" }, current: { size: "default", env: ["NEW"] } })

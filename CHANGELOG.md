@@ -13,6 +13,8 @@
     `sbx inspect` says what waits, `current` what it runs with: names of variables, never a value.
   - A paused sandbox is refused, unless its memory may be lost (`--drop-memory`). A resume never applies what waits. A
     fork or a snapshot has the settings in service.
+  - `--dry-run` (`dryRun: true`, for `restart` too) looks at everything and does nothing: refused as the real call, or `restarting`
+    as it would be. A yes holds no room: another sandbox may take the memory before the real call.
 - **`sbx restart`** (`POST /v1/sandboxes/{id}/restart`, `box.restart`, `engine.restart`): a clean shutdown, then a boot.
   `describe` has a new `transition`, `restarting`.
 - **The API's OpenAPI file is valid and whole**: every operation named, with its errors and the fields it really answers. It is

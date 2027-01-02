@@ -108,12 +108,16 @@ function pendingView(c: Change): PendingUpdate {
   return { since: c.at, ...(c.machine ? machineView(c.machine) : {}), ...(c.env ? { env: Object.keys(c.env) } : {}), ...(removed.length ? { envRemoved: removed } : {}) }
 }
 
+/** Settings being tried are not in service before the boot went through. A box said running has gone through it. */
+const triedBy = (vm: Vm) => (vm.state === "running" ? undefined : updatesOf(vm)?.trying)
+/** All that is not in service yet, with `pending` for what waits. */
+const waitsWith = (vm: Vm, pending: Change | undefined) => join(join(triedBy(vm)?.change, updatesOf(vm)?.restart?.change), pending)
+
 /** `describe`'s part: what it runs with, what waits, why the last change did not take. */
 export function updateView(vm: Vm): Pick<Description, "current" | "pending" | "updateFailed"> {
   const u = updatesOf(vm)
-  // Settings being tried are not in service before the boot went through. A box said running has gone through it.
-  const trying = vm.state === "running" ? undefined : u?.trying
-  const waits = join(join(trying?.change, u?.restart?.change), u?.pending)
+  const trying = triedBy(vm)
+  const waits = waitsWith(vm, u?.pending)
   const now = trying?.before ?? settingsOf(vm)
   return {
     current: { ...machineView(now), env: Object.keys(now.env) },
@@ -220,9 +224,17 @@ const isPaused = (vm: Vm) => vm.state === "stopped" && canLoad(vm.snapshot)
 const canRestart = (vm: Vm) => vm.state === "running" || isPaused(vm)
 
 /** Everything a restart with `next` needs, looked at while the box still runs. The room it holds now will be free. */
-async function assertRestarts(vm: Vm, next: Vm) {
+async function assertRestarts(vm: Vm, next: Vm, dry: boolean) {
   assertBoots(next)
-  await assertMemoryRoom(next.size, vm.handle, specOf(next).memMib, { labels: next.labels, returns: true, frees: vm.state === "running" })
+  await assertMemoryRoom(next.size, vm.handle, specOf(next).memMib, { labels: next.labels, returns: true, frees: vm.state === "running", dry })
+}
+/** The same for the start of one that does not run, with `next`: itself when its RAM is to be loaded. */
+export const assertStarts = (vm: Vm, next: Vm, dry = false) => assertMemoryRoom(next.size, vm.handle, specOf(next).memMib, { labels: vm.labels, returns: true, dry })
+
+/** Anything but a boolean is refused: taken for false, it would do what its caller only wanted to know. */
+export function isDry(dryRun: unknown): boolean {
+  if (dryRun !== undefined && typeof dryRun !== "boolean") throw new SandboxError("dryRun: true or false", "invalid")
+  return dryRun === true
 }
 
 /** What the guest is handed has limits, and past them the box boots with no program in it. */
@@ -337,31 +349,34 @@ export function resumeRestart(vm: Vm): boolean {
   return false
 }
 
-/** `started`: it was not running, its caller starts it. */
-export async function restartVm(handle: string, dropMemory: boolean): Promise<RestartResult | "start"> {
+/** `start`: it is not running, its caller starts it. Never with `dry`: what that start needs is looked at here. */
+export async function restartVm(handle: string, dropMemory: boolean, dry: boolean): Promise<RestartResult | "start"> {
   const vm = vmOf(handle)
   // The same call again, its answer lost: one restart, not two.
-  if (restartOf(vm)) return { restarting: true }
+  const said = dry ? { dryRun: true as const } : {}
+  if (restartOf(vm)) return { ...said, restarting: true }
   await settleIfDead(vm)
   const refuse = () => {
     const no = notNow(vm, dropMemory)
     if (no) throw new SandboxError(no, "invalid")
   }
   refuse()
-  if (!canRestart(vm)) return "start"
+  const starting = !canRestart(vm)
+  if (starting && !dry) return "start"
   // What waits is read once: one that comes while the room is looked at was not counted in it.
   const change = pendingOf(vm)
   const starts = vm.starts
-  await assertRestarts(vm, nextOf(vm))
-  if (restartOf(vm)) return { restarting: true }
+  await (starting ? assertStarts(vm, nextOf(vm), dry) : assertRestarts(vm, nextOf(vm), dry))
+  if (restartOf(vm)) return { ...said, restarting: true }
   refuse()
-  if (!canRestart(vm) || vm.starts !== starts) throw new SandboxError("this sandbox was stopped or started meanwhile: ask again", "invalid")
+  if (canRestart(vm) === starting || vm.starts !== starts) throw new SandboxError("this sandbox was stopped or started meanwhile: ask again", "invalid")
+  if (dry) return { dryRun: true, restarting: !starting }
   return { restarting: true, ...begin(vm, change) }
 }
 
 // ── update ──────────────────────────────────────────────────────────────────
 
-const FIELDS = ["handle", "sandboxId", "apply", "env", "size", "resources", "disks", "labels", "dropMemory"]
+const FIELDS = ["handle", "sandboxId", "apply", "env", "size", "resources", "disks", "labels", "dropMemory", "dryRun"]
 const object = (v: unknown, what: string) => {
   if (!v || typeof v !== "object" || Array.isArray(v)) throw new SandboxError(`${what}: an object expected`, "invalid")
   return v as Record<string, unknown>
@@ -390,6 +405,7 @@ function checkInput(input: UpdateInput) {
 
 export async function updateVm(input: UpdateInput): Promise<UpdateResult> {
   const { env, resources, disks } = checkInput(input)
+  const dry = isDry(input.dryRun)
   const vm = vmOf(input.handle)
   const now = input.apply === "restart"
   await settleIfDead(vm)
@@ -430,10 +446,10 @@ export async function updateVm(input: UpdateInput): Promise<UpdateResult> {
     const starts = vm.starts
     if (checked) assertBoots(nextWith(checked))
     const looked = now && !!checked && canRestart(vm)
-    if (looked) await assertRestarts(vm, nextWith(checked))
+    if (looked) await assertRestarts(vm, nextWith(checked), dry)
 
-    for (const { dataset, gb } of toGrow) await growTo(dataset, `${gb}G`)
-    const running = vm.state === "running" && !!toGrow.length && (await unitActive(vm.handle))
+    if (!dry) for (const { dataset, gb } of toGrow) await growTo(dataset, `${gb}G`)
+    const running = !dry && vm.state === "running" && !!toGrow.length && (await unitActive(vm.handle))
     if (running) await refreshDrives(vm.handle, vm)
     // Nothing is awaited from here to the restart. Another update may have come through meanwhile: counted again with it. A
     // restart takes what was looked at, the rest waits (`take`).
@@ -441,6 +457,10 @@ export async function updateVm(input: UpdateInput): Promise<UpdateResult> {
     const change = asked()
     const restarting = now && !!change && canRestart(vm)
     if (restarting && (!looked || vm.starts !== starts)) throw new SandboxError("this sandbox was started or changed meanwhile: ask again", "invalid")
+    if (dry) {
+      const waits = waitsWith(vm, change)
+      return { dryRun: true, restarting, ...(waits ? { pending: pendingView(waits) } : {}) }
+    }
     const before = oomScoreOf(vm)
     addLabels(vm, input.labels)
     const score = oomScoreOf(vm)

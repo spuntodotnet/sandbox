@@ -116,6 +116,8 @@ export async function update(idOrName: string, req: UpdateRequest, wait: boolean
   // Not the engine's to take from a caller: the box is the path's.
   for (const k of ["handle", "sandboxId"]) if (k in req) throw new SandboxError(`${k}: cannot be updated`, "invalid")
   const done = await engine.update({ ...req, apply: req.apply ?? "restart", handle: handleOf(r.id) })
+  // Not a sandbox as it is: what the call would have done.
+  if (done.dryRun) return done
   if (done.resizeInGuest) await exec(r.id, { cmd: "true" }).catch(() => {})
   if (req.labels) {
     r.labels = { ...r.labels, ...req.labels }
@@ -124,9 +126,10 @@ export async function update(idOrName: string, req: UpdateRequest, wait: boolean
   return done.restarting && wait ? waitRestarted(r) : view(r)
 }
 
-export async function restart(idOrName: string, req: { dropMemory?: boolean }, wait: boolean) {
+export async function restart(idOrName: string, req: { dropMemory?: boolean; dryRun?: boolean }, wait: boolean) {
   const r = find(idOrName)
-  const done = await engine.restart({ handle: handleOf(r.id), dropMemory: req.dropMemory === true })
+  const done = await engine.restart({ handle: handleOf(r.id), dropMemory: req.dropMemory === true, dryRun: req.dryRun })
+  if (done.dryRun) return done
   if (!wait) return view(r)
   return done.restarting ? waitRestarted(r) : waitRunning(r, 120_000)
 }

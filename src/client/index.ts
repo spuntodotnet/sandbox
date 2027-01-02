@@ -97,6 +97,16 @@ export type UpdateOptions = {
   dropMemory?: boolean
 }
 
+/** What a `restart` or an `update` would do (`dryRun: true`). A yes keeps nothing: the memory may be taken before the real call. */
+export type DryRun = {
+  dryRun: true
+  /** It would be restarted. False: it runs on, or stays stopped; for `restart`, it is stopped and would be started. */
+  restarting: boolean
+  /** An update: what would wait, or be taken by its restart. */
+  pending?: PendingUpdate
+  tookMs: number
+}
+
 export type SnapshotInfo = { id: string; name?: string; sandboxId: string; image: string; size: string; kind: "memory" | "disks"; state: "pending" | "ready" | "error"; detail?: string; /** Disks only: false when what the box wrote in the last seconds may be missing. */ synced?: boolean; createdAt: string }
 
 export type CreateOptions = {
@@ -426,14 +436,20 @@ export class Sandbox {
   stop(opts: { wait?: boolean } = {}) {
     return this.act("stop", undefined, opts.wait !== false)
   }
-  /** Stop it cleanly and boot it again, with what an `update` left waiting. A paused box is refused without `dropMemory`. */
-  restart(opts: { dropMemory?: boolean; wait?: boolean } = {}) {
+  /** Stop it cleanly and boot it again, with what an `update` left waiting. A paused box is refused without `dropMemory`. `dryRun: true`: the same refusals, nothing done. */
+  restart(opts: { dropMemory?: boolean; dryRun: true }): Promise<DryRun>
+  restart(opts?: { dropMemory?: boolean; wait?: boolean; dryRun?: false }): Promise<this>
+  restart(opts: { dropMemory?: boolean; wait?: boolean; dryRun?: boolean } = {}): Promise<this | DryRun> {
     const { wait, ...body } = opts
+    if (body.dryRun) return this.c.call<DryRun>("POST", path(this.id, "/restart"), body)
     return this.act("restart", body, wait !== false)
   }
-  /** Change its env, size, CPU, memory, disks or labels, with one restart at most. All is checked first: a refusal changes nothing. */
-  update(opts: UpdateOptions & { wait?: boolean }) {
+  /** Change its env, size, CPU, memory, disks or labels, with one restart at most. All is checked first: a refusal changes nothing. `dryRun: true`: only that. */
+  update(opts: UpdateOptions & { dryRun: true }): Promise<DryRun>
+  update(opts: UpdateOptions & { wait?: boolean; dryRun?: false }): Promise<this>
+  update(opts: UpdateOptions & { wait?: boolean; dryRun?: boolean }): Promise<this | DryRun> {
     const { wait, ...body } = opts
+    if (body.dryRun) return this.c.call<DryRun>("POST", path(this.id, "/update"), body)
     return this.act("update", body, wait !== false)
   }
   /** A second box with this one's memory and disks, as of now: same processes, its own identity. */

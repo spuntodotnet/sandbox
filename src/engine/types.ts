@@ -245,8 +245,19 @@ export type UpdateInput = HandleInput & {
   labels?: Record<string, string>
   /** A paused box: restarted all the same, its memory and its programs lost. */
   dropMemory?: boolean
+  dryRun?: DryRun
 }
-export type RestartResult = { /** It goes on after the answer: `describe` says `restarting` until it is over. */ restarting: boolean } & AsyncTrace
+/**
+ * True: everything is looked at as for the real call, by the same code, and refused the same; nothing is done nor written, and
+ * the answer says what it would be. A yes keeps nothing: the memory may be taken by another box before the real call comes.
+ */
+export type DryRun = boolean
+export type RestartResult = {
+  /** It goes on after the answer: `describe` says `restarting` until it is over. */
+  restarting: boolean
+  /** Nothing was done (`dryRun`): `restarting`, and an update's `pending`, are what the real call would have answered. */
+  dryRun?: true
+} & AsyncTrace
 export type UpdateResult = RestartResult & {
   /** What waits now, a restart under way included. */
   pending?: PendingUpdate
@@ -323,9 +334,10 @@ export type Engine = {
   /**
    * A clean shutdown, then a cold boot, with what an `update` left waiting. Everything is checked first: refused, the box
    * runs on. Answers at once, `describe` says `restarting`. A box that is stopped is started (answered once it is). One that is
-   * paused is refused without `dropMemory`. Asked again while it restarts: one restart.
+   * paused is refused without `dropMemory`. Asked again while it restarts: one restart. With `dryRun`, `restarting: false`
+   * is a stopped box, which would be started.
    */
-  restart(input: HandleInput & { dropMemory?: boolean }): Promise<RestartResult>
+  restart(input: HandleInput & { dropMemory?: boolean; dryRun?: DryRun }): Promise<RestartResult>
   /**
    * Change a box that exists: its env, its size or resources, its disks, its labels; never its image. Disks and labels at
    * once; the rest takes a cold boot: this call's, with `apply: "restart"` and a box that runs, else its next one,
