@@ -90,6 +90,7 @@ function unanswered(what: string, err: unknown, signal: AbortSignal, more = ""):
   if (err instanceof TransferError) return new TransferError(`${err.message}${more}`, err.permanent)
   const e = err as { code?: unknown; cause?: { code?: unknown } } | null
   const code = [e?.cause?.code, e?.code].find((c): c is string => typeof c === "string" && /^[A-Z0-9_]{1,64}$/.test(c))
+  if (code === "ENOTFOUND") return new TransferError(`the bucket's name has no address (${code})${more}`, false)
   return new TransferError(`no answer from the bucket for ${what}${code ? ` (${code})` : ""}${more}`, false)
 }
 
@@ -140,8 +141,10 @@ export type Patience = {
    * the very end: with 3 new connections out of 10 that stall, 1500 parts of which one has to fail 13 times is 1 export in 4000.
    */
   giveUpMs: number
+  /** The same for a bucket no connection can be made with (refused, unknown name, no answer, a certificate that is not right): the others wait behind. */
+  unreachableMs: number
 }
-export const PATIENCE: Patience = { openMs: 10_000, stallMs: 3_000, answerMs: 30_000, quickAttempts: 5, slowStallMs: 20_000, slowAnswerMs: 60_000, giveUpMs: 10 * 60_000 }
+export const PATIENCE: Patience = { openMs: 10_000, stallMs: 3_000, answerMs: 30_000, quickAttempts: 5, slowStallMs: 20_000, slowAnswerMs: 60_000, giveUpMs: 10 * 60_000, unreachableMs: 90_000 }
 const WAITS_MS = [1_000, 2_000, 5_000, 10_000, 20_000]
 /** Longer and longer, for a bucket that is overloaded or gone. An attempt that stood still has waited already. */
 export const waitAfter = (p: Patience) => (attempt: number, tookMs: number, sinceMs: number) => {
@@ -158,37 +161,44 @@ type Attempt = {
   ip?: string
   family?: 4 | 6
   reused?: boolean
+  /** A connection was made, and took something. */
+  reached?: boolean
 }
 const mb = (n: number) => (n / 1e6).toFixed(1)
 const howFar = (a: Attempt) => `; ${mb(a.given)} of ${mb(a.total)} MB given to the kernel in ${((performance.now() - a.t0) / 1000).toFixed(1)} s`
 const where = (a?: Attempt) => (a?.ip ? `${a.ip} (IPv${a.family}), ${a.reused ? "reused" : "new"} connection` : "not connected")
 
 /**
- * Node connects to the first address that answers, in the order the system gives them, and stays there even if nothing then goes
- * through: after a failure, those of the other family go first.
+ * The addresses of a bucket: those in IPv4 alone when it has some, those in IPv6 otherwise. Large uploads over IPv6 were seen to stall
+ * where IPv4 never did. No « IPv4 first »: Node turns to the next address when one has not answered within 250 ms.
  */
-const otherFirst = (avoid: 4 | 6): LookupFunction => (host, o, cb) =>
+export const inIPv4: LookupFunction = (host, o, cb) =>
   dns.lookup(host, { ...o, all: true }, (err, found) => {
     if (err) return cb(err, [])
-    const all = [...found].sort((a, b) => Number(a.family === avoid) - Number(b.family === avoid))
-    if (o.all) cb(null, all)
-    else cb(null, all[0]!.address, all[0]!.family)
+    const four = found.filter((a) => a.family === 4)
+    const kept = four.length ? four : found
+    if (!kept.length) cb(Object.assign(new Error("no address"), { code: "ENOTFOUND" }), [])
+    else if (o.all) cb(null, kept)
+    else cb(null, kept[0]!.address, kept[0]!.family)
   })
+// Not Node's own, whose connections may be anyone's, in IPv6. As it does, they drop one nobody used for 5 s.
+const KEPT = { keepAlive: true, timeout: 5_000, lookup: inIPv4 }
+const agents = { "http:": new http.Agent(KEPT), "https:": new https.Agent(KEPT) }
+/** What a request to this address is made with. `fresh`: a connection of its own, kept for nobody. */
+const way = (url: URL, fresh = false) => ({ lookup: inIPv4, agent: fresh ? (false as const) : agents[url.protocol as keyof typeof agents] })
 
 /**
  * By `node:http`, which follows no redirection, and writes the chunks as they are: `fetch` copies a body twice, and a part may be
  * of 512 MiB.
  */
-function put(at: string, body: Buffer[], headers: Record<string, string> | undefined, signal: AbortSignal, a: Attempt, o: Pick<Patience, "openMs" | "stallMs" | "answerMs"> & { fresh: boolean; avoid?: 4 | 6 }): Promise<Response> {
+function put(at: string, body: Buffer[], headers: Record<string, string> | undefined, signal: AbortSignal, a: Attempt, o: Pick<Patience, "openMs" | "stallMs" | "answerMs"> & { fresh: boolean }): Promise<Response> {
   return new Promise((resolve, reject) => {
     const url = new URL(at)
     const req = (url.protocol === "https:" ? https : http).request(url, {
       method: "PUT",
       headers: { ...headers, "content-length": a.total },
       signal,
-      // No agent: a connection of its own, kept for nobody.
-      ...(o.fresh ? { agent: false as const } : {}),
-      ...(o.avoid ? { lookup: otherFirst(o.avoid) } : {}),
+      ...way(url, o.fresh),
     })
     let socket: Socket | undefined
     req.on("socket", (s) => {
@@ -210,7 +220,7 @@ function put(at: string, body: Buffer[], headers: Record<string, string> | undef
     req.on("error", (err) => answered || reject(err))
     req.on("response", (res) => {
       // A refusal may come before the whole part is sent: the rest is not.
-      answered = true
+      answered = a.reached = true
       within(o.answerMs, "the upload stood still: an answer not ended")
       void (async () => {
         const kept: Buffer[] = []
@@ -241,6 +251,7 @@ function put(at: string, body: Buffer[], headers: Record<string, string> | undef
         const more = req.write(c, (err) => {
           if (err || answered) return
           a.given += c.length
+          a.reached = true
           moved()
         })
         if (!more && !req.destroyed) await new Promise<void>((r) => (wake = r))
@@ -286,25 +297,30 @@ export async function sendObject(
     }
   }
   let last: Attempt | undefined
-  /** Of the last attempt that failed: the next parts keep away from it too. */
-  let avoid: 4 | 6 | undefined
+  /** Since when the bucket cannot be reached at all. */
+  let away: number | undefined
   const send: Put = async (url, body, headers, attempt = 1) => {
+    if (attempt === 1) away = undefined
     const a: Attempt = (last = { t0: performance.now(), total: body.reduce((n, c) => n + c.length, 0), given: 0 })
     let res: Response
     try {
-      res = await put(url, body, headers, signal, a, { ...limits(attempt), fresh: attempt > 1, avoid })
+      res = await put(url, body, headers, signal, a, { ...limits(attempt), fresh: attempt > 1 })
     } catch (err) {
-      avoid = a.family ?? avoid
       throw unanswered("the upload", err, signal, howFar(a))
     }
     // GCS says « go on » with a 308 that leads nowhere.
     if (res.ok || (target.kind === "resumable" && res.status === 308 && !res.headers.has("location"))) return res
-    avoid = a.family ?? avoid
     throw refusal("the upload", res.status, await codeOf(res.body), howFar(a))
   }
   const again: Again = {
     signal,
-    wait: waitAfter(patience),
+    wait: (attempt, tookMs, sinceMs) => {
+      const wait = waitAfter(patience)(attempt, tookMs, sinceMs)
+      if (last?.reached) return ((away = undefined), wait)
+      const now = performance.now()
+      away ??= now
+      return wait !== undefined && now - away + wait <= patience.unreachableMs ? wait : undefined
+    },
     failed: (part, err, wait) => opts.onFailed?.(`${part}: ${said(err)}; ${where(last)}; ${wait === undefined ? "given up" : `sent again in ${wait / 1000} s`}`),
   }
   try {
@@ -409,7 +425,7 @@ export async function receiveObject(source: ImportSource, sink: Writable, opts: 
   try {
     res = await new Promise<http.IncomingMessage>((resolve, reject) => {
       const url = new URL(source.url)
-      const req = (url.protocol === "https:" ? https : http).get(url, { headers: source.headers, signal }, resolve)
+      const req = (url.protocol === "https:" ? https : http).get(url, { headers: source.headers, signal, ...way(url) }, resolve)
       req.setTimeout(SILENCE_MS, () => req.destroy(Object.assign(new Error("silent"), { code: "ETIMEDOUT" })))
       req.on("error", reject)
     })

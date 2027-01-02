@@ -10,12 +10,12 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import https from "node:https"
 import net, { type AddressInfo, type Socket } from "node:net"
 import { tmpdir } from "node:os"
-import { Readable } from "node:stream"
+import { PassThrough, Readable } from "node:stream"
 import { setTimeout as sleep } from "node:timers/promises"
 import tls from "node:tls"
 import zlib from "node:zlib"
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest"
-import { PATIENCE, sendObject, waitAfter, type Patience } from "../src/engine/transfer-io"
+import { PATIENCE, receiveObject, sendObject, waitAfter, type Patience } from "../src/engine/transfer-io"
 
 // Made here: no key in the repository.
 const dir = mkdtempSync(`${tmpdir()}/fc-tls-`)
@@ -64,8 +64,10 @@ await new Promise<void>((r) => bucket.listen(0, "127.0.0.1", r))
 /** The network: what it does of each connection's bytes before they reach the bucket. */
 let through: (nth: number, bytes: number, ended: AbortSignal) => unknown = () => {}
 let opened = 0
+const relayed = new Set<Socket>()
 const relay = net.createServer({ pauseOnConnect: true }, async (from) => {
   const nth = ++opened
+  relayed.add(from)
   const ended = new AbortController()
   const to = net.connect((bucket.address() as AddressInfo).port, "127.0.0.1")
   from.on("error", () => {})
@@ -98,7 +100,8 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.restoreAllMocks()
-  https.globalAgent.destroy()
+  for (const s of relayed) s.destroy()
+  relayed.clear()
 })
 afterAll(() => {
   bucket.closeAllConnections()
@@ -208,18 +211,87 @@ it("stops at once while it waits to send a part again", async () => {
   expect(seen).toHaveLength(1)
 })
 
-it("after a failure, tries the addresses of the other family first, for the next parts too", async () => {
-  // Connects, then nothing goes through: Node would stay there.
-  const hole = net.createServer((s) => void s.on("error", () => {}).pause())
-  const six = await new Promise<boolean>((r) => hole.once("error", () => r(false)).listen(port, "::1", () => r(true)))
-  if (!six) return console.warn("no IPv6 here: not tried")
-  vi.spyOn(dns, "lookup").mockImplementation(((_h: string, _o: unknown, cb: (e: null, a: dns.LookupAddress[]) => void) => cb(null, [{ address: "::1", family: 6 }, { address: "127.0.0.1", family: 4 }])) as never)
+// ── Which address ───────────────────────────────────────────────────────────
+
+/** Names as a resolver would give them. */
+const named = (...found: [string, 4 | 6][]) =>
+  vi.spyOn(dns, "lookup").mockImplementation(((_h: string, _o: unknown, cb: (e: Error | null, a?: dns.LookupAddress[]) => void) =>
+    found.length ? cb(null, found.map(([address, family]) => ({ address, family }))) : cb(Object.assign(new Error("getaddrinfo ENOTFOUND localhost"), { code: "ENOTFOUND" }))) as never)
+/** The same bucket by IPv6, and how many came that way; undefined where there is no IPv6. */
+async function byIPv6() {
+  let came = 0
+  const sockets = new Set<Socket>()
+  const six = net.createServer((s) => {
+    came++
+    sockets.add(s)
+    const to = net.connect((bucket.address() as AddressInfo).port, "127.0.0.1")
+    s.on("error", () => to.destroy()).on("close", () => to.destroy()).pipe(to).on("error", () => s.destroy()).on("close", () => s.destroy()).pipe(s)
+  })
+  if (!(await new Promise<boolean>((r) => six.once("error", () => r(false)).listen(port, "::1", () => r(true))))) return void console.warn("no IPv6 here: not tried")
+  return { came: () => came, close: () => (sockets.forEach((s) => s.destroy()), six.close()) }
+}
+
+it("goes by IPv4 when the name has it, however the addresses come, and stays there after a failure", async () => {
+  const six = await byIPv6()
+  if (!six) return
+  named(["::1", 6], ["127.0.0.1", 4])
+  through = (nth, n, ended) => nth <= 2 && n > 300_000 && forever(ended)
   try {
-    await send(2.5 * PART, { openMs: 500 })
-    expect(lines).toEqual([expect.stringMatching(/^part 1: .*; ::1 \(IPv6\), new connection; sent again in 1 s$/)])
+    await send(2.5 * PART, { answerMs: 400 })
+    expect(lines).toEqual(Array(2).fill(expect.stringMatching(/; 127\.0\.0\.1 \(IPv4\), new connection; sent again in \d s$/)))
+    expect(six.came()).toBe(0)
   } finally {
-    hole.close()
+    six.close()
   }
+}, 15_000)
+
+it("never turns to IPv6 when IPv4 does not answer", async () => {
+  const six = await byIPv6()
+  if (!six) return
+  // Nobody listens on that one.
+  named(["::1", 6], ["127.0.0.9", 4])
+  try {
+    await expect(send(0.5 * PART, { unreachableMs: 1500 })).rejects.toThrow(/ECONNREFUSED/)
+    expect(lines).toHaveLength(2)
+    expect(six.came()).toBe(0)
+  } finally {
+    six.close()
+  }
+}, 10_000)
+
+it("goes by IPv6 when the name has nothing else", async () => {
+  const six = await byIPv6()
+  if (!six) return
+  named(["::1", 6])
+  odd = (s, nth) => nth === 1 && (timedOut(s.res), true)
+  try {
+    await send(0.5 * PART)
+    expect(lines).toEqual([expect.stringMatching(/; ::1 \(IPv6\), new connection; /)])
+    expect(six.came()).toBe(2)
+  } finally {
+    six.close()
+  }
+}, 10_000)
+
+it("downloads by IPv4 too, and checks the certificate against the name all the same", async () => {
+  const six = await byIPv6()
+  if (!six) return
+  named(["::1", 6], ["127.0.0.1", 4])
+  const get = (host: string) => receiveObject({ url: `https://${host}:${port}/1`, bytes: 1, sha256: "" }, new PassThrough(), { mbPerS: 0, signal: new AbortController().signal })
+  odd = (s) => (s.res.writeHead(404).end(), true)
+  try {
+    await expect(get("localhost")).rejects.toThrow("the bucket refused the download: HTTP 404")
+    await expect(get("elsewhere.test")).rejects.toThrow("no answer from the bucket for the download (ERR_TLS_CERT_ALTNAME_INVALID)")
+    expect(six.came()).toBe(0)
+  } finally {
+    six.close()
+  }
+})
+
+it("says that a name has no address, and does not try for 10 minutes", async () => {
+  named()
+  await expect(send(0.5 * PART, { unreachableMs: 1500 })).rejects.toThrow(/^part 1: the bucket's name has no address \(ENOTFOUND\); 0\.0 of 0\.5 MB given to the kernel in 0\.0 s \(tried 2 times\)$/)
+  expect(lines).toEqual([expect.stringMatching(/; not connected; sent again in 1 s$/), expect.stringMatching(/; not connected; given up$/)])
 }, 10_000)
 
 it("has more patience after a few attempts: a slow network gets there", async () => {
