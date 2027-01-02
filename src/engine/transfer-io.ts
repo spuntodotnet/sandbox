@@ -6,7 +6,7 @@ import type { LookupFunction, Socket } from "node:net"
 import { Readable, Transform, Writable, type TransformCallback } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import zlib from "node:zlib"
-import { upload, type Again, type Put, type Uploaded } from "./artifact"
+import { MAX_ERROR_BODY, codeOf, passing, upload, type Again, type Put, type Uploaded } from "./artifact"
 import { SandboxError, type ImportSource, type WriteTarget } from "./types"
 
 // ── A disk's bytes, to a bucket and back ────────────────────────────────────
@@ -59,26 +59,6 @@ export function checkHeaders(headers: unknown, what: string): Record<string, str
   return headers as Record<string, string>
 }
 
-const MAX_ERROR_BODY = 64 * 1024
-/** S3's `<Code>` in the first bytes of a refusal; nothing else of it is kept. */
-async function codeOf(body: AsyncIterable<Uint8Array> | null): Promise<string | undefined> {
-  let text = ""
-  try {
-    if (body)
-      for await (const c of body) {
-        text += Buffer.from(c).toString("latin1")
-        if (text.length >= MAX_ERROR_BODY) break
-      }
-  } catch {
-    // Cut short: the status is enough.
-  }
-  return /<Code>([A-Za-z0-9.]{1,64})<\/Code>/.exec(text)?.[1]
-}
-/**
- * Worth trying again. S3 says with a 400 that the connection went quiet (`RequestTimeout`), the only code of a 4xx that the AWS SDKs
- * all try again as it is: the others want another signature, or another request.
- */
-const passing = (status: number, code?: string) => status >= 500 || status === 408 || status === 429 || code === "RequestTimeout"
 const refusal = (what: string, status: number, code: string | undefined, more = "") =>
   new TransferError(
     `the bucket refused ${what}: HTTP ${status}${code ? ` (${code})` : ""}${status === 401 || status === 403 ? ", the signed address has expired or does not allow it" : status >= 300 && status < 400 ? ", a redirection, which is not followed" : ""}${more}`,

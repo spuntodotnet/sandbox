@@ -1,7 +1,7 @@
 import { spawn as spawnChild } from "node:child_process"
 import { createHash } from "node:crypto"
 import { humanBytes } from "./artifact"
-import { exited } from "./builds"
+import { exited, whyFailed } from "./builds"
 import { DATASET, GIB, PANIC_POOL_FREE_PCT, SIZES, checkResources, maxDiskGb, transferRate } from "./config"
 import { ms, run } from "./host-commands"
 import { panicFirstPct } from "./panic"
@@ -445,12 +445,10 @@ async function receiveDisk(dataset: string, source: ImportSource, sizeBytes: num
   try {
     await receiveObject(source, child.stdin!, { mbPerS: transferRate(), signal, onBytes })
   } catch (err) {
-    // It ended first: why is its own to say, all we saw is a closed pipe.
-    const gone = !signal.aborted && !(err instanceof SandboxError) && /^(EPIPE|ECONNRESET|ERR_STREAM_(PREMATURE_CLOSE|DESTROYED))$/.test(String((err as { code?: unknown }).code))
-    const why = gone ? await Promise.race([done.then(() => undefined, (e: unknown) => e), new Promise<undefined>((r) => void setTimeout(() => r(undefined), 2_000).unref())]) : undefined
+    const why = signal.aborted || err instanceof SandboxError ? err : await whyFailed(done, err)
     child.kill("SIGKILL")
     await done.catch(() => {})
-    throw why ?? err
+    throw why
   }
   await done
   const rows = (await run("zfs", ["list", "-Hp", "-t", "all", "-o", "name,type,volsize", "-r", dataset])).trim().split("\n").map((l) => l.split("\t"))
