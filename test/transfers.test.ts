@@ -33,7 +33,7 @@ const host = vi.hoisted(() => {
     /** Before a command is answered. */
     before: null as null | ((line: string) => unknown),
     /** `zfs` processes not ended yet. */
-    running: new Set<object>(),
+    running: new Set<{ args: string[]; kill: () => void }>(),
   }
 })
 const pool = host.pool as Map<string, Dataset>
@@ -130,7 +130,7 @@ vi.mock("node:child_process", async (original) => {
     return { stdin: { on() {}, end() {} } }
   }
   const spawn = (_cmd: string, args: string[]) => {
-    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => end(1) })
+    const child = Object.assign(new EventEmitter(), { args, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => end(1) })
     host.commands.push(`zfs ${args.join(" ")}`)
     host.running.add(child)
     let over = false
@@ -180,7 +180,7 @@ vi.mock("../src/engine/admission", async (original) => ({ ...(await original<typ
 vi.mock("../src/engine/zfs", async (original) => ({ ...(await original<typeof import("../src/engine/zfs")>()), waitDev: async () => {} }))
 
 const { engine, _test } = await import("../src/engine")
-const { reg, save, registryFile, resetRegistry } = await import("../src/engine/registry")
+const { reg, save, registryFile, resetRegistry, serial } = await import("../src/engine/registry")
 const { checkImportRef, maxObjectBytes, resumeTransfers, resetTransfers, sweepImports } = await import("../src/engine/transfers")
 const { Pacer, notOneDisk, said } = await import("../src/engine/transfer-io")
 const { pruneDisks } = await import("../src/engine/prune")
@@ -248,7 +248,7 @@ beforeEach(() => {
   resetTransfers()
 })
 afterEach(async () => {
-  await vi.waitFor(() => expect(host.running.size).toBe(0))
+  await vi.waitFor(() => expect([...host.running].map((c) => c.args.join(" "))).toEqual([]))
   expect(fatal).toEqual([])
   save()
   const all = [...printed, readFileSync(registryFile(), "utf8"), inspect(errors, { depth: 9 }), inspect(spans.getFinishedSpans().map((s) => [s.name, s.attributes, s.events, s.status]), { depth: 9, maxArrayLength: null })].join("\n")
@@ -274,6 +274,11 @@ const refused = async (p: Promise<unknown>, want: object) => {
   const err = await p.then(() => undefined, (e) => e)
   errors.push(err)
   expect(err).toMatchObject(want)
+}
+/** What systemd does to all a stopped daemon had started. */
+const killed = async () => {
+  for (const c of host.running) c.kill()
+  await vi.waitFor(() => expect(host.running.size).toBe(0))
 }
 /** All a pool holds of an import. */
 const left = (ref: string) => [...pool.keys()].filter((k) => k.includes(ref) || k.startsWith(`${IN}/`))
@@ -408,13 +413,11 @@ describe("export", () => {
     await vi.waitFor(() => expect(requests.length).toBe(1))
     const file = readFileSync(registryFile(), "utf8")
     expect(JSON.parse(file).templates["dsk-a-1"].export.state).toBe("uploading")
-    const before = { ...reg().templates }
     resetRegistry()
     resetTransfers()
     for (const ref of ["dsk-a-1", "dsk-b-1"]) expect(await engine.templateExportStatus({ ref })).toMatchObject({ state: "failed", error: expect.stringContaining("restart"), disks: { root: { state: "failed" } } })
-    expect(before).toBeTruthy()
     odd = null
-    bucket.closeAllConnections()
+    await killed()
     await engine.exportTemplate({ ref: "dsk-b-1", targets: both })
     await exported("dsk-b-1")
   })
@@ -457,7 +460,7 @@ describe("import", () => {
       expect(st).toMatchObject({ state: "error", detail: expect.stringMatching(why) })
       await vi.waitFor(() => expect(left("imp-x1")).toEqual([]))
       for (const [name, d] of others) expect(pool.get(name)).toBe(d)
-      await refused(engine.create({ sandboxId: "x", name: "x", image: "i", bootstrap: "true", env: {}, from: "imp-x1" }), { code: "invalid", message: expect.stringContaining("imp-x1 failed") })
+      await refused(engine.create({ sandboxId: "x", name: "x", image: "i", bootstrap: "true", env: {}, from: "imp-x1" }), { code: "not_found", message: expect.stringContaining("imp-x1 failed") })
     }
     objects.set("/workspace", good.subarray(0, -10))
     await fails(/bytes, not the \d+ announced/)
@@ -588,6 +591,60 @@ describe("import", () => {
     expect(await settled("imp-x1")).toMatchObject({ state: "error", detail: expect.stringContaining("nearly full") })
     await vi.waitFor(() => expect(left("imp-x1")).toEqual([]))
     bucket.closeAllConnections()
+  })
+
+  it("is the same one under other signed addresses: read once, and started over with the new ones after an error", async () => {
+    const { manifest, sources } = await sent()
+    // Signed again, and a manifest that a database gave back in another order.
+    const signed = (n: number) => Object.fromEntries(Object.entries(sources).reverse().map(([k, v]) => [k, { sha256: v.sha256, bytes: v.bytes, url: `${base}/${k}?n=${n}&${SECRET}` }]))
+    const shuffled = Object.fromEntries(Object.entries(manifest).reverse()) as unknown as typeof manifest
+    const ask = (n: number) => engine.importTemplate({ ref: "imp-x1", manifest: shuffled, sources: signed(n) })
+    const seen: string[] = []
+    let open = () => {}
+    const gate = new Promise<void>((r) => (open = r))
+    odd = async (req) => (seen.push(req.url!.split("&")[0]!), void (await gate))
+    await engine.importTemplate({ ref: "imp-x0", manifest, sources })
+    for (const n of [1, 2]) expect(await ask(n)).toMatchObject({ ref: "imp-x1" })
+    expect((await engine.templateStatus({ ref: "imp-x1" })).detail).toBe("waiting for its turn")
+    open()
+    await vi.waitFor(() => expect(seen).toContain("/root?n=1"))
+    await ask(3)
+    expect((await settled("imp-x1")).state).toBe("ready")
+    await ask(4)
+    expect(seen.filter((u) => u.includes("n="))).toEqual(["/root?n=1", "/workspace?n=1"])
+
+    await engine.deleteTemplate({ ref: "imp-x1" })
+    seen.length = 0
+    odd = (req, res) => (seen.push(req.url!.split("&")[0]!), req.url!.includes("n=5") && (res.writeHead(403).end(), true))
+    await ask(5)
+    expect((await settled("imp-x1")).state).toBe("error")
+    await ask(6)
+    expect((await settled("imp-x1")).state).toBe("ready")
+    expect(seen).toEqual(["/root?n=5", "/root?n=6", "/workspace?n=6"])
+  })
+
+  it("never lets a box start on the plain image in its place", async () => {
+    const make = (id: string) => engine.create({ sandboxId: id, name: id, image: "i", bootstrap: "true", env: {}, from: "imp-x1" })
+    await refused(make("x"), { code: "not_found", message: "no import imp-x1 on this machine" })
+    expect(reg().vms).toEqual({})
+    const { manifest, sources } = await sent()
+    let open = () => {}
+    const gate = new Promise<void>((r) => (open = r))
+    odd = async () => void (await gate)
+    await engine.importTemplate({ ref: "imp-x1", manifest, sources })
+    await refused(make("x"), { code: "not_found", message: "the import imp-x1 is not ready" })
+    open()
+    await settled("imp-x1")
+    // Gone once the create has answered (a delete waits for it: another registry, a hand).
+    let turn = () => {}
+    void serial("sbx-x", () => new Promise<void>((r) => (turn = r)))
+    await make("x")
+    delete reg().templates["imp-x1"]
+    turn()
+    await vi.waitFor(() => expect(reg().vms["sbx-x"]).toMatchObject({ state: "error", error: expect.stringContaining("no import imp-x1 on this machine") }))
+    expect(host.commands.some((c) => c.includes("images/"))).toBe(false)
+    await engine.deleteTemplate({ ref: "imp-x1" })
+    await refused(make("y"), { code: "not_found" })
   })
 
   it("goes one at a time", async () => {

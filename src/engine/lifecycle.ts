@@ -12,6 +12,7 @@ import { hasten } from "./throttle"
 import { Build, Snapshot, Template, Vm, reg, save, serial } from "./registry"
 import { cleanShutdown, copyIn, readyTemplateOf, sameKernel, vmDir } from "./snapshots"
 import { coldBoot, loadSnapshot, stopVmm } from "./vmm"
+import { isImport } from "./transfers"
 import { destroyDataset, ds, exists, growTo, held, mkfs, waitDev } from "./zfs"
 import { annotate, mark, stepOf } from "./trace"
 import { forgetUpdates } from "./update"
@@ -74,7 +75,7 @@ export const sourceOf = stepOf("engine.source", (from: string | undefined) => (f
     save()
   }
   // An import is somebody's data, as a fork is: never the plain image in its place.
-  if (template?.import) throw new SandboxError(`the import ${from} cannot be used: ${template.error}`, "invalid")
+  if (isImport(from)) throw new SandboxError(template ? `the import ${from} cannot be used: ${template.error}` : `no import ${from} on this machine`, "not_found")
   const why = template?.error ?? build?.error ?? "unknown on this machine"
   console.warn(`[firecracker] ${from}: ${why} — booting the image instead`)
   return {}

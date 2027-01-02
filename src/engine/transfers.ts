@@ -542,6 +542,8 @@ export async function dropReady({ guid, clones }: Awaited<ReturnType<typeof read
 
 /** As after a restart of the daemon (a test's). */
 export function resetTransfers() {
+  // Those of a daemon that is no more: one that waited for its turn must not begin.
+  for (const t of live.values()) t.abort.abort(new TransferError("stopped"))
   live.clear()
   making.clear()
   leavingTemplates.clear()

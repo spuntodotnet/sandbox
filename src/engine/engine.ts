@@ -42,14 +42,16 @@ function resourcesFor(raw: unknown, from?: string) {
 /** The RAM a create announces: what it asked for, else (a copy) its source's, else its size's. */
 const memoryOf = (resources: { memoryMib?: number } | undefined, from?: string) => resources?.memoryMib ?? (from ? specOf({ size: reg().templates[from]?.size ?? "small", resources: reg().templates[from]?.resources }).memMib : undefined)
 /**
- * A template whose disks a create is about to clone: not one being deleted, nor an import that failed — its caller wants
- * those data, a box with the plain image in their place would look right and be empty.
+ * A template whose disks a create is about to clone: not one being deleted, nor an import that is not there, whole — its
+ * caller wants those data.
  */
 function assertSource(from?: string) {
   const tpl = from ? reg().templates[from] : undefined
+  // A restoration asked too late, or of another machine: an empty box would look like the one that was sent.
+  if (isImport(from) && tpl?.state !== "ready" && !leavingTemplates.has(from!))
+    throw new SandboxError(tpl?.state === "error" ? `the import ${from} failed: ${tpl.error}` : tpl ? `the import ${from} is not ready` : `no import ${from} on this machine`, "not_found")
   if (!tpl) return
   if (leavingTemplates.has(tpl.ref)) throw new SandboxError(`template ${tpl.ref} is being deleted`, "invalid")
-  if (isImport(tpl.ref) && tpl.state === "error") throw new SandboxError(`the import ${tpl.ref} failed: ${tpl.error}`, "invalid")
 }
 const resourceAttrs = (r: unknown) => {
   const x = (r && typeof r === "object" ? r : {}) as Record<string, unknown>
