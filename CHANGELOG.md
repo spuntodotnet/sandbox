@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.9
 
 - **`POST /v1/sandboxes?wait=false` answers at once**, as the docs said and as `start`, `stop`, `pause` and `fork` do. Only
   `wait: false` in the body was read; it still is.
