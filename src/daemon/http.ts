@@ -129,6 +129,10 @@ export const routes: Route[] = [
   ["GET", /^\/v1\/snapshots$/, async () => Promise.all(Object.values(db().snapshots).map(svc.snapshotView))],
   ["GET", /^\/v1\/snapshots\/([^/]+)$/, async ({ params }) => svc.snapshotView(svc.findSnapshot(params[0]!))],
   ["DELETE", /^\/v1\/snapshots\/([^/]+)$/, async ({ params }) => (await svc.deleteSnapshot(params[0]!), { ok: true })],
+  // Signed addresses come in these two bodies: never in an answer, a log nor a trace.
+  ["POST", /^\/v1\/snapshots\/import$/, async ({ req }) => svc.importSnapshot(await body(req))],
+  ["POST", /^\/v1\/snapshots\/([^/]+)\/export$/, async ({ params, req }) => svc.exportSnapshot(params[0]!, await body(req))],
+  ["GET", /^\/v1\/snapshots\/([^/]+)\/export$/, async ({ params }) => svc.snapshotExport(params[0]!)],
 
   [
     "POST",

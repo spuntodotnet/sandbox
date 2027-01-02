@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { SandboxError } from "./types"
 import { STATE } from "./config"
 import { stepSync } from "./trace"
-import type { PendingUpdate, RamKind, Resources } from "./types"
+import type { PendingUpdate, RamKind, Resources, TemplateExportStatus, TemplateManifest } from "./types"
 import type { StopReason } from "./oom"
 
 // ── Registry ────────────────────────────────────────────────────────────────
@@ -130,6 +130,10 @@ export type Template = {
   pauseMs?: number
   ramKind?: RamKind
   createdAt: string
+  /** Its disks sent to a bucket, or on their way (transfers.ts): never an address. An older engine ignores it. */
+  export?: TemplateExportStatus & { manifest: TemplateManifest }
+  /** It came from a bucket, or is on its way. `digest`: of what was asked. `left`: a failed one's disks may still be there. */
+  import?: { digest: string; disks: string[]; left?: boolean }
 }
 /**
  * `digest`: what `image` pointed at when it was unpacked — absent for the disks of before 2026-11-10,

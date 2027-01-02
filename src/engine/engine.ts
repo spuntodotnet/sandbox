@@ -22,6 +22,7 @@ import { canLoad, cleanShutdown, finishStop, freezeDisks, freezeTemplate, giveUp
 import { asyncTrace, background, detached, op, type Outcome } from "./trace"
 import { assertStarts, bootLate, bootWith, isDry, nextOf, pendingOf, restartOf, restartVm, sizesOf, updateVm, updateView } from "./update"
 import { boxUsage } from "./usage"
+import { clearDisks, clonesMade, dropReady, exportTemplate, holdTemplate, importDetail, importTemplate, isImport, leavingTemplates, readyOf, settleTransfers, stopTransfers, templateDisks, templateExportStatus } from "./transfers"
 import { bootExtraOf, bootstrapFor, fc, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive, unitOf } from "./vmm"
 import { hasten, limitScratch } from "./throttle"
 import { checkVolumes, singleDisk, singleDiskDefault, workspaceOnly, diskToGrow, tplPart, volParent } from "./volumes"
@@ -40,6 +41,18 @@ function resourcesFor(raw: unknown, from?: string) {
 }
 /** The RAM a create announces: what it asked for, else (a copy) its source's, else its size's. */
 const memoryOf = (resources: { memoryMib?: number } | undefined, from?: string) => resources?.memoryMib ?? (from ? specOf({ size: reg().templates[from]?.size ?? "small", resources: reg().templates[from]?.resources }).memMib : undefined)
+/**
+ * A template whose disks a create is about to clone: not one being deleted, nor an import that is not there, whole — its
+ * caller wants those data.
+ */
+function assertSource(from?: string) {
+  const tpl = from ? reg().templates[from] : undefined
+  // A restoration asked too late, or of another machine: an empty box would look like the one that was sent.
+  if (isImport(from) && tpl?.state !== "ready" && !leavingTemplates.has(from!))
+    throw new SandboxError(tpl?.state === "error" ? `the import ${from} failed: ${tpl.error}` : tpl ? `the import ${from} is not ready` : `no import ${from} on this machine`, "not_found")
+  if (!tpl) return
+  if (leavingTemplates.has(tpl.ref)) throw new SandboxError(`template ${tpl.ref} is being deleted`, "invalid")
+}
 const resourceAttrs = (r: unknown) => {
   const x = (r && typeof r === "object" ? r : {}) as Record<string, unknown>
   return { ...(x.cpus != null ? { "sandbox.cpus": Number(x.cpus) } : {}), ...(x.memoryMib != null ? { "sandbox.memory_mib": Number(x.memoryMib) } : {}), ...(x.diskGb != null ? { "sandbox.disk_gb": Number(x.diskGb) } : {}) }
@@ -122,6 +135,7 @@ export const engine: Engine = {
         span.setAttribute("sandbox.create.repeated", true)
         return { handle }
       }
+      assertSource(input.from)
       const existing = reg().vms[handle]
       if (existing?.state === "error") detached(() => void removeVm(existing, true).catch(() => {}))
       // Behind a destroy still running (a rebuild): `serial` below waits for it, disks and network.
@@ -144,9 +158,11 @@ export const engine: Engine = {
       }
       reg().vms[handle] = vm
       save()
+      // Said before the answer: its caller may delete the template as soon as it has it.
+      const cloned = input.from && reg().templates[input.from]?.kind === "disks" ? holdTemplate(input.from) : () => {}
       // Fire and forget: an image can take minutes, the platform's budget is 10 s. In a trace of its own.
       const boot = background("sandbox.boot", { ...about, "sandbox.size": size })
-      void serial(handle, () => boot.run(() => createInBackground(vm, { ...input, registryAuth }), () => bootOutcome(vm)))
+      void serial(handle, () => boot.run(() => createInBackground(vm, { ...input, registryAuth }, cloned), () => bootOutcome(vm)).finally(cloned))
       // A `from` this machine does not have (its build was cleaned up by hand, the machine replaced):
       // the box boots the image, and the platform hears it — its build or model is lost, not ready.
       const known = !input.from || !!reg().templates[input.from] || !!reg().builds[input.from]
@@ -599,49 +615,40 @@ export const engine: Engine = {
   async templateStatus({ ref }) {
     const tpl = reg().templates[ref]
     if (!tpl) return { state: "error", detail: `template ${ref} not found` }
+    settleTransfers(tpl)
     if (tpl.state === "error") return { state: "error", detail: tpl.error }
-    if (tpl.state === "pending") return { state: "pending", detail: "copying the memory" }
+    if (tpl.state === "pending") return { state: "pending", detail: tpl.import ? importDetail(tpl) : "copying the memory" }
     // Booted, never loaded: no RAM to size, no kernel to match.
-    if (tpl.kind === "disks") return { state: "ready", detail: "disks only" }
+    if (tpl.kind === "disks") return { state: "ready", detail: "disks only", ...(await templateDisks(tpl)) }
     // Made under another kernel: a copy would boot its disks rather than load its RAM — the
     // platform deletes a member's model that is stale this way (§ 4.11).
     return { state: "ready", detail: `${Math.round(statSync(tpl.mem).size / 1024 ** 2)} MB of RAM`, ...(sameKernel(tpl) ? {} : { stale: true }) }
   },
 
   deleteTemplate({ ref }) {
-    return op("delete_template", { "sandbox.template.ref": ref }, async () => {
-      const tpl = reg().templates[ref]
-      if (!tpl) return
-      // A fork nobody made a copy of: the source's snapshots and its memory.
-      if (tpl.kind === "fork") {
-        for (const snap of [tpl.disks?.root, tpl.disks?.ws]) if (snap) await run("zfs", ["destroy", snap]).catch(() => {})
-        await destroyMem(ref)
-        await run("zfs", ["destroy", `${ds.mem(tpl.handle)}@${ref}`]).catch(() => {})
-        rmSync(join(STATE, "templates", ref), { recursive: true, force: true })
-        delete reg().templates[ref]
-        return void save()
-      }
-      // Its disks are clones of `@<ref>` snapshots on the box it was taken from: those go too, unless
-      // something still depends on them (boxes cloned from the template, after a promote).
-      const origins: string[] = []
-      const parts = ["root", ...(singleDisk(tpl) ? [] : ["ws"]), ...(tpl.volumes ?? []).filter((v) => v.name !== "workspace").map((v) => tplPart(v.name))]
-      for (const part of parts) {
-        const origin = (await run("zfs", ["get", "-H", "-o", "value", "origin", ds.tpl(ref, part)]).catch(() => "")).trim()
-        if (origin.includes(`@${ref}`)) origins.push(origin)
-        // Boxes cloned from it keep its blocks (destroyDataset promotes one of them).
-        await destroyDataset(ds.tpl(ref, part))
-      }
-      for (const snap of origins) {
-        await run("zfs", ["destroy", snap]).catch((err) => console.warn(`[firecracker] keeping ${snap}: ${err.message}`))
-      }
-      // Its memory: boxes cloned their base from it (promoted, they keep its blocks); boxes loaded
-      // from it and still running map its file (then it waits in the graveyard, and the snapshot of
-      // its source's memory goes with the sweep once nothing is cloned from it).
-      await destroyMem(ref)
-      await run("zfs", ["destroy", `${ds.mem(tpl.handle)}@${ref}`]).catch(() => {})
-      rmSync(join(STATE, "templates", ref), { recursive: true, force: true })
-      delete reg().templates[ref]
-      save()
+    return op("delete_template", { "sandbox.template.ref": ref }, () => {
+      // Asked again while it goes: one delete.
+      const going = leavingTemplates.get(ref)
+      if (going) return going
+      const gone = deleteTemplateNow(ref).finally(() => leavingTemplates.delete(ref))
+      leavingTemplates.set(ref, gone)
+      return gone
+    })
+  },
+
+  exportTemplate(input) {
+    return op("export_template", { "sandbox.template.ref": input.ref }, async () => {
+      await ensureHost()
+      return exportTemplate(input)
+    })
+  },
+
+  templateExportStatus,
+
+  importTemplate(input) {
+    return op("import_template", { "sandbox.template.ref": String(input.ref).slice(0, 64) }, async () => {
+      await ensureHost()
+      return importTemplate(input)
     })
   },
 
@@ -677,8 +684,50 @@ export const engine: Engine = {
     if (input?.compact === true) return compactList()
     const strip = ({ env: _e, originalBootstrap: _o, ...vm }: Vm) => ({ ...vm, env: Object.keys(_e) })
     const builds = Object.values(r.builds).map(({ pre: _p, post: _q, ...b }) => b)
-    return { kernel: { ...GUEST_KERNEL, id: kernelId }, vms: Object.values(r.vms).map(strip), templates: Object.values(r.templates), images: Object.values(r.images), builds }
+    return { kernel: { ...GUEST_KERNEL, id: kernelId }, vms: Object.values(r.vms).map(strip), templates: Object.values(r.templates).map(({ export: e, ...t }) => ({ ...t, ...(e ? { export: { state: e.state, ...(e.error ? { error: e.error } : {}) } } : {}) })), images: Object.values(r.images), builds }
   },
+}
+
+async function deleteTemplateNow(ref: string) {
+  const tpl = reg().templates[ref]
+  if (!tpl) return
+  // A fork nobody made a copy of: the source's snapshots and its memory.
+  if (tpl.kind === "fork") {
+    for (const snap of [tpl.disks?.root, tpl.disks?.ws]) if (snap) await run("zfs", ["destroy", snap]).catch(() => {})
+    await destroyMem(ref)
+    await run("zfs", ["destroy", `${ds.mem(tpl.handle)}@${ref}`]).catch(() => {})
+    rmSync(join(STATE, "templates", ref), { recursive: true, force: true })
+    delete reg().templates[ref]
+    return void save()
+  }
+  await stopTransfers(ref)
+  // A box asked for from it just before keeps what it clones.
+  await clonesMade(ref)
+  if (tpl.state !== "ready") await clearDisks(tpl)
+  // Its disks are clones of `@<ref>` snapshots on the box it was taken from: those go too, unless
+  // something still depends on them (boxes cloned from the template, after a promote).
+  const origins: string[] = []
+  const left: Awaited<ReturnType<typeof readyOf>>[] = []
+  const parts = ["root", ...(singleDisk(tpl) ? [] : ["ws"]), ...(tpl.volumes ?? []).filter((v) => v.name !== "workspace").map((v) => tplPart(v.name))]
+  for (const part of parts) {
+    const origin = (await run("zfs", ["get", "-H", "-o", "value", "origin", ds.tpl(ref, part)]).catch(() => "")).trim()
+    if (origin.includes(`@${ref}`)) origins.push(origin)
+    if (tpl.kind === "disks") left.push(await readyOf(ds.tpl(ref, part)))
+    // Boxes cloned from it keep its blocks (destroyDataset promotes one of them).
+    await destroyDataset(ds.tpl(ref, part))
+  }
+  for (const ready of left) await dropReady(ready)
+  for (const snap of origins) {
+    await run("zfs", ["destroy", snap]).catch((err) => console.warn(`[firecracker] keeping ${snap}: ${err.message}`))
+  }
+  // Its memory: boxes cloned their base from it (promoted, they keep its blocks); boxes loaded
+  // from it and still running map its file (then it waits in the graveyard, and the snapshot of
+  // its source's memory goes with the sweep once nothing is cloned from it).
+  await destroyMem(ref)
+  await run("zfs", ["destroy", `${ds.mem(tpl.handle)}@${ref}`]).catch(() => {})
+  rmSync(join(STATE, "templates", ref), { recursive: true, force: true })
+  delete reg().templates[ref]
+  save()
 }
 
 /**

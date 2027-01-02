@@ -140,6 +140,37 @@ export type ReadTarget = { url: string; headers?: Record<string, string> }
 /** Writes ONE object: an S3 multipart upload (a presigned URL per part), or a GCS resumable session. */
 export type WriteTarget = { kind: "multipart"; uploadId: string; partSize: number; parts: string[] } | { kind: "resumable"; url: string }
 
+/** Reads one exported disk. `bytes` and `sha256` are the object's, as `templateExportStatus` said them: another object is refused. */
+export type ImportSource = ReadTarget & { bytes: number; sha256: string }
+
+/**
+ * What a copy of disks is, beside its disks' bytes: kept by the caller with them, and given back to `importTemplate`. No
+ * variable of the box nor secret in it: they are the caller's to give again at the `create`.
+ */
+export type TemplateManifest = {
+  format: "firecracker-zfs"
+  version: 1
+  size: string
+  resources?: Resources
+  /** The data disks of a box made from it; those not in `volumeDisks` come out empty. Both absent: a box from before volumes, root and workspace. */
+  volumes?: { name: string; sizeGb: number; mount: string; persist: "box" | "keep" }[]
+  volumeDisks?: string[]
+  /** The disks it holds, `root` first: one object each. `usedBytes`: what it takes in a pool. */
+  disks: { name: string; sizeBytes: number; usedBytes: number }[]
+}
+
+export type TransferState = "queued" | "uploading" | "done" | "failed"
+/** An export, whole and disk by disk. `bytes`, `sha256`, `parts`: of the compressed object, as it was sent. */
+export type TemplateExportStatus = {
+  /** `done`: every disk was sent to its end, and each `zfs send` ended well. `none`: never asked. */
+  state: TransferState | "none"
+  error?: string
+  disks: Record<string, { state: TransferState; bytes: number; sha256?: string; parts?: { partNumber: number; etag: string }[] }>
+}
+
+/** A disk a copy holds. `maxBytes`: what its exported object can be at most; sign enough parts for that. */
+export type TemplateDisk = { name: string; sizeGb: number; usedBytes: number; maxBytes: number }
+
 export type BuildInput = {
   /** The caller's id for this build (an idempotency key): its ref is `buildRefOf(buildId)`. */
   buildId: string
@@ -403,8 +434,27 @@ export type Engine = {
   fork(input: HandleInput & { model?: boolean }): Promise<{ ref: string; pauseMs?: number; ram?: RamKind } & AsyncTrace>
   /** A running box's disks without its RAM: boxes made from it boot. A pause of milliseconds. */
   snapshotDisks(input: HandleInput & { /** Which volumes to keep (by name; `root` is always kept): all of them when absent. */ disks?: string[] }): Promise<{ ref: string; pauseMs?: number }>
-  templateStatus(input: { ref: string }): Promise<{ state: "pending" | "ready" | "error"; detail?: string; stale?: boolean }>
+  /** `disks`: of a copy of the disks alone, once ready. */
+  templateStatus(input: { ref: string }): Promise<{ state: "pending" | "ready" | "error"; detail?: string; stale?: boolean; disks?: TemplateDisk[] }>
+  /** An export or an import of it still going is stopped first. A create that is cloning its disks is waited for: the box keeps what it cloned. */
   deleteTemplate(input: { ref: string }): Promise<void>
+  /**
+   * Send a copy of the disks (`snapshotDisks`) to a bucket, each disk as one object: a full `zfs send`, zstd. Answers at once,
+   * `templateExportStatus` follows it. `targets`: one per disk, by name (`root`, `workspace`, a volume's). One export at a
+   * time on a machine, the others wait. Asked again while it goes or once it is done: the same answer, nothing is sent
+   * twice. After a failure it starts over, with the new targets. The copy stays until `deleteTemplate`: completing each
+   * multipart upload, and checking the object, is the caller's.
+   */
+  exportTemplate(input: { ref: string; targets: Record<string, WriteTarget> }): Promise<{ format: "firecracker-zfs"; manifest: TemplateManifest } & AsyncTrace>
+  templateExportStatus(input: { ref: string }): Promise<TemplateExportStatus>
+  /**
+   * A template from what `exportTemplate` sent, on this machine or another, for `create({ from: ref })`. Answers at once:
+   * `templateStatus` says `pending`, then `ready` once every disk is there and is what was sent, or `error` with nothing left
+   * behind. `ref` is the caller's: `imp-`, then lowercase letters, digits and dashes. Asked again with the same
+   * content: the same template; after an error, it starts over. Refused with `capacity` when its disks would not
+   * fit. Only from a bucket one trusts: a guest's disk is code that will run in a box.
+   */
+  importTemplate(input: { ref: string; manifest: TemplateManifest; sources: Record<string, ImportSource> }): Promise<{ ref: string } & AsyncTrace>
   /** The sizes a box can be made at. */
   sizes(): Promise<Size[]>
   /** A stopped box's disks, as two full `zfs send` streams, to two presigned URLs; the machine lets go of them. */

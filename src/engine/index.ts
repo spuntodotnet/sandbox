@@ -10,6 +10,7 @@
  *                        jail/ where each VMM's chroot is
  *   <pool>/spunto        ZFS: images/<id> (an OCI image unpacked into ext4, @ready), vms/<handle>-root
  *                        (a clone of it), ws/<sandboxId> (/workspace, kept across rebuilds), and
+ *                        imports/<ref>-<disk> (a disk being received, until it is checked),
  *                        mem/<handle|ref>: RAM snapshots of boxes and templates, a filesystem each
  *
  * The box itself: the image's filesystem plus `/.spunto/` (tini as PID 1, a static busybox, and
@@ -41,6 +42,7 @@
  *   lifecycle   create and destroy
  *   update      what changes after the create, and the restart it takes
  *   builds      a recipe in a builder microVM
+ *   transfers   a copy of disks out to a bucket and back, on any machine
  *   archive     a stopped box's disks out to a bucket and back
  *   usage       what each box uses, measured on the host
  *   host        host setup at first use (kernel, jailer, datasets, network rules)
@@ -80,6 +82,7 @@ import { imageIdOf } from "./images"
 import { forgive, sweepMem } from "./memory"
 import { resetPauses } from "./pause-queue"
 import { resetBrakes } from "./throttle"
+import { resetTransfers } from "./transfers"
 import { resetRegistry, serial } from "./registry"
 import { migrateLegacyMemory, resetMigration } from "./snapshots"
 import { mmdsData } from "./vmm"
@@ -103,5 +106,6 @@ export const _test = {
     forgetStarted()
     resetPauses()
     resetBrakes()
+    resetTransfers()
   },
 }

@@ -12,7 +12,7 @@ import https from "node:https"
 import { Readable, Transform } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import zlib from "node:zlib"
-import type { ReadTarget, WriteTarget } from "./types"
+import { SandboxError, type ReadTarget, type WriteTarget } from "./types"
 
 /** GCS wants chunks in multiples of 256 KiB; 32 MiB like an S3 part. */
 const RESUMABLE_CHUNK = 32 * 1024 * 1024
@@ -27,20 +27,42 @@ class Pending {
     this.chunks.push(c)
     this.length += c.length
   }
-  unshift(c: Buffer) {
-    if (!c.length) return
-    this.chunks.unshift(c)
-    this.length += c.length
+  /** Back in front of what came since, less its first `skip` bytes. */
+  unshift(chunks: Buffer[], skip: number) {
+    const left: Buffer[] = []
+    for (const c of chunks) {
+      if (skip < c.length) left.push(skip ? c.subarray(skip) : c)
+      skip = Math.max(0, skip - c.length)
+    }
+    this.chunks.unshift(...left)
+    this.length += sizeOfAll(left)
   }
-  take(n: number): Buffer {
-    const all = Buffer.concat(this.chunks)
-    const out = all.subarray(0, n)
-    const rest = all.subarray(n)
-    this.chunks = rest.length ? [rest] : []
-    this.length = rest.length
+  /** As they came, never copied: a part may be of 512 MiB. */
+  take(n: number): Buffer[] {
+    const out: Buffer[] = []
+    let used = 0
+    while (n > 0 && used < this.chunks.length) {
+      const c = this.chunks[used]!
+      if (c.length > n) {
+        out.push(c.subarray(0, n))
+        this.chunks[used] = c.subarray(n)
+        n = 0
+      } else {
+        out.push(c)
+        n -= c.length
+        used++
+      }
+    }
+    this.chunks.splice(0, used)
+    this.length -= sizeOfAll(out)
     return out
   }
 }
+const sizeOfAll = (chunks: Buffer[]) => chunks.reduce((n, c) => n + c.length, 0)
+
+/** A `PUT` of these bytes: its answer. */
+export type Put = (url: string, body: Buffer[], headers?: Record<string, string>) => Promise<Response>
+const fetched: Put = (url, body, headers) => fetch(url, { method: "PUT", headers, body: new Uint8Array(Buffer.concat(body)) })
 
 async function retried<T>(what: string, fn: () => Promise<T>): Promise<T> {
   let last: unknown
@@ -53,32 +75,34 @@ async function retried<T>(what: string, fn: () => Promise<T>): Promise<T> {
       await new Promise((r) => setTimeout(r, attempt * 1000))
     }
   }
-  throw new Error(`${what}: ${last instanceof Error ? last.message : String(last)}`)
+  const message = `${what}: ${last instanceof Error ? last.message : String(last)}`
+  // Ours stays ours: whoever shows no other error's words (`said`) can tell.
+  throw last instanceof SandboxError ? new SandboxError(message, last.code) : new Error(message)
 }
 
 const refused = (what: string, res: Response, body: string) =>
   Object.assign(new Error(`${what} refused: HTTP ${res.status} ${body.slice(0, 300)}`), { permanent: res.status < 500 })
 
-/** Upload a stream into a write target. `onBytes`: the bytes sent so far, as they go. */
-export async function upload(source: AsyncIterable<Buffer>, target: WriteTarget, onBytes: (n: number) => void = () => {}): Promise<Uploaded> {
+/** Upload a stream into a write target. `onBytes`: the bytes sent so far, as they go. `send`: what makes each request, and may refuse its answer. */
+export async function upload(source: AsyncIterable<Buffer>, target: WriteTarget, onBytes: (n: number) => void = () => {}, send: Put = fetched): Promise<Uploaded> {
   const buf = new Pending()
   let sent = 0
   if (target.kind === "multipart") {
     const parts: { partNumber: number; etag: string }[] = []
-    const put = async (body: Buffer) => {
+    const put = async (body: Buffer[]) => {
       const partNumber = parts.length + 1
       const url = target.parts[partNumber - 1]
-      if (!url) throw new Error(`the build is larger than one upload allows (${target.parts.length} parts × ${Math.round(target.partSize / 1024 ** 2)} MiB)`)
+      if (!url) throw Object.assign(new SandboxError(`the stream is larger than one upload allows (${target.parts.length} parts × ${Math.round(target.partSize / 1024 ** 2)} MiB)`), { permanent: true })
       // A part is idempotent (same number, same bytes): a transient failure is retried.
       const etag = await retried(`part ${partNumber}`, async () => {
-        const res = await fetch(url, { method: "PUT", body: new Uint8Array(body) })
+        const res = await send(url, body)
         if (!res.ok) throw refused(`part ${partNumber}`, res, await res.text().catch(() => ""))
         const tag = res.headers.get("etag")
-        if (!tag) throw new Error("no ETag in the part response")
+        if (!tag) throw new SandboxError("no ETag in the part response")
         return tag
       })
       parts.push({ partNumber, etag })
-      sent += body.length
+      sent += sizeOfAll(body)
       onBytes(sent)
     }
     for await (const chunk of source) {
@@ -91,12 +115,10 @@ export async function upload(source: AsyncIterable<Buffer>, target: WriteTarget,
   if (target.kind === "resumable") {
     // `Content-Range: bytes a-b/*` answered 308, the last request carries the total. Google may keep
     // fewer bytes than sent — the 308's `Range` says how many — so the rest goes back in front.
-    const put = (body: Buffer, total: number | null) =>
-      fetch(target.url, {
-        method: "PUT",
-        headers: { "Content-Range": body.length === 0 ? `bytes */${total}` : `bytes ${sent}-${sent + body.length - 1}/${total ?? "*"}` },
-        body: new Uint8Array(body),
-      })
+    const put = (body: Buffer[], total: number | null) => {
+      const length = sizeOfAll(body)
+      return send(target.url, body, { "Content-Range": length === 0 ? `bytes */${total}` : `bytes ${sent}-${sent + length - 1}/${total ?? "*"}` })
+    }
     for await (const chunk of source) {
       buf.push(chunk)
       while (buf.length >= RESUMABLE_CHUNK) {
@@ -106,14 +128,14 @@ export async function upload(source: AsyncIterable<Buffer>, target: WriteTarget,
         const kept = /bytes=0-(\d+)/.exec(res.headers.get("range") ?? "")
         const accepted = Math.max(0, (kept ? Number(kept[1]) + 1 : 0) - sent)
         sent += accepted
-        buf.unshift(body.subarray(accepted))
+        buf.unshift(body, accepted)
         onBytes(sent)
       }
     }
     const body = buf.take(buf.length)
-    const res = await put(body, sent + body.length)
+    const res = await put(body, sent + sizeOfAll(body))
     if (res.status !== 200 && res.status !== 201) throw refused("upload completion", res, await res.text().catch(() => ""))
-    sent += body.length
+    sent += sizeOfAll(body)
     onBytes(sent)
     return { bytes: sent }
   }

@@ -112,7 +112,37 @@ export type DryRun = {
   tookMs: number
 }
 
-export type SnapshotInfo = { id: string; name?: string; sandboxId: string; image: string; size: string; kind: "memory" | "disks"; state: "pending" | "ready" | "error"; detail?: string; /** Disks only: false when what the box wrote in the last seconds may be missing. */ synced?: boolean; createdAt: string }
+export type SnapshotInfo = { id: string; name?: string; sandboxId: string; image: string; size: string; kind: "memory" | "disks"; state: "pending" | "ready" | "error"; detail?: string; /** Disks only: false when what the box wrote in the last seconds may be missing. */ synced?: boolean; /** It came from a bucket (`snapshots.import`); `sandboxId` is then empty. */ imported?: true; /** Disks only, once ready: what an export of it sends, one object each. */ disks?: SnapshotDisk[]; createdAt: string }
+
+/** `maxBytes`: what the exported object can be at most. Sign enough parts for that. */
+export type SnapshotDisk = { name: string; sizeGb: number; usedBytes: number; maxBytes: number }
+
+/** Where a disk is sent: an S3 multipart upload (a signed address per part, in order), or a GCS resumable session. */
+export type ExportTarget = { kind: "multipart"; uploadId: string; partSize: number; parts: string[] } | { kind: "resumable"; url: string }
+
+/** What a copy is, beside its disks' bytes: keep it with them, an import takes it back. None of the sandbox's variables is in it. */
+export type SnapshotManifest = {
+  format: "firecracker-zfs"
+  version: 1
+  image: string
+  size: string
+  resources?: { cpus?: number; memoryMib?: number; diskGb?: number }
+  volumes?: { name: string; sizeGb: number; mount: string; persist: "box" | "keep" }[]
+  volumeDisks?: string[]
+  disks: { name: string; sizeBytes: number; usedBytes: number }[]
+}
+
+export type TransferState = "queued" | "uploading" | "done" | "failed"
+/** `done`: all of it was sent. Completing each multipart upload with its `parts`, and checking the object, is yours. */
+export type SnapshotExport = {
+  state: TransferState | "none"
+  error?: string
+  /** By name. `bytes`, `sha256`: of the object as it was sent. */
+  disks: Record<string, { state: TransferState; bytes: number; sha256?: string; parts?: { partNumber: number; etag: string }[] }>
+}
+
+/** Where a disk is read from, with the `bytes` and `sha256` its export said. */
+export type ImportSource = { url: string; headers?: Record<string, string>; bytes: number; sha256: string }
 
 export type CreateOptions = {
   /** Any OCI image: `ubuntu:24.04`, `node:24`, `ghcr.io/you/image@sha256:…`. Not needed with `from`. */
@@ -489,4 +519,9 @@ export const snapshots = {
   list: (c?: SandboxClient) => client(c).call<SnapshotInfo[]>("GET", "/v1/snapshots"),
   get: (id: string, c?: SandboxClient) => client(c).call<SnapshotInfo>("GET", `/v1/snapshots/${encodeURIComponent(id)}`),
   delete: (id: string, c?: SandboxClient) => client(c).call("DELETE", `/v1/snapshots/${encodeURIComponent(id)}`),
+  /** Send a copy of the disks to a bucket, one object per disk. Answers at once: `exportStatus` follows it. */
+  export: (id: string, targets: Record<string, ExportTarget>, c?: SandboxClient) => client(c).call<{ format: "firecracker-zfs"; manifest: SnapshotManifest }>("POST", `/v1/snapshots/${encodeURIComponent(id)}/export`, { targets }),
+  exportStatus: (id: string, c?: SandboxClient) => client(c).call<SnapshotExport>("GET", `/v1/snapshots/${encodeURIComponent(id)}/export`),
+  /** A snapshot from what an export sent, here or on another machine: `pending` until all of it is there and checked. Only from a bucket you trust. */
+  import: (from: { name?: string; manifest: SnapshotManifest; sources: Record<string, ImportSource> }, c?: SandboxClient) => client(c).call<SnapshotInfo>("POST", "/v1/snapshots/import", from),
 }

@@ -12,6 +12,7 @@ import { hasten } from "./throttle"
 import { Build, Snapshot, Template, Vm, reg, save, serial } from "./registry"
 import { cleanShutdown, copyIn, readyTemplateOf, sameKernel, vmDir } from "./snapshots"
 import { coldBoot, loadSnapshot, stopVmm } from "./vmm"
+import { isImport } from "./transfers"
 import { destroyDataset, ds, exists, growTo, held, mkfs, waitDev } from "./zfs"
 import { annotate, mark, stepOf } from "./trace"
 import { forgetUpdates } from "./update"
@@ -73,12 +74,15 @@ export const sourceOf = stepOf("engine.source", (from: string | undefined) => (f
     build.error = "its disk is gone from this machine"
     save()
   }
+  // An import is somebody's data, as a fork is: never the plain image in its place.
+  if (isImport(from)) throw new SandboxError(template ? `the import ${from} cannot be used: ${template.error}` : `no import ${from} on this machine`, "not_found")
   const why = template?.error ?? build?.error ?? "unknown on this machine"
   console.warn(`[firecracker] ${from}: ${why} — booting the image instead`)
   return {}
 })
 
-export async function createInBackground(vm: Vm, input: CreateInput) {
+/** `cloned`: called once nothing of a template is needed any more, its disks cloned. */
+export async function createInBackground(vm: Vm, input: CreateInput, cloned: () => void = () => {}) {
   // Each step `describe` shows is an event on the boot's trace too (`machine.step` of the platform's).
   const progress = (step: string) => {
     vm.step = step
@@ -165,6 +169,7 @@ export async function createInBackground(vm: Vm, input: CreateInput) {
         if (!keepWs) await run("zfs", ["clone", `${ds.tpl(template.ref, "ws")}@ready`, ws])
         await waitDev(ws)
       }
+      cloned()
       await waitDev(ds.root(vm.handle))
       vm.size = template.size
       inheritResources(vm, template)
@@ -218,12 +223,16 @@ export async function createInBackground(vm: Vm, input: CreateInput) {
 
 // ── Removal ─────────────────────────────────────────────────────────────────
 
-/** The `@frk-…` snapshots these datasets are clones of (a fork's), to drop once they are gone. */
+/**
+ * The snapshots these datasets are clones of that are of no more use once they are gone: a fork's (`@frk-…`), and a disks
+ * copy's (`@dsk-…`) once it is deleted — its delete could not drop them, boxes made from it still needed them.
+ */
 export async function forkOrigins(datasets: string[]) {
   const out: string[] = []
   for (const d of datasets) {
     const origin = (await run("zfs", ["get", "-H", "-o", "value", "origin", d]).catch(() => "")).trim()
-    if (/@frk-/.test(origin)) out.push(origin)
+    const copy = /@(dsk-.+)$/.exec(origin)?.[1]
+    if (/@frk-/.test(origin) || (copy && !reg().templates[copy])) out.push(origin)
   }
   return out
 }

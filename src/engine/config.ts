@@ -215,6 +215,18 @@ export const KEEP_UNUSED_BUILD_DAYS = Number(process.env.SPUNTO_FC_KEEP_UNUSED_B
 export const KEEP_UNUSED_IMAGE_DAYS = Number(process.env.SPUNTO_FC_KEEP_UNUSED_IMAGE_DAYS ?? 30)
 /** Days a `user` template keeps its RAM; then it becomes a `disks` template (cold boot from its disks) and the RAM goes. 0: never. */
 export const KEEP_USER_RAM_DAYS = Number(process.env.SPUNTO_FC_KEEP_USER_RAM_DAYS ?? 2)
+/**
+ * `SPUNTO_FC_TRANSFER_MB_S`: what an export reads from the pool a second, and what an import writes into it, in MB (10^6 bytes) of
+ * the disk itself, before compression. 0: as fast as it goes, which the other boxes feel.
+ */
+export const TRANSFER_MB_S = 50
+export const transferRate = () => {
+  const raw = (process.env.SPUNTO_FC_TRANSFER_MB_S ?? "").trim()
+  const n = Number(raw)
+  if (raw && Number.isFinite(n) && n >= 0) return n
+  if (raw) console.warn(`[firecracker] SPUNTO_FC_TRANSFER_MB_S=${raw}: not a number of MB a second, taken for ${TRANSFER_MB_S}`)
+  return TRANSFER_MB_S
+}
 /** `1`: the pruning only says what it would destroy. */
 export const PRUNE_DRY_RUN = () => process.env.SPUNTO_FC_PRUNE_DRY_RUN === "1"
 /** Early alert: a `POOL LOW` line under this share of the pool free (default 8), and the pruning turns aggressive. */

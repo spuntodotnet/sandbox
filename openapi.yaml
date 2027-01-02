@@ -773,6 +773,146 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
         "502": { $ref: "#/components/responses/Upstream" }
+  /v1/snapshots/import:
+    post:
+      operationId: importSnapshot
+      tags: [Snapshots]
+      summary: Make a snapshot of what an export sent, here or on another machine
+      description: |
+        Answers at once, `state` is `pending`. It is `ready` only once every disk is there and its size and sha256 are those
+        given; otherwise `error`, `detail` says why, and nothing is left of it. Each disk is read once, in one request, and no redirection
+        is followed: the signed address has to last until its turn comes. One import at a time on a machine, the
+        others wait. 409 `capacity` when the disks would not fit, before anything is read. Its sandboxes have no variable
+        but those given at their create.
+
+        Import only from a bucket you trust: a disk is code that will run in your sandboxes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [manifest, sources]
+              properties:
+                name: { type: string, description: "No two snapshots have the same" }
+                manifest: { $ref: "#/components/schemas/SnapshotManifest" }
+                sources: { type: object, additionalProperties: { $ref: "#/components/schemas/ImportSource" }, description: "One per disk of the manifest, by name" }
+            example:
+              name: restored
+              manifest:
+                format: firecracker-zfs
+                version: 1
+                size: small
+                volumes: [{ name: workspace, sizeGb: 20, mount: /workspace, persist: box }]
+                volumeDisks: [workspace]
+                disks:
+                  - { name: root, sizeBytes: 42949672960, usedBytes: 812646400 }
+                  - { name: workspace, sizeBytes: 21474836480, usedBytes: 96468992 }
+                image: "postgres:17"
+              sources:
+                root: { url: "https://bucket.example/root.zst?X-Amz-Signature=…", bytes: 401203200, sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 }
+                workspace: { url: "https://bucket.example/workspace.zst?X-Amz-Signature=…", bytes: 38273024, sha256: 60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752 }
+      responses:
+        "200":
+          description: The snapshot
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Snapshot" }
+              example:
+                id: snap-kq2v7xw1ma
+                ref: imp-snap-kq2v7xw1ma
+                sandboxId: ""
+                imported: true
+                name: restored
+                image: "postgres:17"
+                size: small
+                env: {}
+                kind: disks
+                createdAt: "2027-01-02T09:12:04.118Z"
+                state: pending
+                detail: waiting for its turn
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Capacity" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+  /v1/snapshots/{id}/export:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string }, description: "A snapshot's id or name", example: snap-spn8xbwred }]
+    post:
+      operationId: exportSnapshot
+      tags: [Snapshots]
+      summary: Send its disks to a bucket
+      description: |
+        One object per disk, to addresses you signed: no key of the bucket is given. Of a snapshot of the disks alone
+        (`memory: false`), 400 for one with a memory. `disks[].maxBytes` of the snapshot says how many parts to sign. Answers at once:
+        follow it with `GET`. One export at a time on a machine, the others wait. Asked again while it goes, or once it is
+        `done`: the same answer, nothing is sent twice. After `failed` it starts over, with the addresses of this call.
+
+        Keep `manifest` with the objects. The snapshot stays until you delete it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [targets]
+              properties:
+                targets: { type: object, additionalProperties: { $ref: "#/components/schemas/ExportTarget" }, description: "One per disk, by name: `root`, `workspace`, a volume's" }
+            example:
+              targets:
+                root: { kind: multipart, uploadId: VXBsb2FkSWQ, partSize: 67108864, parts: ["https://bucket.example/root.zst?partNumber=1&X-Amz-Signature=…", "https://bucket.example/root.zst?partNumber=2&X-Amz-Signature=…"] }
+                workspace: { kind: multipart, uploadId: VXBsb2FkSWR3, partSize: 67108864, parts: ["https://bucket.example/workspace.zst?partNumber=1&X-Amz-Signature=…"] }
+      responses:
+        "200":
+          description: It is on its way, or done
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [format, manifest]
+                properties:
+                  format: { type: string, const: firecracker-zfs }
+                  manifest: { $ref: "#/components/schemas/SnapshotManifest" }
+              example:
+                format: firecracker-zfs
+                manifest:
+                  format: firecracker-zfs
+                  version: 1
+                  size: small
+                  volumes: [{ name: workspace, sizeGb: 20, mount: /workspace, persist: box }]
+                  volumeDisks: [workspace]
+                  disks:
+                    - { name: root, sizeBytes: 42949672960, usedBytes: 812646400 }
+                    - { name: workspace, sizeBytes: 21474836480, usedBytes: 96468992 }
+                  image: "postgres:17"
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/Upstream" }
+    get:
+      operationId: getSnapshotExport
+      tags: [Snapshots]
+      summary: How far its export is
+      description: |
+        `done` once every disk was sent to its end; it outlives a restart of the daemon, which turns one under way into `failed`.
+        Then complete each multipart upload with its `parts`, and check the object's size, before you delete the snapshot.
+      responses:
+        "200":
+          description: Its export, `none` when it was never asked
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SnapshotExport" }
+              example:
+                state: uploading
+                disks:
+                  root: { state: done, bytes: 401203200, sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08, parts: [{ partNumber: 1, etag: '"5d41402abc4b2a76b9719d911017c592"' }] }
+                  workspace: { state: uploading, bytes: 33554432 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /v1/builds:
     get:
@@ -916,7 +1056,7 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
           example: { error: { code: not_found, message: no sandbox hello } }
     Capacity:
-      description: "`capacity`: this machine has not the memory for it now. Try later, or elsewhere"
+      description: "`capacity`: this machine has not the memory for it now or, for an import, the room on its disk pool. Try later, or elsewhere"
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -1128,15 +1268,101 @@ components:
         id: { type: string, example: snap-spn8xbwred }
         ref: { type: string, description: "The engine's name for it" }
         name: { type: string, example: warm }
-        sandboxId: { type: string, description: "The sandbox it was taken from" }
+        sandboxId: { type: string, description: "The sandbox it was taken from; empty for an imported one" }
+        imported: { type: boolean, const: true, description: "It came from a bucket" }
         image: { type: string }
         size: { $ref: "#/components/schemas/SizeId" }
         env: { $ref: "#/components/schemas/EnvNames" }
         kind: { type: string, enum: [memory, disks], description: "`memory`: a sandbox from it resumes with every process; `disks`: it boots" }
-        state: { type: string, enum: [pending, ready, error], description: "`pending`: its memory is being written" }
+        state: { type: string, enum: [pending, ready, error], description: "`pending`: its memory is being written, or its disks are being received" }
         detail: { type: string, example: 2048 MB of RAM }
         synced: { type: boolean, description: "`disks` only: false when what the box wrote in the last seconds may be missing" }
+        disks:
+          type: array
+          description: "`disks` only, once ready: what an export sends, an object each"
+          items:
+            type: object
+            required: [name, sizeGb, usedBytes, maxBytes]
+            properties:
+              name: { type: string, example: root }
+              sizeGb: { type: number, description: "GiB" }
+              usedBytes: { type: integer, description: "What it takes on the pool" }
+              maxBytes: { type: integer, description: "What its object can be at most: sign enough parts for that" }
         createdAt: { type: string, format: date-time }
+    SnapshotManifest:
+      type: object
+      description: "What a copy is, beside its disks' bytes: an import takes it back as it is. None of the sandbox's variables is in it"
+      required: [format, version, size, disks, image]
+      properties:
+        format: { type: string, const: firecracker-zfs }
+        version: { type: integer, const: 1, description: "Another one is refused" }
+        image: { type: string }
+        size: { $ref: "#/components/schemas/SizeId" }
+        resources: { type: object, properties: { cpus: { type: number }, memoryMib: { type: integer }, diskGb: { type: integer } } }
+        volumes:
+          type: array
+          description: "The data disks of a sandbox made from it"
+          items:
+            type: object
+            required: [name, sizeGb, mount, persist]
+            properties:
+              name: { type: string }
+              sizeGb: { type: integer }
+              mount: { type: string }
+              persist: { type: string, enum: [box, keep] }
+        volumeDisks: { type: array, items: { type: string }, description: "Those it holds a copy of; the others come out empty" }
+        disks:
+          type: array
+          items:
+            type: object
+            required: [name, sizeBytes, usedBytes]
+            properties:
+              name: { type: string }
+              sizeBytes: { type: integer }
+              usedBytes: { type: integer }
+    ExportTarget:
+      oneOf:
+        - type: object
+          description: "An S3 multipart upload: a signed address per part, in order"
+          required: [kind, uploadId, partSize, parts]
+          properties:
+            kind: { type: string, const: multipart }
+            uploadId: { type: string }
+            partSize: { type: integer, minimum: 1, maximum: 536870912, description: "Bytes of each part but the last. S3 wants 5 MiB at least" }
+            parts: { type: array, minItems: 1, maxItems: 10000, items: { type: string } }
+        - type: object
+          description: A GCS resumable session
+          required: [kind, url]
+          properties:
+            kind: { type: string, const: resumable }
+            url: { type: string }
+    ImportSource:
+      type: object
+      required: [url, bytes, sha256]
+      properties:
+        url: { type: string, description: "A signed address, http or https" }
+        headers: { type: object, additionalProperties: { type: string } }
+        bytes: { type: integer, minimum: 1, description: "As the export said it" }
+        sha256: { type: string, pattern: "^[0-9a-fA-F]{64}$", description: "As the export said it" }
+    SnapshotExport:
+      type: object
+      required: [state, disks]
+      properties:
+        state: { type: string, enum: [none, queued, uploading, done, failed] }
+        error: { type: string, description: "Of a `failed` one. Never with an address in it" }
+        disks:
+          type: object
+          additionalProperties:
+            type: object
+            required: [state, bytes]
+            properties:
+              state: { type: string, enum: [queued, uploading, done, failed] }
+              bytes: { type: integer, description: "Sent so far" }
+              sha256: { type: string, description: "Of the object, once `done`" }
+              parts:
+                type: array
+                description: "S3: what completing the multipart upload takes"
+                items: { type: object, required: [partNumber, etag], properties: { partNumber: { type: integer }, etag: { type: string } } }
     Exec:
       type: object
       required: [cmd]

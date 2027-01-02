@@ -13,6 +13,8 @@ export const ds = {
   ws: (sandboxId: string) => `${DATASET}/ws/${sandboxId}`,
   /** A template's own copy of a disk — a clone, so the box it came from can go (`destroyDataset`). */
   tpl: (ref: string, part: string) => `${DATASET}/templates/${ref}-${part}`,
+  /** A disk being received from a bucket, until it is known to be what was sent: nothing is ever made from one. */
+  incoming: (ref: string, part: string) => `${DATASET}/imports/${ref}-${part}`,
   /** A build's root disk (a clone of its image, the recipe run on it), and the builder's scratch /workspace. */
   build: (ref: string) => `${DATASET}/builds/${ref}`,
   buildWs: (ref: string) => `${DATASET}/builds/${ref}-ws`,
