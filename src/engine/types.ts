@@ -7,10 +7,19 @@
 /** Why an operation was refused. `capacity`: this machine cannot take it now — another one may; for its memory, the message starts with "not enough memory". */
 export type SandboxErrorCode = "not_found" | "invalid" | "capacity" | "upstream"
 
+/**
+ * Of a `restart` or an `update` refused for what the box is doing, not for what was asked (its `code` is `invalid` all the
+ * same). `busy`: being created, started, stopped, paused, restarted or archived, or it changed meanwhile: ask again. `paused`: its
+ * memory would be lost, resume it or ask with `dropMemory`. `frozen`: held paused by the nearly full pool, until it resumes.
+ * None for what asking again does not change: archived, being destroyed.
+ */
+export type RefusedWhy = "busy" | "paused" | "frozen"
+
 export class SandboxError extends Error {
   constructor(
     message: string,
     readonly code: SandboxErrorCode = "upstream",
+    readonly reason?: RefusedWhy,
   ) {
     super(message)
   }

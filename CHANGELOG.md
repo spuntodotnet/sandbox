@@ -15,6 +15,8 @@
     fork or a snapshot has the settings in service.
   - `--dry-run` (`dryRun: true`, for `restart` too) looks at everything and does nothing: refused as the real call, or `restarting`
     as it would be. A yes holds no room: another sandbox may take the memory before the real call.
+  - Refused for what the sandbox is doing, not for what was asked: 409 and a `reason`, `busy`, `paused` or `frozen` (`restart` too).
+    The `code` is `invalid` all the same. Only these two calls answer so.
 - **`sbx restart`** (`POST /v1/sandboxes/{id}/restart`, `box.restart`, `engine.restart`): a clean shutdown, then a boot.
   `describe` has a new `transition`, `restarting`.
 - **The API's OpenAPI file is valid and whole**: every operation named, with its errors and the fields it really answers. It is

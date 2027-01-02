@@ -465,6 +465,48 @@ describe("restart", () => {
     expect(host.boots.at(-1)!.env).toContain("A='x'")
   })
 
+  it("refused for now, it says why; for good, or for what was asked, it does not", async () => {
+    const why = async (reason: string | undefined, message: RegExp, more: object = {}) => {
+      for (const dryRun of [true, undefined])
+        for (const go of [() => fc.restart({ handle, dryRun }), () => fc.update({ handle, apply: "restart", env: { A: "x" }, dryRun, ...more })]) {
+          const err = await go().catch((e) => e)
+          expect(err).toMatchObject({ code: "invalid", message: expect.stringMatching(message) })
+          expect(err.reason).toBe(reason)
+        }
+    }
+    // Set up first: what a daemon finds half done as it starts, it ends.
+    box()
+    await fc.checkRoom({ sandboxId: "other", size: "nano" })
+    const { reg } = await import("../src/engine/registry")
+    const now = (over: object) => void Object.assign(reg().vms[handle]!, { frozenAt: undefined, stopKind: undefined }, over)
+    now({ state: "creating" })
+    await why("busy", /still being created/)
+    now({ state: "stopping", stopKind: "stop" })
+    await why("busy", /is stopping/)
+    now({ state: "stopping", stopKind: "pause" })
+    await why("busy", /is pausing/)
+    now({ state: "running", frozenAt: "2026-12-31T10:00:00.000Z" })
+    await why("frozen", /holds this sandbox paused/)
+    now({ state: "archived" })
+    await why(undefined, /archived: restore it first/)
+    now({ state: "destroying" })
+    await why(undefined, /being destroyed/)
+    paused()
+    await why("paused", /is paused/)
+    expect(await fc.update({ handle, apply: "restart", size: "huge" }).catch((e) => e.reason)).toBeUndefined()
+  })
+
+  it("stopped while its room was looked at: to be asked again", async () => {
+    for (const go of [() => fc.restart({ handle }), () => fc.update({ handle, apply: "restart", env: { A: "x" } })]) {
+      box()
+      let asked: Promise<unknown> | undefined
+      host.onExec = (line) => (line.startsWith("systemctl show vms.slice") && !asked ? (asked = fc.stop({ handle })) : undefined)
+      await expect(go()).rejects.toMatchObject({ code: "invalid", reason: "busy" })
+      expect(await settled()).toMatchObject({ state: "stopped" })
+      expect((await desc()).pending).toBeUndefined()
+    }
+  })
+
   it("asked twice: one restart; an update meanwhile is refused, or waits for the next boot", async () => {
     box()
     await fc.restart({ handle })
@@ -533,8 +575,8 @@ describe("restart", () => {
       await during(/snapshot\/load|machine-config/, () => fc.start({ handle }), async () => {
         const before = readFileSync(join(STATE, "registry.json"), "utf8")
         for (const dropMemory of [true, false]) {
-          await expect(fc.restart({ handle, dropMemory })).rejects.toThrow(/being started: ask again/)
-          await expect(fc.update({ handle, apply: "restart", env: { A: "x" }, dropMemory })).rejects.toThrow(/being started: ask again/)
+          await expect(fc.restart({ handle, dropMemory })).rejects.toMatchObject({ message: expect.stringMatching(/being started: ask again/), code: "invalid", reason: "busy" })
+          await expect(fc.update({ handle, apply: "restart", env: { A: "x" }, dropMemory })).rejects.toMatchObject({ message: expect.stringMatching(/being started: ask again/), code: "invalid", reason: "busy" })
         }
         expect(readFileSync(join(STATE, "registry.json"), "utf8")).toBe(before)
         await fc.update({ handle, apply: "next-boot", env: { A: "later" } })
@@ -563,7 +605,7 @@ describe("restart", () => {
     paused()
     const target = { root: { url: "http://bucket/root" } }
     // The fake host sends nothing: the archive fails after that, the box is stopped.
-    await expect(during(/snapshot\/load/, () => fc.archive({ handle, targets: target }), () => expect(fc.restart({ handle, dropMemory: true })).rejects.toThrow(/being archived: ask again/))).rejects.toThrow()
+    await expect(during(/snapshot\/load/, () => fc.archive({ handle, targets: target }), () => expect(fc.restart({ handle, dropMemory: true })).rejects.toMatchObject({ message: expect.stringMatching(/being archived: ask again/), code: "invalid", reason: "busy" }))).rejects.toThrow()
     expect(file().updates?.[handle]).toBeUndefined()
   })
 

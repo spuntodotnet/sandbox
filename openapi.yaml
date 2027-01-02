@@ -13,7 +13,7 @@ info:
 
     JSON in, JSON out, files and logs aside. `{id}` is a sandbox's id or its name.
 
-    Errors are `{ "error": { "code", "message" } }`. Beside those each operation lists: 404 `not_found` for a path
+    Errors are `{ "error": { "code", "message" } }`, and a `reason` on some 409. Beside those each operation lists: 404 `not_found` for a path
     that is no route, 405 `invalid` for a method a route does not take.
 
     Streams — an interactive command, a terminal, a port — go through `POST /v1/sandboxes/{id}/attach`
@@ -335,7 +335,7 @@ paths:
       summary: "Restart it: a clean shutdown, then a boot"
       description: |
         Its disks kept, its programs started over, with what an update left waiting (`pending`). Everything is checked first:
-        a refusal leaves it running. A stopped sandbox is started. A paused one is refused (400) without `dropMemory`.
+        a refusal leaves it running. A stopped sandbox is started. A paused one is refused (409, `reason` `paused`) without `dropMemory`.
         `dryRun` only looks: to know before its programs are told to stop, say.
         With `wait=false`, follow `transition` (`restarting`), then look at `updateFailed`: `running` alone does not say it took.
       requestBody:
@@ -376,7 +376,7 @@ paths:
         "400": { $ref: "#/components/responses/Invalid" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Capacity" }
+        "409": { $ref: "#/components/responses/NotNow" }
         "413": { $ref: "#/components/responses/TooLarge" }
         "500": { $ref: "#/components/responses/Internal" }
         "502": { $ref: "#/components/responses/Upstream" }
@@ -393,7 +393,8 @@ paths:
 
         Everything is checked before anything is done: a refusal leaves it running, as it was. When it does not boot with
         its new settings, it gets those it had back and boots with them: 502, and `updateFailed` keeps the reason.
-        Nothing to change, no restart. `dryRun` only looks. A paused sandbox is refused (400) without `dropMemory`, `next-boot` aside.
+        Nothing to change, no restart. `dryRun` only looks. A paused sandbox is refused (409, `reason` `paused`)
+        without `dropMemory`, `next-boot` aside.
       requestBody:
         content:
           application/json:
@@ -432,7 +433,7 @@ paths:
         "400": { $ref: "#/components/responses/Invalid" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Capacity" }
+        "409": { $ref: "#/components/responses/NotNow" }
         "413": { $ref: "#/components/responses/TooLarge" }
         "500": { $ref: "#/components/responses/Internal" }
         "502": { $ref: "#/components/responses/Upstream" }
@@ -909,6 +910,18 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    NotNow:
+      description: |
+        `capacity`: this machine has not the memory for it now. Or `invalid` with a `reason`: the sandbox's state refuses it
+        for now, the request is right. Nothing was changed
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          examples:
+            busy: { summary: It is doing something else, value: { error: { code: invalid, message: "this sandbox is stopping: ask again after", reason: busy } } }
+            paused: { summary: "It is paused, and `dropMemory` was not given", value: { error: { code: invalid, message: "this sandbox is paused: a restart would lose its memory and the programs in it. Resume it first, or ask with `dropMemory`; an update can also wait for its next boot (`apply: \"next-boot\"`)", reason: paused } } }
+            frozen: { summary: The nearly full disk pool holds it, value: { error: { code: invalid, message: "the machine's disk pool is nearly full and holds this sandbox paused: it cannot be restarted until it resumes", reason: frozen } } }
+            capacity: { summary: No memory for it, value: { error: { code: capacity, message: "not enough memory on this machine for a large sandbox: 0.8 GB free for sandboxes, 1.0 GB needed to start — stop a sandbox, or use another machine" } } }
     TooLarge:
       description: "`invalid`: a JSON body over 8 MiB"
       content:
@@ -937,6 +950,13 @@ components:
           properties:
             code: { type: string, description: "`invalid`, `unauthorized`, `not_found`, `capacity`, `upstream`, `internal`; others may come with a 500" }
             message: { type: string, description: "For people" }
+            reason:
+              type: string
+              enum: [busy, paused, frozen]
+              description: |
+                Of a 409 `invalid`, a restart or an update the sandbox's state refuses for now. `busy`: being created, started,
+                stopped, paused or restarted, ask again. `paused`: its memory would be lost, resume it or ask with
+                `dropMemory`. `frozen`: the nearly full disk pool holds it, until it resumes on its own
     Name: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$", description: "No two sandboxes have the same; the id when absent", example: hello }
     SizeId: { type: string, enum: [nano, micro, small, default, large, xlarge] }
     Env: { type: object, additionalProperties: { type: string }, propertyNames: { pattern: "^[A-Za-z_][A-Za-z0-9_]*$" }, description: "`SPUNTO_SANDBOX_TOKEN` and `SPUNTO_AGENT_*` are refused" }

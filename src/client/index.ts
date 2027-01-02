@@ -32,6 +32,11 @@ export class SandboxApiError extends Error {
     message: string,
     readonly status: number,
     readonly code: string,
+    /**
+     * Of a `restart` or an `update` refused for now (409), not for what was asked. `busy`: ask again. `paused`: resume it, or
+     * ask with `dropMemory`. `frozen`: the machine's nearly full disk holds it, until it resumes on its own.
+     */
+    readonly reason?: "busy" | "paused" | "frozen",
   ) {
     super(message)
   }
@@ -200,7 +205,7 @@ export class SandboxClient {
     }
     if ((res.statusCode ?? 500) >= 300) {
       const e = parsed?.error
-      throw new SandboxApiError(e?.message ?? `HTTP ${res.statusCode}`, res.statusCode ?? 500, e?.code ?? "error")
+      throw new SandboxApiError(e?.message ?? `HTTP ${res.statusCode}`, res.statusCode ?? 500, e?.code ?? "error", e?.reason)
     }
     return parsed as T
   }

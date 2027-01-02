@@ -1,4 +1,4 @@
-import { SandboxError, type Description, type PendingUpdate, type Resources, type RestartResult, type UpdateInput, type UpdateResult } from "./types"
+import { SandboxError, type Description, type PendingUpdate, type RefusedWhy, type Resources, type RestartResult, type UpdateInput, type UpdateResult } from "./types"
 import { assertMemoryRoom } from "./admission"
 import { FC_ARGS, GIB, SIZES, checkResources, rootSizeOf, specOf } from "./config"
 import { ms } from "./host-commands"
@@ -208,17 +208,18 @@ export function restartOf(vm: Vm) {
 }
 
 /** What keeps this box from being restarted now; undefined when it can be. */
-function notNow(vm: Vm, dropMemory: boolean): string | undefined {
-  if (restartOf(vm)) return "already restarting: ask again after"
-  if (vm.state === "creating") return "still being created"
-  if (vm.state === "destroying") return "being destroyed"
-  if (vm.state === "archived") return "this sandbox is archived: restore it first"
-  if (vm.state === "stopping") return `this sandbox is ${vm.stopKind === "stop" ? "stopping" : "pausing"}: ask again after`
-  if (vm.state === "running" && vm.frozenAt) return "the machine's disk pool is nearly full and holds this sandbox paused: it cannot be restarted until it resumes"
+function notNow(vm: Vm, dropMemory: boolean): SandboxError | undefined {
+  const no = (message: string, reason?: RefusedWhy) => new SandboxError(message, "invalid", reason)
+  if (restartOf(vm)) return no("already restarting: ask again after", "busy")
+  if (vm.state === "creating") return no("still being created", "busy")
+  if (vm.state === "destroying") return no("being destroyed")
+  if (vm.state === "archived") return no("this sandbox is archived: restore it first")
+  if (vm.state === "stopping") return no(`this sandbox is ${vm.stopKind === "stop" ? "stopping" : "pausing"}: ask again after`, "busy")
+  if (vm.state === "running" && vm.frozenAt) return no("the machine's disk pool is nearly full and holds this sandbox paused: it cannot be restarted until it resumes", "frozen")
   // Begun now, the restart would find what these leave of the box: running again, or archived.
   const taken = takenBy(vm.handle)
-  if (taken) return `this sandbox is ${taken}: ask again after`
-  if (isPaused(vm) && !dropMemory) return "this sandbox is paused: a restart would lose its memory and the programs in it. Resume it first, or ask with `dropMemory`; an update can also wait for its next boot (`apply: \"next-boot\"`)"
+  if (taken) return no(`this sandbox is ${taken}: ask again after`, "busy")
+  if (isPaused(vm) && !dropMemory) return no("this sandbox is paused: a restart would lose its memory and the programs in it. Resume it first, or ask with `dropMemory`; an update can also wait for its next boot (`apply: \"next-boot\"`)", "paused")
 }
 const isPaused = (vm: Vm) => vm.state === "stopped" && canLoad(vm.snapshot)
 const canRestart = (vm: Vm) => vm.state === "running" || isPaused(vm)
@@ -358,7 +359,7 @@ export async function restartVm(handle: string, dropMemory: boolean, dry: boolea
   await settleIfDead(vm)
   const refuse = () => {
     const no = notNow(vm, dropMemory)
-    if (no) throw new SandboxError(no, "invalid")
+    if (no) throw no
   }
   refuse()
   const starting = !canRestart(vm)
@@ -369,7 +370,7 @@ export async function restartVm(handle: string, dropMemory: boolean, dry: boolea
   await (starting ? assertStarts(vm, nextOf(vm), dry) : assertRestarts(vm, nextOf(vm), dry))
   if (restartOf(vm)) return { ...said, restarting: true }
   refuse()
-  if (canRestart(vm) === starting || vm.starts !== starts) throw new SandboxError("this sandbox was stopped or started meanwhile: ask again", "invalid")
+  if (canRestart(vm) === starting || vm.starts !== starts) throw new SandboxError("this sandbox was stopped or started meanwhile: ask again", "invalid", "busy")
   if (dry) return { dryRun: true, restarting: !starting }
   return { restarting: true, ...begin(vm, change) }
 }
@@ -411,7 +412,7 @@ export async function updateVm(input: UpdateInput): Promise<UpdateResult> {
   await settleIfDead(vm)
   const refuse = () => {
     const no = now ? notNow(vm, input.dropMemory === true) : ["creating", "destroying", "archived"].includes(vm.state) ? notNow(vm, true) : undefined
-    if (no) throw new SandboxError(no, "invalid")
+    if (no) throw no
   }
   refuse()
   addLabels({ labels: {} }, input.labels)
@@ -456,7 +457,7 @@ export async function updateVm(input: UpdateInput): Promise<UpdateResult> {
     refuse()
     const change = asked()
     const restarting = now && !!change && canRestart(vm)
-    if (restarting && (!looked || vm.starts !== starts)) throw new SandboxError("this sandbox was started or changed meanwhile: ask again", "invalid")
+    if (restarting && (!looked || vm.starts !== starts)) throw new SandboxError("this sandbox was started or changed meanwhile: ask again", "invalid", "busy")
     if (dry) {
       const waits = waitsWith(vm, change)
       return { dryRun: true, restarting, ...(waits ? { pending: pendingView(waits) } : {}) }

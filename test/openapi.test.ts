@@ -109,6 +109,7 @@ vi.mock("../src/engine/builds", async (original) => ({
 
 const { ATTACH, routes, server } = await import("../src/daemon/http")
 const { reg } = await import("../src/engine/registry")
+const { Sandbox, SandboxClient } = await import("../src/client")
 
 const text = readFileSync("openapi.yaml", "utf8")
 const spec = parse(text)
@@ -356,9 +357,37 @@ describe("what the daemon answers", () => {
     await error(409, "capacity", "POST", "/v1/sandboxes/z/fork", {})
     await error(409, "capacity", "POST", "/v1/sandboxes/z/restart", {})
     await error(409, "capacity", "POST", "/v1/sandboxes/z/update", { size: "large" })
+    // A restart and an update alone say why they are refused for now, a 409 whose code stays.
+    const notNow = async (reason: string | undefined, status = 409) => {
+      for (const [op, body] of [["restart", {}], ["restart", { dryRun: true }], ["update", { env: { A: "b" } }], ["update", { env: { A: "b" }, dryRun: true }]] as const) {
+        const { error: e } = await call("POST", `/v1/sandboxes/z/${op}`, body, status)
+        expect(e).toEqual({ code: "invalid", message: expect.any(String), ...(reason ? { reason } : {}) })
+      }
+    }
+    const { id } = await call("GET", "/v1/sandboxes/z")
+    for (const state of ["creating", "stopping"]) {
+      Object.assign(box(id), { state })
+      await notNow("busy")
+    }
+    await error(400, "invalid", "POST", "/v1/sandboxes/z/pause")
+    for (const state of ["archived", "destroying"]) {
+      Object.assign(box(id), { state })
+      await notNow(undefined, 400)
+    }
+    Object.assign(box(id), { state: "running", frozenAt: "2026-12-31T10:00:00.000Z" })
+    await notNow("frozen")
+    Object.assign(box(id), { frozenAt: undefined })
     await call("POST", "/v1/sandboxes/z/pause")
     await error(400, "invalid", "POST", "/v1/sandboxes/z/pause")
-    await error(400, "invalid", "POST", "/v1/sandboxes/z/restart", {})
+    await notNow("paused")
+    // Through the SDK too.
+    const z = await Sandbox.get("z", { client: new SandboxClient({ host: base, token: "t0ken" }) })
+    await expect(z.restart()).rejects.toMatchObject({ status: 409, code: "invalid", reason: "paused" })
+    await expect(z.update({ size: "huge", dryRun: true })).rejects.toMatchObject({ status: 400, code: "invalid", reason: undefined })
+    file("meminfo", `MemTotal: ${64 * 1024 ** 2} kB\nMemAvailable: ${48 * 1024 ** 2} kB\n`)
+    expect(await z.restart({ dropMemory: true, dryRun: true })).toMatchObject({ dryRun: true, restarting: true })
+    expect(z.info.state).toBe("stopped")
+    file("meminfo", "MemTotal: 1024 kB\nMemAvailable: 1024 kB\n")
     await error(409, "capacity", "POST", "/v1/sandboxes/z/start")
     await error(409, "capacity", "POST", "/v1/sandboxes/z/resume")
   })
