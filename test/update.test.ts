@@ -1,6 +1,6 @@
 /** `update` and `restart` of a box that exists (BAC-759): the engine is the real one, the host (systemd, zfs, Firecracker's API) a few lines. */
 import { EventEmitter } from "node:events"
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -29,7 +29,18 @@ const host = vi.hoisted(() => {
     onApi: null as null | ((path: string, body: any) => void),
     /** Before a command answers, which waits for it. */
     onExec: null as null | ((line: string) => Promise<unknown> | undefined),
+    /** Right after the registry was written, before the engine does anything else. */
+    onSave: null as null | (() => void),
   }
+})
+
+vi.mock("node:fs", async (orig) => {
+  const actual = await orig<typeof import("node:fs")>()
+  const renameSync: typeof actual.renameSync = (from, to) => {
+    actual.renameSync(from, to)
+    if (to === `${process.env.SPUNTO_FC_STATE}/registry.json`) host.onSave?.()
+  }
+  return { ...actual, renameSync }
 })
 
 vi.mock("node:child_process", async (orig) => {
@@ -687,17 +698,27 @@ describe("a boot that fails with the new settings", () => {
 })
 
 describe("the daemon killed halfway", () => {
-  /** The registry at each of its writes during an update: what a daemon killed right after would leave. */
+  /**
+   * The registry at each of its writes during an update, and whether the VMM was there at any moment of it: what a daemon
+   * killed then would leave. Taken by the write itself: two of them are less than a millisecond apart, a timer misses some.
+   */
   async function everyWrite(go: () => Promise<unknown>) {
     const seen = new Map<string, boolean>()
-    const keep = () => existsSync(join(STATE, "registry.json")) && seen.set(readFileSync(join(STATE, "registry.json"), "utf8"), host.active.has(unit))
-    const timer = setInterval(keep, 0)
+    let writes = 0
+    const keep = () => {
+      const registry = readFileSync(join(STATE, "registry.json"), "utf8")
+      seen.set(registry, seen.get(registry) || host.active.has(unit))
+    }
+    keep()
+    host.onSave = () => (writes++, keep())
+    // A VMM started since the last write.
     host.onApi = keep
     await go()
-    keep()
     await settled()
-    clearInterval(timer)
-    host.onApi = null
+    host.onSave = host.onApi = null
+    // The last one was seen too: else the engine writes its registry another way, and this no longer watches it.
+    expect(writes).toBeGreaterThan(0)
+    expect([...seen.keys()].at(-1)).toBe(readFileSync(join(STATE, "registry.json"), "utf8"))
     return [...seen]
   }
 
