@@ -4,6 +4,21 @@
 
 - **`POST /v1/sandboxes?wait=false` answers at once**, as the docs said and as `start`, `stop`, `pause` and `fork` do. Only
   `wait: false` in the body was read; it still is.
+- **A sandbox that exists can be changed, with one restart** (`sbx update`, `POST /v1/sandboxes/{id}/update`, `box.update`,
+  `engine.update`): its variables (only those named, `null` takes one away), its size or its CPU and memory, more or less,
+  its disks (at once, never smaller), its labels. Its disks' content stays. Its image cannot change.
+  - Everything is checked first (bounds, memory, room in the pool, length of the env): a refusal leaves it running.
+  - It does not boot with its new settings: it gets the old ones back and boots, `updateFailed` says why.
+  - `sbx update --next-restart` (`apply: "next-boot"`) stops nothing: the next start after a stop applies it. `pending` in
+    `sbx inspect` says what waits, `current` what it runs with: names of variables, never a value.
+  - A paused sandbox is refused, unless its memory may be lost (`--drop-memory`). A resume never applies what waits. A
+    fork or a snapshot has the settings in service.
+  - `--dry-run` (`dryRun: true`, for `restart` too) looks at everything and does nothing: refused as the real call, or `restarting`
+    as it would be. A yes holds no room: another sandbox may take the memory before the real call.
+  - Refused for what the sandbox is doing, not for what was asked: 409 and a `reason`, `busy`, `paused` or `frozen` (`restart` too).
+    The `code` is `invalid` all the same. Only these two calls answer so.
+- **`sbx restart`** (`POST /v1/sandboxes/{id}/restart`, `box.restart`, `engine.restart`): a clean shutdown, then a boot.
+  `describe` has a new `transition`, `restarting`.
 - **The API's OpenAPI file is valid and whole**: every operation named, with its errors and the fields it really answers. It is
   on https://sandbox.spunto.net/openapi.yaml. A full disk pool is a 400 `invalid` there, as it always was, not a 409.
 

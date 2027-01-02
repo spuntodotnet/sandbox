@@ -109,6 +109,7 @@ vi.mock("../src/engine/builds", async (original) => ({
 
 const { ATTACH, routes, server } = await import("../src/daemon/http")
 const { reg } = await import("../src/engine/registry")
+const { Sandbox, SandboxClient } = await import("../src/client")
 
 const text = readFileSync("openapi.yaml", "utf8")
 const spec = parse(text)
@@ -265,6 +266,20 @@ describe("what the daemon answers", () => {
     await call("POST", "/v1/sandboxes/b/start?wait=false")
     expect(await call("POST", "/v1/sandboxes/b/fork", { name: "d" })).toMatchObject({ name: "d", from: expect.stringMatching(/^fork:/), pauseMs: 3 })
 
+    // Kept for later, then taken by a restart; names, never a value.
+    const later = await call("POST", "/v1/sandboxes/b/update", { apply: "next-boot", size: "default", env: { NEW: "secret", GONE: null }, disks: { root: 50 } })
+    expect(later).toMatchObject({ state: "running", size: "small", current: { size: "small", resources: { cpus: 1, memoryMib: 2048 }, env: [] }, pending: { size: "default", resources: { cpus: 2, memoryMib: 4096 }, env: ["NEW"] } })
+    const would = await call("POST", "/v1/sandboxes/b/update", { size: "large", env: { NEW: null }, dryRun: true })
+    expect(would).toMatchObject({ dryRun: true, restarting: true, pending: { size: "large" }, tookMs: expect.any(Number) })
+    expect(await call("POST", "/v1/sandboxes/b/restart", { dryRun: true })).toEqual({ dryRun: true, restarting: true, tookMs: expect.any(Number) })
+    expect(await call("GET", "/v1/sandboxes/b")).toMatchObject({ state: "running", starts: later.starts, pending: later.pending })
+    expect(await call("POST", "/v1/sandboxes/b/restart?wait=false")).toMatchObject({ state: "stopped", transition: "restarting", pending: { size: "default" } })
+    const restarted = await call("POST", "/v1/sandboxes/b/restart", {})
+    expect(restarted).toMatchObject({ state: "running", size: "default", env: { NEW: "…" }, current: { size: "default", env: ["NEW"] } })
+    expect(restarted.pending).toBeUndefined()
+    expect(await call("POST", "/v1/sandboxes/b/update", { env: { NEW: null }, labels: { l: "2" } })).toMatchObject({ state: "running", env: {}, labels: { l: "2" } })
+    expect(JSON.stringify([later, restarted])).not.toContain("secret")
+
     const warm = await call("POST", "/v1/sandboxes/b/snapshots", { name: "warm" })
     expect(warm).toMatchObject({ kind: "memory", state: "ready" })
     expect(await call("POST", "/v1/sandboxes/a/snapshots", { memory: false, disks: ["data"] })).toMatchObject({ kind: "disks", synced: true })
@@ -328,6 +343,8 @@ describe("what the daemon answers", () => {
     await error(400, "invalid", "POST", "/v1/sandboxes/z/exec", {})
     await error(400, "invalid", "POST", "/v1/sandboxes/z/fork", { name: "Not A Name" })
     await error(400, "invalid", "POST", "/v1/sandboxes/z/grow", { gb: 20 })
+    await error(400, "invalid", "POST", "/v1/sandboxes/z/update", { image: "node:25" })
+    await error(400, "invalid", "POST", "/v1/sandboxes/z/update", { env: { SPUNTO_SANDBOX_ID: null } })
     await error(500, "internal", "POST", "/v1/sandboxes/z/exec", { cmd: ["nope"] })
     for (const o of operations) if (o.op.requestBody?.content["application/json"]) await error(413, "invalid", o.method, o.path.replace("{id}", "z"), { image: "x".repeat(8 * 1024 ** 2) })
     // The pool is the 400, the memory the 409.
@@ -338,8 +355,39 @@ describe("what the daemon answers", () => {
     await error(409, "capacity", "POST", "/v1/sandboxes", { image: "node:24" })
     await error(409, "capacity", "POST", "/v1/builds", { image: "node:24", script: "true" })
     await error(409, "capacity", "POST", "/v1/sandboxes/z/fork", {})
+    await error(409, "capacity", "POST", "/v1/sandboxes/z/restart", {})
+    await error(409, "capacity", "POST", "/v1/sandboxes/z/update", { size: "large" })
+    // A restart and an update alone say why they are refused for now, a 409 whose code stays.
+    const notNow = async (reason: string | undefined, status = 409) => {
+      for (const [op, body] of [["restart", {}], ["restart", { dryRun: true }], ["update", { env: { A: "b" } }], ["update", { env: { A: "b" }, dryRun: true }]] as const) {
+        const { error: e } = await call("POST", `/v1/sandboxes/z/${op}`, body, status)
+        expect(e).toEqual({ code: "invalid", message: expect.any(String), ...(reason ? { reason } : {}) })
+      }
+    }
+    const { id } = await call("GET", "/v1/sandboxes/z")
+    for (const state of ["creating", "stopping"]) {
+      Object.assign(box(id), { state })
+      await notNow("busy")
+    }
+    await error(400, "invalid", "POST", "/v1/sandboxes/z/pause")
+    for (const state of ["archived", "destroying"]) {
+      Object.assign(box(id), { state })
+      await notNow(undefined, 400)
+    }
+    Object.assign(box(id), { state: "running", frozenAt: "2026-12-31T10:00:00.000Z" })
+    await notNow("frozen")
+    Object.assign(box(id), { frozenAt: undefined })
     await call("POST", "/v1/sandboxes/z/pause")
     await error(400, "invalid", "POST", "/v1/sandboxes/z/pause")
+    await notNow("paused")
+    // Through the SDK too.
+    const z = await Sandbox.get("z", { client: new SandboxClient({ host: base, token: "t0ken" }) })
+    await expect(z.restart()).rejects.toMatchObject({ status: 409, code: "invalid", reason: "paused" })
+    await expect(z.update({ size: "huge", dryRun: true })).rejects.toMatchObject({ status: 400, code: "invalid", reason: undefined })
+    file("meminfo", `MemTotal: ${64 * 1024 ** 2} kB\nMemAvailable: ${48 * 1024 ** 2} kB\n`)
+    expect(await z.restart({ dropMemory: true, dryRun: true })).toMatchObject({ dryRun: true, restarting: true })
+    expect(z.info.state).toBe("stopped")
+    file("meminfo", "MemTotal: 1024 kB\nMemAvailable: 1024 kB\n")
     await error(409, "capacity", "POST", "/v1/sandboxes/z/start")
     await error(409, "capacity", "POST", "/v1/sandboxes/z/resume")
   })

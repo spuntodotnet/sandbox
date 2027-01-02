@@ -39,6 +39,7 @@
  *   pause-queue one pause writes its RAM at a time
  *   throttle    how fast it writes it
  *   lifecycle   create and destroy
+ *   update      what changes after the create, and the restart it takes
  *   builds      a recipe in a builder microVM
  *   archive     a stopped box's disks out to a bucket and back
  *   usage       what each box uses, measured on the host
@@ -50,6 +51,7 @@
  */
 
 export { engine, netnsOf } from "./engine"
+export { envInService } from "./update"
 export { BIN, GUEST_IP, STATE, DATASET, SLICE } from "./config"
 export * from "./types"
 export { IFB_UP, IFB_DOWN, GUEST_KERNEL, GUEST_KERNELS, pickKernel, SIZES, sizeOf, rootSizeFor, rootSizeOf, specOf, resourceLimits, checkResources, maxDiskGb, bytesOf } from "./config"

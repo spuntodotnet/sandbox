@@ -7,10 +7,19 @@
 /** Why an operation was refused. `capacity`: this machine cannot take it now — another one may; for its memory, the message starts with "not enough memory". */
 export type SandboxErrorCode = "not_found" | "invalid" | "capacity" | "upstream"
 
+/**
+ * Of a `restart` or an `update` refused for what the box is doing, not for what was asked (its `code` is `invalid` all the
+ * same). `busy`: being created, started, stopped, paused, restarted or archived, or it changed meanwhile: ask again. `paused`: its
+ * memory would be lost, resume it or ask with `dropMemory`. `frozen`: held paused by the nearly full pool, until it resumes.
+ * None for what asking again does not change: archived, being destroyed.
+ */
+export type RefusedWhy = "busy" | "paused" | "frozen"
+
 export class SandboxError extends Error {
   constructor(
     message: string,
     readonly code: SandboxErrorCode = "upstream",
+    readonly reason?: RefusedWhy,
   ) {
     super(message)
   }
@@ -179,11 +188,12 @@ export type BuildStatus = {
   error?: string
 }
 
-/** What `describe` says of a box. `transition`: a stop or a pause still under way (`state` already says `stopped`). */
+/** What `describe` says of a box. `transition`: a stop, a pause or a restart still under way (`state` already says `stopped`). */
 export type Description = {
   state: BoxState
   detail?: string
-  transition?: "pausing" | "stopping"
+  /** `restarting`: a `restart`, or an `update` that restarts; `running` again is not enough to know it took, see `updateFailed`. */
+  transition?: "pausing" | "stopping" | "restarting"
   /** `saved`: a start resumes the box (a pause); `none`: a start boots it. */
   ram?: "saved" | "none"
   /**
@@ -208,6 +218,61 @@ export type Description = {
   reason?: "oom_killed"
   /** When it ended (ISO 8601), with `reason`. */
   reasonAt?: string
+  /** What the box runs with, or ran with last: names of its variables, never a value. */
+  current?: { size: string; resources: { cpus: number; memoryMib: number }; env: string[] }
+  /** What waits for its next cold boot (`update`). Absent: nothing does. */
+  pending?: PendingUpdate
+  /**
+   * The last restart or update that did not take, and why. The box runs with the settings it had before, unless `state`
+   * says otherwise. Gone once another one is asked for.
+   */
+  updateFailed?: { at: string; reason: string; update?: PendingUpdate }
+}
+
+/** A change of a box not in service yet: its size and resources as they will be, the names of the variables that change. */
+export type PendingUpdate = {
+  since: string
+  size?: string
+  resources?: { cpus: number; memoryMib: number }
+  /** All those that change, those that go included. */
+  env?: string[]
+  envRemoved?: string[]
+}
+
+export type UpdateInput = HandleInput & {
+  /** `restart`: now, when the box runs. `next-boot`: kept, nothing is stopped or started. */
+  apply: "restart" | "next-boot"
+  /** Only the variables named change; null takes one away, one of the create too. */
+  env?: Record<string, string | null>
+  /** Another size, more or less: what `resources` replaced in the old one goes with it. */
+  size?: string
+  /** Replaces the size's CPU and memory, field by field. */
+  resources?: { cpus?: number; memoryMib?: number }
+  /** New sizes in GiB, by name (`root`, or a volume's), as `grow`: at once, and never smaller. */
+  disks?: Record<string, number>
+  /** Added to the box's, as `start` does: at once. */
+  labels?: Record<string, string>
+  /** A paused box: restarted all the same, its memory and its programs lost. */
+  dropMemory?: boolean
+  dryRun?: DryRun
+}
+/**
+ * True: everything is looked at as for the real call, by the same code, and refused the same; nothing is done nor written, and
+ * the answer says what it would be. A yes keeps nothing: the memory may be taken by another box before the real call comes.
+ */
+export type DryRun = boolean
+export type RestartResult = {
+  /** It goes on after the answer: `describe` says `restarting` until it is over. */
+  restarting: boolean
+  /** Nothing was done (`dryRun`): `restarting`, and an update's `pending`, are what the real call would have answered. */
+  dryRun?: true
+} & AsyncTrace
+export type UpdateResult = RestartResult & {
+  /** What waits now, a restart under way included. */
+  pending?: PendingUpdate
+  /** With `disks`: every disk's size, GiB, and whether their filesystems are to be grown from inside now (`grow`). */
+  disks?: Record<string, number>
+  resizeInGuest?: boolean
 }
 
 /** What `setBootstrap` did, or why it did nothing. */
@@ -275,6 +340,24 @@ export type Engine = {
    * at a time: the others run on until their turn, `describe` saying `pausing` all along, 10 minutes at most.
    */
   pause(input: HandleInput): Promise<AsyncTrace>
+  /**
+   * A clean shutdown, then a cold boot, with what an `update` left waiting. Everything is checked first: refused, the box
+   * runs on. Answers at once, `describe` says `restarting`. A box that is stopped is started (answered once it is). One that is
+   * paused is refused without `dropMemory`. Asked again while it restarts: one restart. With `dryRun`, `restarting: false`
+   * is a stopped box, which would be started.
+   */
+  restart(input: HandleInput & { dropMemory?: boolean; dryRun?: DryRun }): Promise<RestartResult>
+  /**
+   * Change a box that exists: its env, its size or resources, its disks, its labels; never its image. Disks and labels at
+   * once; the rest takes a cold boot: this call's, with `apply: "restart"` and a box that runs, else its next one,
+   * whoever asks for it (a `stop` then a `start`). Until then the box and its pauses keep the settings they have, and
+   * several calls add up. A copy of the box has the settings in service.
+   *
+   * Everything is checked before anything is done (bounds, memory, room in the pool, what the guest can be handed): a
+   * refusal changes nothing. A boot that fails with the new settings is done again with the old ones, the reason in
+   * `updateFailed`. Nothing to change: no restart. A box stopped stays stopped.
+   */
+  update(input: UpdateInput): Promise<UpdateResult>
   /**
    * Remove a box: VMM, network, disks (`keepVolumes`: /workspace stays, for a rebuild), memory files. With `sandboxId`
    * and without `keepVolumes`, the volumes an earlier destroy kept go too when the box itself is no longer there: a

@@ -191,7 +191,11 @@ export function committedMib(self: string): number {
  * `who`: what is starting, for the two settings above; a box that comes back or replaces one says `returns`.
  * Every refusal for memory starts with "not enough memory": a caller tells it by that from a full disk.
  */
-export type Who = { labels?: Record<string, string>; returns?: boolean }
+/**
+ * `frees`: it runs, and is stopped before it starts again (a restart): what it holds will be free. `dry`: only to know, no
+ * room is held for it, and no pause hurried.
+ */
+export type Who = { labels?: Record<string, string>; returns?: boolean; frees?: boolean; dry?: boolean }
 export function assertMemoryRoom(size: string, key: string, memoryMib?: number, who: Who = {}) {
   return step("engine.memory_room", { "sandbox.size": size, "admission.key": key, ...(memoryMib != null ? { "sandbox.memory_mib": memoryMib } : {}) }, () => admit(size, key, memoryMib, who))
 }
@@ -205,13 +209,14 @@ async function admit(size: string, key: string, memoryMib: number | undefined, w
   const waits = tierOf(who) === "first" && !isInteractive(who)
   const reserve = waits ? admitReserveMib() * 1024 ** 2 : 0
   const pending = reserve ? growthNow(key, m.cgroup) : holding
-  const room = memoryRoom(m) - pending
+  const room = memoryRoom(m) - pending + (who.frees ? ramOf(m.cgroup, unitOf(key)) : 0)
   const own = admitMibFor(memMib) * 1024 ** 2
   const need = reserve ? own + reserve : waits || who.returns ? own : Math.max(own, admitFloorMib() * 1024 ** 2)
   const gb = (b: number) => (b / GIB).toFixed(1)
   const committed = committedMib(key)
   const ratio = overcommitRatio()
   if (room >= need && announcedFits({ sliceMax: m.sliceMax, ratio, committedMib: committed, needMib: memMib })) {
+    if (who.dry) return
     const at = started.findIndex((s) => s.key === key)
     if (at >= 0) started.splice(at, 1)
     for (let i = held.length - 1; i >= 0; i--) if (held[i]!.key === key) held.splice(i, 1)
@@ -222,7 +227,7 @@ async function admit(size: string, key: string, memoryMib: number | undefined, w
   // pause in the queue may no longer wait (`hurry`): its box's RAM is what is missing.
   const refused = (why: string) => {
     const kind = JSON.stringify(who.labels?.["cloud.kind"] ?? "none")
-    console.warn(`[firecracker] ${key} refused (kind ${kind}${isInteractive(who) ? ", interactive" : ""}, ${memMib} MB of RAM, reserve ${reserve ? "counted" : "not counted"}): ${why}${hurry()}`)
+    console.warn(`[firecracker] ${key} refused (kind ${kind}${isInteractive(who) ? ", interactive" : ""}, ${memMib} MB of RAM, reserve ${reserve ? "counted" : "not counted"}): ${why}${who.dry ? " — asked only to know" : hurry()}`)
     return new SandboxError(why, "capacity")
   }
   if (room >= need) {

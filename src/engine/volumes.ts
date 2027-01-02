@@ -1,9 +1,9 @@
-import { DRIVE_VOL, DRIVE_WS, JAILED, maxDiskGb, positiveEnv } from "./config"
+import { DRIVE_VOL, DRIVE_WS, GIB, JAILED, maxDiskGb, positiveEnv } from "./config"
 import { run } from "./host-commands"
 import type { Vm, Volume } from "./registry"
 import { SandboxError, type VolumeInput } from "./types"
 import { DATASET } from "./config"
-import { destroyDataset, dev, exists, growTo, mkfs } from "./zfs"
+import { destroyDataset, dev, exists, growTo, mkfs, volsizeOf } from "./zfs"
 
 // ── Volumes (BAC-393) ───────────────────────────────────────────────────────
 //
@@ -161,3 +161,13 @@ export function disksToFreeze(vm: Pick<Vm, "sandboxId" | "volumes">, wanted?: st
 /** The datasets `grow` may name: `root`, and the volumes (a box from before: its `workspace`). */
 export const growable = (vm: Pick<Vm, "handle" | "sandboxId" | "volumes">, name: string): string | undefined =>
   name === "root" ? `${DATASET}/vms/${vm.handle}-root` : (vm.volumes ?? [{ name: WORKSPACE }]).some((v) => v.name === name) ? volDataset(vm.sandboxId, name) : undefined
+
+/** The dataset of the disk to grow to `gb`, all that can be said against it said: no such disk, a size out of bounds, a shrink. */
+export async function diskToGrow(vm: Pick<Vm, "handle" | "sandboxId" | "volumes">, disk: string, gb: number): Promise<string> {
+  const dataset = growable(vm, disk)
+  if (!dataset) throw new SandboxError(`no disk named ${disk} on this sandbox (root${(vm.volumes ?? [{ name: WORKSPACE }]).map((v) => `, ${v.name}`).join("")})`, "invalid")
+  const max = disk === "root" ? maxDiskGb().root : maxDiskGb().ws
+  if (!Number.isInteger(gb) || gb < 1 || gb > max) throw new SandboxError(`a disk of ${gb} GB: between 1 and ${max} GB`, "invalid")
+  if ((await volsizeOf(dataset)) > gb * GIB) throw new SandboxError(`${disk} is larger than ${gb} GB already: disks only grow`, "invalid")
+  return dataset
+}

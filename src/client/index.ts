@@ -32,6 +32,11 @@ export class SandboxApiError extends Error {
     message: string,
     readonly status: number,
     readonly code: string,
+    /**
+     * Of a `restart` or an `update` refused for now (409), not for what was asked. `busy`: ask again. `paused`: resume it, or
+     * ask with `dropMemory`. `frozen`: the machine's nearly full disk holds it, until it resumes on its own.
+     */
+    readonly reason?: "busy" | "paused" | "frozen",
   ) {
     super(message)
   }
@@ -45,7 +50,7 @@ export type SandboxInfo = {
   handle: string
   state: "creating" | "running" | "stopped" | "missing" | "error"
   detail?: string
-  transition?: "pausing" | "stopping"
+  transition?: "pausing" | "stopping" | "restarting"
   /** Why its VMM ended on its own, when known (`oom_killed`: the kernel's OOM killer); with `reasonAt`. Ignore values you do not know. */
   reason?: "oom_killed"
   reasonAt?: string
@@ -64,10 +69,47 @@ export type SandboxInfo = {
   from?: string
   createdAt: string
   timings?: Record<string, number>
-  /** How long the call took, on the daemon (start, pause, stop, fork). */
+  /** How many times its microVM was started. */
+  starts?: number
+  /** What it runs with: the names of its variables, never a value. */
+  current?: { size: string; resources: { cpus: number; memoryMib: number }; env: string[] }
+  /** What waits for its next cold boot (`update`). Absent: nothing. */
+  pending?: PendingUpdate
+  /** Why the last update, or restart, did not take. It runs with what it had before. */
+  updateFailed?: { at: string; reason: string; update?: PendingUpdate }
+  /** How long the call took, on the daemon (start, pause, stop, restart, update, fork). */
   tookMs?: number
   /** A fork: how long its source was paused. */
   pauseMs?: number
+}
+
+/** A change not in service yet: names, never a value. `env` has all the variables that change, `envRemoved` those that go. */
+export type PendingUpdate = { since: string; size?: string; resources?: { cpus: number; memoryMib: number }; env?: string[]; envRemoved?: string[] }
+
+export type UpdateOptions = {
+  /** `restart` (the default): now, when it runs. `next-boot`: kept for its next start after a stop, nothing is stopped. */
+  apply?: "restart" | "next-boot"
+  /** Only the variables named change; null takes one away. */
+  env?: Record<string, string | null>
+  size?: string
+  /** Replaces the size's CPU and memory. */
+  resources?: { cpus?: number; memoryMib?: number }
+  /** New sizes in GiB, by name (`root`, or a volume's): at once, and never smaller. */
+  disks?: Record<string, number>
+  /** Added to those it has, at once. */
+  labels?: Record<string, string>
+  /** A paused box: restarted all the same, its memory lost. */
+  dropMemory?: boolean
+}
+
+/** What a `restart` or an `update` would do (`dryRun: true`). A yes keeps nothing: the memory may be taken before the real call. */
+export type DryRun = {
+  dryRun: true
+  /** It would be restarted. False: it runs on, or stays stopped; for `restart`, it is stopped and would be started. */
+  restarting: boolean
+  /** An update: what would wait, or be taken by its restart. */
+  pending?: PendingUpdate
+  tookMs: number
 }
 
 export type SnapshotInfo = { id: string; name?: string; sandboxId: string; image: string; size: string; kind: "memory" | "disks"; state: "pending" | "ready" | "error"; detail?: string; /** Disks only: false when what the box wrote in the last seconds may be missing. */ synced?: boolean; createdAt: string }
@@ -163,7 +205,7 @@ export class SandboxClient {
     }
     if ((res.statusCode ?? 500) >= 300) {
       const e = parsed?.error
-      throw new SandboxApiError(e?.message ?? `HTTP ${res.statusCode}`, res.statusCode ?? 500, e?.code ?? "error")
+      throw new SandboxApiError(e?.message ?? `HTTP ${res.statusCode}`, res.statusCode ?? 500, e?.code ?? "error", e?.reason)
     }
     return parsed as T
   }
@@ -398,6 +440,22 @@ export class Sandbox {
   /** Stop it, its disks kept and its memory dropped (a clean shutdown): a `start` boots it. */
   stop(opts: { wait?: boolean } = {}) {
     return this.act("stop", undefined, opts.wait !== false)
+  }
+  /** Stop it cleanly and boot it again, with what an `update` left waiting. A paused box is refused without `dropMemory`. `dryRun: true`: the same refusals, nothing done. */
+  restart(opts: { dropMemory?: boolean; dryRun: true }): Promise<DryRun>
+  restart(opts?: { dropMemory?: boolean; wait?: boolean; dryRun?: false }): Promise<this>
+  restart(opts: { dropMemory?: boolean; wait?: boolean; dryRun?: boolean } = {}): Promise<this | DryRun> {
+    const { wait, ...body } = opts
+    if (body.dryRun) return this.c.call<DryRun>("POST", path(this.id, "/restart"), body)
+    return this.act("restart", body, wait !== false)
+  }
+  /** Change its env, size, CPU, memory, disks or labels, with one restart at most. All is checked first: a refusal changes nothing. `dryRun: true`: only that. */
+  update(opts: UpdateOptions & { dryRun: true }): Promise<DryRun>
+  update(opts: UpdateOptions & { wait?: boolean; dryRun?: false }): Promise<this>
+  update(opts: UpdateOptions & { wait?: boolean; dryRun?: boolean }): Promise<this | DryRun> {
+    const { wait, ...body } = opts
+    if (body.dryRun) return this.c.call<DryRun>("POST", path(this.id, "/update"), body)
+    return this.act("update", body, wait !== false)
   }
   /** A second box with this one's memory and disks, as of now: same processes, its own identity. */
   async fork(opts: { name?: string } = {}): Promise<Sandbox> {

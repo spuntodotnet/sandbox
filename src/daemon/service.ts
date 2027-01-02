@@ -5,7 +5,8 @@
  */
 
 import { execFile } from "node:child_process"
-import { engine, registryOf, SandboxError, sizeOf, type Description, type RegistryAuth, type Resources, type VolumeInput } from "../engine"
+import { isDeepStrictEqual } from "node:util"
+import { engine, envInService, registryOf, SandboxError, sizeOf, specOf, type Description, type RegistryAuth, type Resources, type UpdateInput, type VolumeInput } from "../engine"
 import { frame, T, type Exit, type Hello } from "../protocol"
 import { agentRequest, dialAgent, waitAgent } from "./agent"
 import { CREATE_TIMEOUT_MS, DEFAULT_SIZE } from "./config"
@@ -29,7 +30,32 @@ export function find(idOrName: string): SandboxRecord {
 
 export async function view(r: SandboxRecord): Promise<SandboxView> {
   const d = await engine.describe({ handle: handleOf(r.id) })
-  return { ...r, env: redact(r.env), handle: handleOf(r.id), ...d }
+  inService(r, d)
+  // The agent's own variables are not the caller's.
+  const theirs = (names?: string[]) => names?.filter((k) => !isAgents(k))
+  return { ...r, env: redact(r.env), handle: handleOf(r.id), ...d, ...(d.current ? { current: { ...d.current, env: theirs(d.current.env)! } } : {}) }
+}
+
+/**
+ * The record follows what the engine has in service: an update is its own to apply, at whichever boot, and to take back.
+ * A copy of the box is made from the record.
+ */
+function inService(r: SandboxRecord, d: Description) {
+  const all = envInService(handleOf(r.id))
+  if (!all || !d.current || d.state === "creating") return
+  const env = Object.fromEntries(Object.entries(all).filter(([k]) => !isAgents(k)))
+  const { cpus, memoryMib } = d.current.resources
+  const preset = specOf({ size: d.current.size })
+  const resources = { ...(r.resources?.diskGb != null ? { diskGb: r.resources.diskGb } : {}), ...(cpus !== preset.cpus ? { cpus } : {}), ...(memoryMib !== preset.memMib ? { memoryMib } : {}) }
+  const moved = r.size !== d.current.size || specOf(r).cpus !== cpus || specOf(r).memMib !== memoryMib
+  if (!moved && isDeepStrictEqual(env, r.env)) return
+  r.env = env
+  if (moved) {
+    r.size = d.current.size
+    if (Object.keys(resources).length) r.resources = resources
+    else delete r.resources
+  }
+  persist()
 }
 
 /** Env values are the caller's secrets: names only, in every answer. */
@@ -69,6 +95,45 @@ export async function waitSettled(r: SandboxRecord, timeoutMs = 10 * 60_000): Pr
   }
 }
 
+/** Until a restart is over, and the box answers. One that did not take is an error, which says so: the box is back on what it had, or down. */
+async function waitRestarted(r: SandboxRecord): Promise<SandboxView> {
+  const v = await waitSettled(r, 3 * 60_000)
+  const failed = v.updateFailed
+  // Answered once it can be used again, as when it took.
+  if (failed && v.state === "running") await waitRunning(r, 120_000).catch(() => {})
+  if (failed) throw new SandboxError(`${r.name} did not ${failed.update ? "start with its new settings" : "restart"}: ${failed.reason}${v.state === "running" ? " — it runs with those it had" : ""}`)
+  return v.state === "stopped" && !v.transition ? v : waitRunning(r, 120_000)
+}
+
+/** `apply`: `restart` unless said otherwise. */
+export type UpdateRequest = Partial<Omit<UpdateInput, "handle" | "sandboxId">>
+export async function update(idOrName: string, req: UpdateRequest, wait: boolean) {
+  const r = find(idOrName)
+  for (const k of Object.keys(req.env ?? {})) {
+    checkEnvName(k)
+    if (isAgents(k)) throw new SandboxError(`${k} is the agent's`, "invalid")
+  }
+  // Not the engine's to take from a caller: the box is the path's.
+  for (const k of ["handle", "sandboxId"]) if (k in req) throw new SandboxError(`${k}: cannot be updated`, "invalid")
+  const done = await engine.update({ ...req, apply: req.apply ?? "restart", handle: handleOf(r.id) })
+  // Not a sandbox as it is: what the call would have done.
+  if (done.dryRun) return done
+  if (done.resizeInGuest) await exec(r.id, { cmd: "true" }).catch(() => {})
+  if (req.labels) {
+    r.labels = { ...r.labels, ...req.labels }
+    persist()
+  }
+  return done.restarting && wait ? waitRestarted(r) : view(r)
+}
+
+export async function restart(idOrName: string, req: { dropMemory?: boolean; dryRun?: boolean }, wait: boolean) {
+  const r = find(idOrName)
+  const done = await engine.restart({ handle: handleOf(r.id), dropMemory: req.dropMemory === true, dryRun: req.dryRun })
+  if (done.dryRun) return done
+  if (!wait) return view(r)
+  return done.restarting ? waitRestarted(r) : waitRunning(r, 120_000)
+}
+
 export type CreateRequest = {
   image?: string
   name?: string
@@ -96,13 +161,19 @@ function checkName(name: string) {
   if (Object.values(db().sandboxes).some((s) => s.name === name)) throw new SandboxError(`a sandbox is already named ${name}`, "invalid")
 }
 
+/** What the daemon puts in a box's env for its agent. */
+const isAgents = (k: string) => k === "SPUNTO_SANDBOX_TOKEN" || k === "SPUNTO_SANDBOX_ID"
+
 function checkEnv(env: Record<string, string> = {}) {
   for (const [k, v] of Object.entries(env)) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) throw new SandboxError(`not an environment variable name: ${k}`, "invalid")
+    checkEnvName(k)
     if (typeof v !== "string") throw new SandboxError(`${k}: a value is a string`, "invalid")
-    if (k === "SPUNTO_SANDBOX_TOKEN" || k.startsWith("SPUNTO_AGENT_")) throw new SandboxError(`${k} is the agent's`, "invalid")
   }
   return env
+}
+function checkEnvName(k: string) {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) throw new SandboxError(`not an environment variable name: ${k}`, "invalid")
+  if (k === "SPUNTO_SANDBOX_TOKEN" || k.startsWith("SPUNTO_AGENT_")) throw new SandboxError(`${k} is the agent's`, "invalid")
 }
 
 /** The engine's ref of a snapshot or build — waited for while its memory is still being written. */
@@ -157,6 +228,7 @@ export async function fork(idOrName: string, req: { name?: string; wait?: boolea
   const src = find(idOrName)
   if (req.name) checkName(req.name)
   const f = await engine.fork({ handle: handleOf(src.id) })
+  await view(src)
   const id = newId()
   const name = req.name ?? id
   const r: SandboxRecord = { id, name, image: src.image, size: src.size, env: src.env, ...(src.labels ? { labels: src.labels } : {}), from: `fork:${src.id}`, createdAt: new Date().toISOString() }
@@ -186,6 +258,7 @@ export async function snapshot(idOrName: string, req: { name?: string; memory?: 
   const src = find(idOrName)
   if (req.name && Object.values(db().snapshots).some((s) => s.name === req.name)) throw new SandboxError(`a snapshot is already named ${req.name}`, "invalid")
   const memory = req.memory !== false
+  await view(src)
   // The disks alone, without what the guest still holds in memory: a file written seconds ago would be there, empty.
   // One that does not answer is copied all the same, and the answer says so.
   const synced = memory ? undefined : await guestSync(src.id)

@@ -74,6 +74,24 @@ export const routes: Route[] = [
   ["POST", /^\/v1\/sandboxes\/([^/]+)\/pause$/, async ({ params, url }) => stopOrPause(params[0]!, "pause", wantWait(url))],
   [
     "POST",
+    /^\/v1\/sandboxes\/([^/]+)\/restart$/,
+    async ({ params, req, url }) => {
+      const t0 = performance.now()
+      const v = await svc.restart(params[0]!, await body(req), wantWait(url))
+      return { ...v, tookMs: Math.round(performance.now() - t0) }
+    },
+  ],
+  [
+    "POST",
+    /^\/v1\/sandboxes\/([^/]+)\/update$/,
+    async ({ params, req, url }) => {
+      const t0 = performance.now()
+      const v = await svc.update(params[0]!, await body(req), wantWait(url))
+      return { ...v, tookMs: Math.round(performance.now() - t0) }
+    },
+  ],
+  [
+    "POST",
     /^\/v1\/sandboxes\/([^/]+)\/fork$/,
     async ({ params, req, url }) => {
       const t0 = performance.now()
@@ -294,12 +312,14 @@ export function server(opts: { tcp: boolean }) {
         res.end(JSON.stringify(out))
       }
     } catch (err) {
-      const status = err instanceof HttpError ? err.status : STATUS[(err as { code?: string }).code ?? ""] ?? 500
+      // A restart or an update refused for now: only these two give a reason. Its code stays the engine's.
+      const reason = err instanceof SandboxError ? err.reason : undefined
+      const status = err instanceof HttpError ? err.status : reason ? 409 : STATUS[(err as { code?: string }).code ?? ""] ?? 500
       const code = err instanceof HttpError ? (status === 401 ? "unauthorized" : status === 404 ? "not_found" : "invalid") : ((err as { code?: string }).code ?? "internal")
       if (status >= 500) console.error(`[sandboxd] ${req.method} ${url.pathname}:`, err)
       if (!res.headersSent) {
         res.writeHead(status, { "Content-Type": "application/json" })
-        res.end(JSON.stringify({ error: { code, message: err instanceof Error ? err.message : String(err) } }))
+        res.end(JSON.stringify({ error: { code, message: err instanceof Error ? err.message : String(err), ...(reason ? { reason } : {}) } }))
       } else res.destroy()
     } finally {
       if (process.env.SBX_LOG_REQUESTS === "1") console.log(`[sandboxd] ${req.method} ${url.pathname} ${res.statusCode} ${Math.round(performance.now() - t0)} ms`)

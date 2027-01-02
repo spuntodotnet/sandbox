@@ -5,7 +5,7 @@
 
 import { createReadStream, createWriteStream, readFileSync, statSync } from "node:fs"
 import net from "node:net"
-import { SandboxApiError, SandboxClient, Sandbox, snapshots, type SandboxInfo } from "../client"
+import { SandboxApiError, SandboxClient, Sandbox, snapshots, type SandboxInfo, type UpdateOptions } from "../client"
 
 const VERSION = "0.1.1"
 
@@ -23,6 +23,10 @@ Sandboxes
   sbx resume <sandbox>               back where it was, every process — milliseconds
   sbx stop <sandbox>                 stop it, its memory dropped (a clean shutdown); start boots it
   sbx start <sandbox>                run it again
+  sbx restart <sandbox>              a clean shutdown, then a boot   --drop-memory: a paused one too  --dry-run
+  sbx update <sandbox> [opts]        change it, with one restart
+      --size <s>  -e KEY=VALUE  --unset KEY  --disk root=60  --next-restart (later, not now)  --drop-memory
+      --dry-run: would it be refused, would it restart? Nothing is done
   sbx fork <sandbox> [--name <n>]    a copy of a running sandbox: same memory, same processes
   sbx rm <sandbox>…                  destroy (disks and memory)
 
@@ -49,7 +53,7 @@ type Args = { _: string[]; flags: Record<string, string | boolean>; multi: Recor
 
 function parse(argv: string[]): Args {
   const out: Args = { _: [], flags: {}, multi: {}, rest: [] }
-  const takesValue = new Set(["name", "size", "from", "e", "env", "w", "workdir", "u", "user", "n", "host", "token", "lines", "registry-user"])
+  const takesValue = new Set(["name", "size", "from", "e", "env", "w", "workdir", "u", "user", "n", "host", "token", "lines", "registry-user", "unset", "disk"])
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!
     if (a === "--") {
@@ -241,6 +245,54 @@ async function main() {
         print(box.info, () => console.log(`${bold(box.name)} ${stateOf(box.info)} ${dim(`in ${ms(box.info.tookMs)}${cmd === "pause" ? " — memory kept" : ""}${cmd === "resume" && box.info.ram !== "none" ? "" : ""}`)}`))
       }
       return
+    }
+
+    case "restart": {
+      if (!args.length) die("sbx restart <sandbox>")
+      for (const id of args) {
+        const box = await get(id)
+        const dropMemory = a.flags["drop-memory"] === true
+        if (a.flags["dry-run"]) {
+          const would = await box.restart({ dropMemory, dryRun: true })
+          print(would, () => console.log(`${bold(box.name)} would ${would.restarting ? "restart" : "start"}`))
+          continue
+        }
+        await box.restart({ dropMemory })
+        print(box.info, () => console.log(`${bold(box.name)} ${stateOf(box.info)} ${dim(`restarted in ${ms(box.info.tookMs)}`)}`))
+      }
+      return
+    }
+
+    case "update": {
+      const box = await get(args[0])
+      const env: Record<string, string | null> = { ...envOf(a) }
+      for (const k of a.multi.unset ?? []) {
+        if (k in env) die(`${k}: both set and unset`)
+        env[k] = null
+      }
+      const disks: Record<string, number> = {}
+      for (const d of a.multi.disk ?? []) {
+        const [, name, gb] = /^([^=]+)=(\d+)$/.exec(d) ?? die(`--disk ${d}: <name>=<GiB>, as root=60`)
+        disks[name!] = Number(gb)
+      }
+      const size = a.flags.size as string | undefined
+      if (!size && !Object.keys(env).length && !Object.keys(disks).length) die("nothing to change: --size, -e KEY=VALUE, --unset KEY, --disk root=60 (sbx restart to only restart it)")
+      const before = box.info.starts
+      const change: UpdateOptions = {
+        apply: a.flags["next-restart"] === true ? "next-boot" : "restart",
+        ...(size ? { size } : {}),
+        ...(Object.keys(env).length ? { env } : {}),
+        ...(Object.keys(disks).length ? { disks } : {}),
+        ...(a.flags["drop-memory"] === true ? { dropMemory: true } : {}),
+      }
+      if (a.flags["dry-run"]) {
+        const would = await box.update({ ...change, dryRun: true })
+        return print(would, () => console.log(`${bold(box.name)} would be updated ${dim(would.restarting ? "with a restart" : would.pending ? "at its next boot" : "without a restart")}`))
+      }
+      await box.update(change)
+      const p = box.info.pending
+      const waits = p && [p.size, ...(p.env ?? [])].filter(Boolean).join(", ")
+      return print(box.info, () => console.log(`${bold(box.name)} updated ${dim(waits ? `— at its next boot: ${waits} (sbx restart ${box.name})` : box.info.starts !== before ? `and restarted in ${ms(box.info.tookMs)}` : "without a restart")}`))
     }
 
     case "fork": {

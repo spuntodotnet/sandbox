@@ -9,21 +9,23 @@ import { assertMemoryRoom } from "./admission"
 import { oomScoreOf, setOomScore } from "./oom-priority"
 import { archiveVm, handleOf, restoreVm } from "./archive"
 import { buildDir, buildLogs, buildRefOf, buildRuns, builderOf, deleted, exited, exportsByRef, readBuildLog, startBuild } from "./builds"
-import { GIB, GUEST_KERNEL, SIZES, STATE, checkResources, bytesOf, maxDiskGb, resourceLimits, rootSizeFor, rootSizeOf, sizeOf, specOf } from "./config"
+import { GIB, GUEST_KERNEL, SIZES, STATE, checkResources, bytesOf, resourceLimits, rootSizeFor, rootSizeOf, sizeOf, specOf } from "./config"
 import { ensureHost } from "./host"
 import { ms, run } from "./host-commands"
 import { checkRegistryAuth } from "./images"
+import { addLabels } from "./labels"
 import { createInBackground, removeLeftVolumes, removeVm } from "./lifecycle"
 import { destroyMem } from "./memory"
 import { freeNet, netOf } from "./network"
-import { Build, Vm, reg, save, serial, vmOf } from "./registry"
+import { Build, Vm, reg, save, serial, taking, vmOf } from "./registry"
 import { canLoad, cleanShutdown, finishStop, freezeDisks, freezeTemplate, giveUpPause, sameKernel } from "./snapshots"
 import { asyncTrace, background, detached, op, type Outcome } from "./trace"
+import { assertStarts, bootLate, bootWith, isDry, nextOf, pendingOf, restartOf, restartVm, sizesOf, updateVm, updateView } from "./update"
 import { boxUsage } from "./usage"
-import { bootExtraOf, bootstrapFor, coldBoot, fc, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive, unitOf } from "./vmm"
+import { bootExtraOf, bootstrapFor, fc, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive, unitOf } from "./vmm"
 import { hasten, limitScratch } from "./throttle"
-import { checkVolumes, singleDisk, singleDiskDefault, workspaceOnly, growable, tplPart, volDataset, volParent } from "./volumes"
-import { assertPoolRoom, destroyDataset, ds, exists, growTo, held, volsizeOf } from "./zfs"
+import { checkVolumes, singleDisk, singleDiskDefault, workspaceOnly, diskToGrow, tplPart, volParent } from "./volumes"
+import { assertPoolRoom, destroyDataset, ds, exists, growTo, held } from "./zfs"
 
 /**
  * `resources` checked against the machine's bounds, and against what the box loads: a RAM (a template
@@ -54,16 +56,6 @@ function madeAlready(handle: string, input: { image: string; previousHandle?: st
   if (input.previousHandle) throw new SandboxError(`${handle} already exists`, "invalid")
   if (vm.image !== input.image) throw new SandboxError(`${handle} already exists, made from ${vm.image}: destroy it first`, "invalid")
   return true
-}
-
-/** `labels` added to a box's; true when that changed something. */
-function addLabels(vm: { labels?: Record<string, string> }, labels: unknown): boolean {
-  if (labels === undefined || labels === null) return false
-  const all = typeof labels === "object" && !Array.isArray(labels) ? Object.entries(labels as object) : undefined
-  if (!all || all.some(([, v]) => typeof v !== "string")) throw new SandboxError("labels: an object of strings expected", "invalid")
-  const moved = all.filter(([k, v]) => vm.labels?.[k] !== v)
-  if (moved.length) vm.labels = { ...vm.labels, ...Object.fromEntries(moved) }
-  return moved.length > 0
 }
 
 /** What `volumes` asks of a create: checked, and not with a template (its disks are its own). */
@@ -163,7 +155,7 @@ export const engine: Engine = {
   },
 
   start({ handle, labels }) {
-    return op("start", { "sandbox.handle": handle }, async (span) => {
+    return taking(handle, "being started", () => op("start", { "sandbox.handle": handle }, async (span) => {
       await ensureHost()
       // Still waiting for its turn to be paused: it never stopped. Before the lock, which its pause holds until then.
       const given = giveUpPause(reg().vms[handle])
@@ -193,14 +185,18 @@ export const engine: Engine = {
         await stopVmm(handle) // a process left over (the daemon died mid-operation)
         // The panic's pause went with that process: left here, the next look would take the new one for paused.
         vm.frozenAt = undefined
+        // What an update left waiting goes with a boot, never with a RAM: that one only loads as the box was.
+        // Read once: an update that comes from here on was not looked at, and waits for the next boot.
+        const waiting = pendingOf(vm)
+        const next = canLoad(vm.snapshot) && sameKernel(vm.snapshot!) ? vm : nextOf(vm)
         // After it: a leftover VMM of this very box would count against it.
-        await assertMemoryRoom(vm.size, handle, specOf(vm).memMib, { labels: vm.labels, returns: true })
+        await assertStarts(vm, next)
         // A box made before system disks went by size (§ 4.12) still has 10 GB: grown to its size's
         // now (sparse, never shrunk) — its ext4 follows at the agent's hello (§ 16).
         // Not a reason to refuse the start (the box boots on the disk it has): said, and on.
-        await growTo(ds.root(handle), rootSizeOf(vm)).then(
-          (grew) => grew && console.log(`[firecracker] ${handle}: system disk grown to ${rootSizeOf(vm)}`),
-          (err) => console.warn(`[firecracker] ${handle}: system disk not grown to ${rootSizeOf(vm)} (${err instanceof Error ? err.message : err}) — started on the one it has`),
+        await growTo(ds.root(handle), rootSizeOf(next)).then(
+          (grew) => grew && console.log(`[firecracker] ${handle}: system disk grown to ${rootSizeOf(next)}`),
+          (err) => console.warn(`[firecracker] ${handle}: system disk not grown to ${rootSizeOf(next)} (${err instanceof Error ? err.message : err}) — started on the one it has`),
         )
         let how = "booted from disk"
         if (canLoad(vm.snapshot) && !sameKernel(vm.snapshot!)) {
@@ -223,7 +219,8 @@ export const engine: Engine = {
         if (how === "RAM loaded") vm.timings = { ...vm.timings, startWarmMs: ms(t0) }
         else {
           vm.snapshot = undefined
-          await coldBoot(vm)
+          // Its room was asked for the memory it was to load into.
+          await (next === vm ? bootLate(vm) : bootWith(vm, waiting))
           vm.timings = { ...vm.timings, startColdMs: ms(t0) }
         }
         vm.state = "running"
@@ -234,7 +231,7 @@ export const engine: Engine = {
         span.setAttribute("sandbox.start.how", how)
         console.log(`[firecracker] ${handle} started in ${ms(t0)} ms (${how})`)
       })
-    })
+    }))
   },
 
   // Both answer at once and finish on their own: writing the RAM, or a guest shutting down, takes
@@ -242,6 +239,13 @@ export const engine: Engine = {
   stop({ handle }) {
     return op("stop", { "sandbox.handle": handle }, async () => {
       const vm = vmOf(handle)
+      // Being restarted: it ends stopped, whichever half that is in, and what it was restarted for waits for its next start.
+      const restart = restartOf(vm)
+      if (restart) {
+        restart.thenStop = true
+        save()
+        return {}
+      }
       await settleIfDead(vm)
       // Killed: already down — a stop asked for says it is just stopped now, no more an error.
       if (vm.died) {
@@ -265,7 +269,7 @@ export const engine: Engine = {
   pause({ handle }) {
     return op("pause", { "sandbox.handle": handle }, async () => {
       const vm = vmOf(handle)
-      if (vm.state === "stopping") throw new SandboxError(`already ${vm.stopKind === "stop" ? "stopping" : "pausing"}`, "invalid")
+      if (vm.state === "stopping") throw new SandboxError(`already ${restartOf(vm) ? "restarting" : vm.stopKind === "stop" ? "stopping" : "pausing"}`, "invalid")
       // Its VMM gone (now, or found so since): no RAM left to keep — down already, nothing to pause.
       if ((await settleIfDead(vm)) || (vm.state === "stopped" && (vm.died || vm.stoppedWhy))) return {}
       if (vm.state !== "running") throw new SandboxError(`cannot pause a sandbox that is ${vm.state}`, "invalid")
@@ -273,6 +277,24 @@ export const engine: Engine = {
       vm.stopKind = "pause"
       save()
       return finishLater(vm, "sandbox.pause")
+    })
+  },
+
+  restart({ handle, dropMemory, dryRun }) {
+    return op("restart", { "sandbox.handle": handle, "sandbox.drop_memory": dropMemory === true, ...(dryRun ? { "sandbox.dry_run": true } : {}) }, async () => {
+      await ensureHost()
+      const done = await restartVm(handle, dropMemory === true, isDry(dryRun))
+      if (done !== "start") return done
+      await engine.start({ handle })
+      return { restarting: false }
+    })
+  },
+
+  update(input) {
+    const about = { "sandbox.handle": input.handle, "sandbox.update.apply": String(input.apply), ...(input.dryRun ? { "sandbox.dry_run": true } : {}), ...(input.size ? { "sandbox.size": String(input.size) } : {}), ...resourceAttrs(input.resources), ...(input.env && typeof input.env === "object" ? { "sandbox.update.env": Object.keys(input.env).join(",") } : {}) }
+    return op("update", about, async () => {
+      await ensureHost()
+      return updateVm(input)
     })
   },
 
@@ -299,6 +321,7 @@ export const engine: Engine = {
       const vm = vmOf(handle)
       if (vm.state === "destroying") throw new SandboxError("being destroyed", "invalid")
       const extra = bootExtraOf(vm, script)
+      bootExtraOf(nextOf(vm), script)
       if (extra) vm.bootExtra = extra
       else delete vm.bootExtra
       save()
@@ -337,6 +360,8 @@ export const engine: Engine = {
         }
         const first = vm.originalBootstrap ?? vm.bootstrap
         const next = input.original ? first : bootstrapFor(vm, input.bootstrap)
+        // With the env that waits for the same boot too.
+        if (!input.original) bootstrapFor(nextOf(vm), input.bootstrap)
         if (next === vm.bootstrap) return answer(vm)
         // Brought back without the check, the registry would say it is done while the box still runs the other.
         if (next === first && starts === undefined) throw new SandboxError("this is the bootstrap of the sandbox's create: bring it back with `original: true` and `starts`", "invalid")
@@ -354,10 +379,13 @@ export const engine: Engine = {
     const vm = reg().vms[handle]
     if (!vm) return { state: "missing" }
     if (vm.state === "destroying") return vm.error ? { state: "error", detail: vm.error } : { state: "missing", detail: "being destroyed" }
-    const extra = { timings: vm.timings, starts: vm.starts ?? 0, ram: canLoad(vm.snapshot) ? ("saved" as const) : ("none" as const), ...(vm.volumes ? { volumes: vm.volumes.map(({ name, sizeGb, mount, persist }) => ({ name, size: sizeGb, mount, persist })) } : {}) }
+    const extra = { timings: vm.timings, starts: vm.starts ?? 0, ram: canLoad(vm.snapshot) ? ("saved" as const) : ("none" as const), ...(vm.volumes ? { volumes: vm.volumes.map(({ name, sizeGb, mount, persist }) => ({ name, size: sizeGb, mount, persist })) } : {}), ...updateView(vm) }
     if (vm.state === "creating") return { state: "creating", detail: vm.step ?? "creating", ...extra }
     if (vm.state === "error") return { state: "error", detail: vm.error, ...extra }
     if (vm.state === "stopping") {
+      // `stopped` for who reads the state alone: what was asked is not in service yet.
+      const restart = restartOf(vm)
+      if (restart && !restart.thenStop) return { state: "stopped", transition: "restarting", detail: "restarting…", ...extra }
       return vm.stopKind === "stop"
         ? { state: "stopped", transition: "stopping", detail: "shutting down…", ...extra }
         : { state: "stopped", transition: "pausing", detail: "saving memory…", ...extra }
@@ -517,11 +545,7 @@ export const engine: Engine = {
         // Everything checked first (the size, never a shrink, the pool), then grown.
         let dataset: string | undefined
         if (disk != null && gb != null) {
-          dataset = growable(vm, disk)
-          if (!dataset) throw new SandboxError(`no disk named ${disk} on this sandbox (root${(vm.volumes ?? [{ name: "workspace" }]).map((v) => `, ${v.name}`).join("")})`, "invalid")
-          const max = disk === "root" ? maxDiskGb().root : maxDiskGb().ws
-          if (!Number.isInteger(gb) || gb < 1 || gb > max) throw new SandboxError(`a disk of ${gb} GB: between 1 and ${max} GB`, "invalid")
-          if ((await volsizeOf(dataset)) > gb * GIB) throw new SandboxError(`${disk} is larger than ${gb} GB already: disks only grow`, "invalid")
+          dataset = await diskToGrow(vm, disk, gb)
         }
         if (dataset) await assertPoolRoom({ grow: true })
         const running = vm.state === "running" && (await unitActive(handle))
@@ -533,10 +557,7 @@ export const engine: Engine = {
           // grow a previous call made may never have reached it (the call is safe to repeat).
           if (running) await refreshDrives(handle, vm)
         }
-        const gbOf = async (d: string) => Math.round((await volsizeOf(d)) / GIB)
-        const disks: Record<string, number> = { root: await gbOf(ds.root(handle)) }
-        for (const v of vm.volumes ?? [{ name: "workspace" }]) disks[v.name] = await gbOf(volDataset(vm.sandboxId, v.name))
-        return { disks, changed, running, resizeInGuest: running }
+        return { disks: await sizesOf(vm), changed, running, resizeInGuest: running }
       })
     })
   },
@@ -635,7 +656,7 @@ export const engine: Engine = {
     return op("archive", { "sandbox.handle": handle }, async () => {
       await ensureHost()
       assertLegacyDisks(vmOf(handle), "archive")
-      return serial(handle, () => archiveVm(vmOf(handle), targets))
+      return taking(handle, "being archived", () => serial(handle, () => archiveVm(vmOf(handle), targets)))
     })
   },
 
