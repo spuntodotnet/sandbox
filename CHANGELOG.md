@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.12
 
 - **A build that could not be fetched from its bucket, or sent there, says why.** When `zfs receive` stopped, its log said `write EPIPE` or
   `aborted`: it now says what `zfs` said. A download cut short is said as such.
