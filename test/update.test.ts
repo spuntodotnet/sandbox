@@ -61,7 +61,7 @@ vi.mock("node:child_process", async (orig) => {
     const answer = () => setImmediate(() => cb(fail ? new Error(`${line} failed`) : null, out, ""))
     if (first) void first.finally(answer)
     else answer()
-    return { stdin: { end() {} } }
+    return { stdin: { on() {}, end() {} } }
   }
   return { ...(await orig<typeof import("node:child_process")>()), execFile }
 })

@@ -253,7 +253,7 @@ vi.mock("node:child_process", async (orig) => {
     }
     const busy = cmd === "zfs" && args[0] === "destroy" && host.busy.has(last)
     const answer = () => setImmediate(() => cb(fail ? new Error(`${line} failed`) : null, out, fail ? errOut || (busy ? "cannot unmount: target is busy" : "inactive") : ""))
-    const child = { stdin: { end() {} }, killed: false, kill: () => {} } as { stdin: { end(): void }; killed: boolean; kill(): void }
+    const child = { stdin: { on() {}, end() {} }, killed: false, kill: () => {} } as { stdin: { on(): void; end(): void }; killed: boolean; kill(): void }
     const gate = host.destroyGate
     if (cmd === "fallocate" && host.digShrinks > 0) {
       host.digShrinks--
