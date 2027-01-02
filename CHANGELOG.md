@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **An export to a bucket gets over a connection that stands still.** S3 says so with a 400 (`RequestTimeout`), which was taken for a
+  refusal: the export ended at once. Such a part is now sent again.
+  - So is a part whose connection takes nothing for 3 s, or that has no answer 30 s after its last byte. Both waited 5 minutes.
+    From the sixth attempt at a part, 20 s and 60 s: the network may simply be slow.
+  - Always by a new connection, for up to 10 minutes a part, where three attempts within seconds were all. About 90 s when no connection
+    can be made at all.
+  - Exports and imports go by IPv4 when the bucket has an IPv4 address, by IPv6 only when it has none: uploads over IPv6 stalled on one
+    provider's network, where IPv4 did not.
+  - The error says which disk, and how much of the part was given to the kernel in how long. The journal has a line for each attempt that
+    failed, with the bucket's IP address too, and whether the connection was new or reused.
+
 ## 0.8.10
 
 - **A copy of a sandbox's disks can be sent to an S3 bucket, and a sandbox made from it, on another machine too**

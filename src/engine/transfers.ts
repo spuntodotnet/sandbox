@@ -267,12 +267,14 @@ export async function exportTemplate({ ref, targets }: { ref: string; targets: R
   const trace = background("sandbox.export_template", { "sandbox.template.ref": ref })
   start("export", ref, trace, () => (st.state === "done" ? { outcome: "ready" } : { outcome: "error", detail: st.error }), async (me) => {
     const t0 = performance.now()
+    let disk = ""
     try {
       for (const name of names) {
+        disk = name
         const d = st.disks[name]!
         st.state = d.state = "uploading"
         save()
-        const sent = await sendDisk(ds.tpl(ref, partOf(name)), to.get(name)!, me.abort.signal, (n) => (d.bytes = n))
+        const sent = await sendDisk(ds.tpl(ref, partOf(name)), to.get(name)!, me.abort.signal, (n) => (d.bytes = n), (line) => console.warn(`[firecracker] export of ${ref}: disk ${name}, ${line}`))
         Object.assign(d, { ...sent, state: "done" })
         save()
       }
@@ -280,7 +282,7 @@ export async function exportTemplate({ ref, targets }: { ref: string; targets: R
       save()
       console.log(`[firecracker] ${ref} exported in ${ms(t0)} ms: ${names.map((n) => `${n} ${humanBytes(st.disks[n]!.bytes)}`).join(", ")}`)
     } catch (err) {
-      endExport(st, said(err))
+      endExport(st, `disk ${disk}: ${said(err)}`)
       save()
       console.error(`[firecracker] export of ${ref} failed: ${st.error}`)
     }
@@ -288,12 +290,12 @@ export async function exportTemplate({ ref, targets }: { ref: string; targets: R
   return { format: manifest.format, manifest, ...asyncTrace(trace.traceId) }
 }
 
-async function sendDisk(dataset: string, target: WriteTarget, signal: AbortSignal, onBytes: (n: number) => void) {
+async function sendDisk(dataset: string, target: WriteTarget, signal: AbortSignal, onBytes: (n: number) => void, onFailed: (line: string) => void) {
   // Full, not an increment: the machine that reads it may never have seen what it is a clone of.
   const child = spawnChild("zfs", ["send", `${dataset}@ready`], { stdio: ["ignore", "pipe", "pipe"] })
   const done = exited(child, "zfs send")
   try {
-    return await sendObject(child.stdout!, done, target, { mbPerS: transferRate(), signal, onBytes })
+    return await sendObject(child.stdout!, done, target, { mbPerS: transferRate(), signal, onBytes, onFailed })
   } finally {
     // Whatever stopped it: nothing of it is left running.
     child.kill("SIGKILL")

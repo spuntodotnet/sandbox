@@ -60,22 +60,51 @@ class Pending {
 }
 const sizeOfAll = (chunks: Buffer[]) => chunks.reduce((n, c) => n + c.length, 0)
 
-/** A `PUT` of these bytes: its answer. */
-export type Put = (url: string, body: Buffer[], headers?: Record<string, string>) => Promise<Response>
+/** A `PUT` of these bytes: its answer. `attempt`: 1, then more when the same part is sent again. */
+export type Put = (url: string, body: Buffer[], headers?: Record<string, string>, attempt?: number) => Promise<Response>
+/** When a part is sent again. */
+export type Again = {
+  signal?: AbortSignal
+  /** How long to wait after this attempt, undefined to give up. `tookMs`: the attempt; `sinceMs`: since the part first failed. */
+  wait(attempt: number, tookMs: number, sinceMs: number): number | undefined
+  /** Each attempt that failed, the last one too. */
+  failed?(what: string, err: unknown, waitMs: number | undefined): void
+}
+const THREE_TIMES: Again = { wait: (attempt) => (attempt < 3 ? attempt * 1000 : undefined) }
 const fetched: Put = (url, body, headers) => fetch(url, { method: "PUT", headers, body: new Uint8Array(Buffer.concat(body)) })
 
-async function retried<T>(what: string, fn: () => Promise<T>): Promise<T> {
+/** `ms`, or less when `signal` says stop. */
+const pause = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal?.aborted) return resolve()
+    const over = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener("abort", over)
+      resolve()
+    }
+    const timer = setTimeout(over, ms)
+    signal?.addEventListener("abort", over, { once: true })
+  })
+
+async function retried<T>(what: string, again: Again, fn: (attempt: number) => Promise<T>): Promise<T> {
   let last: unknown
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  let firstFailed: number | undefined
+  let attempt = 0
+  while (!again.signal?.aborted) {
+    const t0 = performance.now()
     try {
-      return await fn()
+      return await fn(++attempt)
     } catch (err) {
       last = err
-      if ((err as { permanent?: boolean }).permanent) break
-      await new Promise((r) => setTimeout(r, attempt * 1000))
+      const now = performance.now()
+      firstFailed ??= now
+      const wait = (err as { permanent?: boolean }).permanent ? undefined : again.wait(attempt, now - t0, now - firstFailed)
+      if (!again.signal?.aborted) again.failed?.(what, err, wait)
+      if (wait === undefined) break
+      await pause(wait, again.signal)
     }
   }
-  const message = `${what}: ${last instanceof Error ? last.message : String(last)}`
+  const message = `${what}: ${last instanceof Error ? last.message : String(last)}${attempt > 1 ? ` (tried ${attempt} times)` : ""}`
   // Ours stays ours: whoever shows no other error's words (`said`) can tell.
   throw last instanceof SandboxError ? new SandboxError(message, last.code) : new Error(message)
 }
@@ -83,8 +112,8 @@ async function retried<T>(what: string, fn: () => Promise<T>): Promise<T> {
 const refused = (what: string, res: Response, body: string) =>
   Object.assign(new Error(`${what} refused: HTTP ${res.status} ${body.slice(0, 300)}`), { permanent: res.status < 500 })
 
-/** Upload a stream into a write target. `onBytes`: the bytes sent so far, as they go. `send`: what makes each request, and may refuse its answer. */
-export async function upload(source: AsyncIterable<Buffer>, target: WriteTarget, onBytes: (n: number) => void = () => {}, send: Put = fetched): Promise<Uploaded> {
+/** Upload a stream into a write target. `onBytes`: the bytes sent so far, as they go. `send`: what makes each request, and may refuse its answer. `again`: when a part is sent again. */
+export async function upload(source: AsyncIterable<Buffer>, target: WriteTarget, onBytes: (n: number) => void = () => {}, send: Put = fetched, again: Again = THREE_TIMES): Promise<Uploaded> {
   const buf = new Pending()
   let sent = 0
   if (target.kind === "multipart") {
@@ -94,11 +123,12 @@ export async function upload(source: AsyncIterable<Buffer>, target: WriteTarget,
       const url = target.parts[partNumber - 1]
       if (!url) throw Object.assign(new SandboxError(`the stream is larger than one upload allows (${target.parts.length} parts × ${Math.round(target.partSize / 1024 ** 2)} MiB)`), { permanent: true })
       // A part is idempotent (same number, same bytes): a transient failure is retried.
-      const etag = await retried(`part ${partNumber}`, async () => {
-        const res = await send(url, body)
+      const etag = await retried(`part ${partNumber}`, again, async (attempt) => {
+        const res = await send(url, body, undefined, attempt)
         if (!res.ok) throw refused(`part ${partNumber}`, res, await res.text().catch(() => ""))
         const tag = res.headers.get("etag")
-        if (!tag) throw new SandboxError("no ETag in the part response")
+        // It took the part, and would answer the same again.
+        if (!tag) throw Object.assign(new SandboxError("no ETag in the part response"), { permanent: true })
         return tag
       })
       parts.push({ partNumber, etag })
