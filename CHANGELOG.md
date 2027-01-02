@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.11
 
 - **An export to a bucket gets over a connection that stands still.** S3 says so with a 400 (`RequestTimeout`), which was taken for a
   refusal: the export ended at once. Such a part is now sent again.
@@ -9,7 +9,8 @@
   - Always by a new connection, for up to 10 minutes a part, where three attempts within seconds were all. About 90 s when no connection
     can be made at all.
   - Exports and imports go by IPv4 when the bucket has an IPv4 address, by IPv6 only when it has none: uploads over IPv6 stalled on one
-    provider's network, where IPv4 did not.
+    provider's network, where IPv4 did not. A machine with no way out by IPv4 can no longer reach a bucket that has
+    both kinds of address.
   - The error says which disk, and how much of the part was given to the kernel in how long. The journal has a line for each attempt that
     failed, with the bucket's IP address too, and whether the connection was new or reused.
 
