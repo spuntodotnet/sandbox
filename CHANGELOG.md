@@ -9,7 +9,9 @@
   changed or not a disk never makes a snapshot, and leaves nothing behind.
   - `disks` of a snapshot of the disks says what each can take once sent (`maxBytes`): how many parts to sign.
   - `SPUNTO_FC_TRANSFER_MB_S` bounds what an export reads and an import writes a second (50 MB by default, `0` for no limit).
-  - The local copy stays until it is deleted. Deleted right after a create from it, the create has its disks all the same.
+  - A sandbox made `from` an import that is not there, or not whole, is refused (`not_found`): never the plain image in its place.
+  - The local copy stays until it is deleted. Deleted right after a create from it, the create has its disks all the same. The source's own
+    snapshot goes with the copy and the last sandbox made from it: it stayed for good when the sandboxes outlived the copy.
 - **A sandbox that dies as it starts is said dead, at once.** A call that waits for it (create, `start`, `fork`, `restart`, `update`)
   answers 502 with the reason within a few seconds. It waited for the agent to the end, 2 minutes (15 for a create or a
   fork), and a `restart` or an `update` could answer 200 for a sandbox already `stopped`.

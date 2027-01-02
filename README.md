@@ -93,9 +93,12 @@ disk, LVM or md under it, not ZFS), the second by stopping and restarting the co
 ## How fast a copy goes to a bucket and back
 
 An export (`POST /v1/snapshots/{id}/export`) reads the pool of every box, an import writes into it. `SPUNTO_FC_TRANSFER_MB_S` (default
-50) bounds each of them, in MB a second of the disk itself, before compression, so that the other boxes do not wait for their
-disks: 50 MB/s is 20 s per GB used, however little of it travels. `0` removes the limit. One export and one import go at a time on
-a machine, the next ones wait for their turn: count it in how long the signed addresses must last.
+50) bounds each of them, in MB a second of the disk's own bytes: before the object's compression, and the pool's. So 50 MB/s is 20 s
+per GB of data in the sandbox, however little of it travels. `0` removes the limit: an import then makes the other boxes wait for
+their disks. One export and one import go at a time on a machine, the next ones wait for their turn: count it in how long the signed
+addresses must last.
+
+An export keeps a part and a little more in the daemon's memory: 64 MiB parts took it 175 MiB, 512 MiB parts 660.
 
 An import is refused (`capacity`) when its disks would not fit above what the machine keeps free, and stopped if the pool gets there
 meanwhile.
