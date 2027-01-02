@@ -58,16 +58,22 @@ export async function agentRequest(handle: string, sandboxId: string, hello: Hel
   }
 }
 
-/** Wait until a box's agent answers (`info`), up to `timeoutMs`: a box just booted starts it within a second or two. */
-export async function waitAgent(handle: string, sandboxId: string, timeoutMs = 60_000): Promise<Exit> {
+/** Wait until a box's agent answers (`info`), up to `timeoutMs`: a box just booted starts it within a second or two. `signal`: no longer waited for. */
+export async function waitAgent(handle: string, sandboxId: string, timeoutMs = 60_000, signal?: AbortSignal): Promise<Exit> {
   const end = Date.now() + timeoutMs
   let last: unknown
-  while (Date.now() < end) {
+  while (Date.now() < end && !signal?.aborted) {
+    let stream: Duplex | undefined
+    const hangUp = () => void stream?.destroy()
+    signal?.addEventListener("abort", hangUp)
     try {
-      return await agentRequest(handle, sandboxId, { op: "info" })
+      stream = dialAgent(handle)
+      return await agentRequest(handle, sandboxId, { op: "info" }, {}, stream)
     } catch (err) {
       last = err
       await new Promise((r) => setTimeout(r, 150))
+    } finally {
+      signal?.removeEventListener("abort", hangUp)
     }
   }
   throw Object.assign(new Error(`the sandbox's agent did not answer within ${Math.round(timeoutMs / 1000)} s (${last instanceof Error ? last.message : last}) — sbx logs <sandbox> shows its console`), { code: "upstream" })

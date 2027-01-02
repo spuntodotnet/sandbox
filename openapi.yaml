@@ -339,9 +339,9 @@ paths:
         `dryRun` only looks: to know before its programs are told to stop, say.
         With `wait=false`, follow `transition` (`restarting`), then look at `updateFailed`: `running` alone does not say it took.
 
-        A kernel that dies after its microVM started, or an agent that does not start, is not in `updateFailed`. The call
-        answers 502, after 2 minutes at most; rarely 200 with `state` `stopped`, when it died at once. Look at `state`, then run
-        a command in it.
+        What fails after its microVM started is not in `updateFailed`. Its kernel dead, or its microVM killed: 502 within a second
+        or two, which says why, and `state` is `stopped` or `error`. Its agent alone missing: 502 after 2 minutes, `state` stays
+        `running`, but no command reaches it. 200 with `state` `stopped`: someone stopped or paused it meanwhile.
       requestBody:
         content:
           application/json:
@@ -401,9 +401,10 @@ paths:
         without `dropMemory`, `next-boot` aside.
 
         That only covers a microVM that does not start. One that starts, then whose kernel dies or whose agent does not
-        answer (a `PATH` or an `LD_PRELOAD` that breaks its programs), keeps its new settings: 502 after 2 minutes at most, no
-        `updateFailed`. Its kernel dead, `state` is `stopped` or `error`: start it. Its agent alone missing, `state` stays
-        `running`: another update that takes the variable away (`null`) brings it back, its files kept.
+        answer (a `PATH` or an `LD_PRELOAD` that breaks its programs), keeps its new settings: 502, no `updateFailed`. Its kernel
+        dead: within a second or two, and `state` is `stopped` or `error`: start it. Its agent alone missing: after 2 minutes, and
+        `state` stays `running`: another update that takes the variable away (`null`) brings it back, its files kept.
+        200 with `state` `stopped`, for one that ran: someone stopped or paused it meanwhile.
       requestBody:
         content:
           application/json:

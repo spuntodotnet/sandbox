@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **A sandbox that dies as it starts is said dead, at once.** A call that waits for it (create, `start`, `fork`, `restart`, `update`)
+  answers 502 with the reason within a few seconds. It waited for the agent to the end, 2 minutes (15 for a create or a
+  fork), and a `restart` or an `update` could answer 200 for a sandbox already `stopped`.
+  - Stopped or paused by someone during a `restart` or an `update`: 200 and `state` `stopped`, before its agent answers too.
+  - Its agent alone missing, its kernel alive: waited for as before.
+
 ## 0.8.9
 
 - **`POST /v1/sandboxes?wait=false` answers at once**, as the docs said and as `start`, `stop`, `pause` and `fork` do. Only
