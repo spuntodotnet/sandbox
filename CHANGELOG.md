@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.10
 
 - **A copy of a sandbox's disks can be sent to an S3 bucket, and a sandbox made from it, on another machine too**
   (`POST /v1/snapshots/{id}/export`, `GET` the same, `POST /v1/snapshots/import`, `snapshots.export`, `sbx snapshots export`,
