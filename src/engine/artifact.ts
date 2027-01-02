@@ -9,7 +9,7 @@
 
 import http from "node:http"
 import https from "node:https"
-import { Readable, Transform } from "node:stream"
+import { Readable, Transform, type Writable } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import zlib from "node:zlib"
 import { SandboxError, type ReadTarget, type WriteTarget } from "./types"
@@ -109,8 +109,32 @@ async function retried<T>(what: string, again: Again, fn: (attempt: number) => P
   throw last instanceof SandboxError ? new SandboxError(message, last.code) : new Error(message)
 }
 
-const refused = (what: string, res: Response, body: string) =>
-  Object.assign(new Error(`${what} refused: HTTP ${res.status} ${body.slice(0, 300)}`), { permanent: res.status < 500 })
+export const MAX_ERROR_BODY = 64 * 1024
+/** S3's `<Code>` in the first bytes of a refusal. Nothing else of it is ever said: the address may lead to a service whose words are not for whoever reads the error. */
+export async function codeOf(body: AsyncIterable<Uint8Array> | null): Promise<string | undefined> {
+  let text = ""
+  try {
+    if (body)
+      for await (const c of body) {
+        text += Buffer.from(c).toString("latin1")
+        if (text.length >= MAX_ERROR_BODY) break
+      }
+  } catch {
+    // Cut short: the status is enough.
+  }
+  return /<Code>([A-Za-z0-9.]{1,64})<\/Code>/.exec(text)?.[1]
+}
+
+/**
+ * Worth trying again. S3 says with a 400 that the connection went quiet (`RequestTimeout`), the only code of a 4xx that the AWS SDKs
+ * all try again as it is: the others want another signature, or another request.
+ */
+export const passing = (status: number, code?: string) => status >= 500 || status === 408 || status === 429 || code === "RequestTimeout"
+
+async function refused(what: string, status: number, body: AsyncIterable<Uint8Array> | null) {
+  const code = await codeOf(body)
+  return Object.assign(new Error(`${what} refused: HTTP ${status}${code ? ` (${code})` : ""}`), { permanent: !passing(status, code) })
+}
 
 /** Upload a stream into a write target. `onBytes`: the bytes sent so far, as they go. `send`: what makes each request, and may refuse its answer. `again`: when a part is sent again. */
 export async function upload(source: AsyncIterable<Buffer>, target: WriteTarget, onBytes: (n: number) => void = () => {}, send: Put = fetched, again: Again = THREE_TIMES): Promise<Uploaded> {
@@ -125,7 +149,7 @@ export async function upload(source: AsyncIterable<Buffer>, target: WriteTarget,
       // A part is idempotent (same number, same bytes): a transient failure is retried.
       const etag = await retried(`part ${partNumber}`, again, async (attempt) => {
         const res = await send(url, body, undefined, attempt)
-        if (!res.ok) throw refused(`part ${partNumber}`, res, await res.text().catch(() => ""))
+        if (!res.ok) throw await refused(`part ${partNumber}`, res.status, res.body)
         const tag = res.headers.get("etag")
         // It took the part, and would answer the same again.
         if (!tag) throw Object.assign(new SandboxError("no ETag in the part response"), { permanent: true })
@@ -154,7 +178,7 @@ export async function upload(source: AsyncIterable<Buffer>, target: WriteTarget,
       while (buf.length >= RESUMABLE_CHUNK) {
         const body = buf.take(RESUMABLE_CHUNK)
         const res = await put(body, null)
-        if (res.status !== 308) throw refused("upload chunk", res, await res.text().catch(() => ""))
+        if (res.status !== 308) throw await refused("upload chunk", res.status, res.body)
         const kept = /bytes=0-(\d+)/.exec(res.headers.get("range") ?? "")
         const accepted = Math.max(0, (kept ? Number(kept[1]) + 1 : 0) - sent)
         sent += accepted
@@ -164,7 +188,7 @@ export async function upload(source: AsyncIterable<Buffer>, target: WriteTarget,
     }
     const body = buf.take(buf.length)
     const res = await put(body, sent + sizeOfAll(body))
-    if (res.status !== 200 && res.status !== 201) throw refused("upload completion", res, await res.text().catch(() => ""))
+    if (res.status !== 200 && res.status !== 201) throw await refused("upload completion", res.status, res.body)
     sent += sizeOfAll(body)
     onBytes(sent)
     return { bytes: sent }
@@ -193,10 +217,15 @@ export async function downloadInto(target: ReadTarget, sink: NodeJS.WritableStre
     req.on("error", reject)
   })
   if ((res.statusCode ?? 0) < 200 || (res.statusCode ?? 0) >= 300) {
-    const chunks: Buffer[] = []
-    for await (const c of res) chunks.push(c as Buffer)
-    throw new Error(`download refused: HTTP ${res.statusCode} ${Buffer.concat(chunks).toString("utf8").slice(0, 300)}`)
+    const err = await refused("download", res.statusCode ?? 0, res)
+    res.destroy()
+    throw err
   }
+  // Before the pipeline, which closes both ends whichever failed: an error here while `sink` is still open is the bucket's.
+  let cut: string | undefined
+  res.once("error", (err: NodeJS.ErrnoException) => {
+    if (!(sink as Writable).destroyed) cut = err.code ?? "unknown error"
+  })
   let read = 0
   const count = new Transform({
     transform(chunk: Buffer, _enc, cb) {
@@ -205,7 +234,11 @@ export async function downloadInto(target: ReadTarget, sink: NodeJS.WritableStre
       cb(null, chunk)
     },
   })
-  await pipeline(res, count, zlib.createZstdDecompress(), sink)
+  try {
+    await pipeline(res, count, zlib.createZstdDecompress(), sink)
+  } catch (err) {
+    throw cut ? new Error(`the download was cut short after ${read} bytes (${cut})`) : err
+  }
   return read
 }
 

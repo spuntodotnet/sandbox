@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **A build that could not be fetched from its bucket, or sent there, says why.** When `zfs receive` stopped, its log said `write EPIPE` or
+  `aborted`: it now says what `zfs` said. A download cut short is said as such.
+  - Of what a bucket answers, only the status and S3's `<Code>` are in an error or a log, never the first words of its body.
+  - A part of a build that S3 refuses with `RequestTimeout` (a 400) is sent again, as after a 408, a 429 or a 500.
+
 ## 0.8.11
 
 - **An export to a bucket gets over a connection that stands still.** S3 says so with a 400 (`RequestTimeout`), which was taken for a

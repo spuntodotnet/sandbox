@@ -102,6 +102,16 @@ export function exited(child: ChildProcess, what: string): Promise<void> {
   return done
 }
 
+/**
+ * What made a transfer into a command fail. One that ended first leaves only a closed pipe to see here: why is its own to say. `err`
+ * must not be the bucket's doing: a command cut off from its input fails too, for that.
+ */
+export async function whyFailed(done: Promise<void>, err: unknown): Promise<unknown> {
+  if (!/^(EPIPE|ECONNRESET|ABORT_ERR|ERR_STREAM_(PREMATURE_CLOSE|DESTROYED|UNABLE_TO_PIPE))$/.test(String((err as { code?: unknown } | null)?.code))) return err
+  const own = done.then(() => undefined, (e: unknown) => e)
+  return (await Promise.race([own, new Promise<undefined>((r) => void setTimeout(() => r(undefined), 2_000).unref())])) ?? err
+}
+
 /** Exports to the org's bucket in flight or done (RFC 0041 § 4.3), by build ref. Lost with a restart: the platform asks again. */
 export const exportsByRef = new Map<string, ExportStatus>()
 
@@ -127,9 +137,10 @@ export const fetchBuild = stepOf("build.fetch", (b: Build) => ({ "sandbox.build.
       }
     })
   } catch (err) {
+    const why = await whyFailed(done, err)
     child.kill()
     await done.catch(() => {})
-    throw err
+    throw why
   }
   await done
   if (!(await ok(run("zfs", ["list", "-H", "-t", "snapshot", `${ds.build(b.ref)}@ready`])))) throw new SandboxError("the stream had no @ready snapshot")

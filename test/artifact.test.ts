@@ -82,6 +82,38 @@ describe("build artifacts (RFC 0041 § 4)", () => {
     expect(Buffer.concat(out).equals(data)).toBe(true)
   })
 
+  it("says of a refused upload its status and S3's code, never the words of what answered", async () => {
+    const secret = "the metadata of 169.254.169.254: s3cr3t"
+    const answers: [number, string][] = []
+    const asked: string[] = []
+    const server = createServer((req, res) => {
+      req.resume().on("end", () => {
+        asked.push(req.url!)
+        const [status, body] = answers.length > 1 ? answers.shift()! : answers[0]!
+        res.writeHead(status, { etag: '"e"' }).end(body)
+      })
+    })
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r))
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/part`
+    const multipart = { kind: "multipart" as const, uploadId: "u", partSize: 1000, parts: [url] }
+    const send = (target: Parameters<typeof upload>[1], ...said: [number, string][]) => {
+      answers.splice(0, Infinity, ...said)
+      asked.length = 0
+      return upload(chunks(bytes(500), 500), target).then(() => "done", (e: Error) => e.message)
+    }
+    try {
+      expect(await send(multipart, [404, secret])).toBe("part 1: part 1 refused: HTTP 404")
+      expect(await send(multipart, [403, `<Error><Code>AccessDenied</Code><Message>${secret}</Message></Error>`])).toBe("part 1: part 1 refused: HTTP 403 (AccessDenied)")
+      expect(asked).toHaveLength(1)
+      expect(await send({ kind: "resumable", url }, [500, secret])).toBe("upload completion refused: HTTP 500")
+      // S3 heard nothing for a while: a 400, and the part is sent again.
+      expect(await send(multipart, [400, "<Error><Code>RequestTimeout</Code></Error>"], [200, ""])).toBe("done")
+      expect(asked).toHaveLength(2)
+    } finally {
+      server.close()
+    }
+  })
+
   it("says why a download was refused", async () => {
     await expect(downloadInto({ url: `${base}/nothing` }, new Writable({ write: (_c, _e, cb) => cb() }))).rejects.toThrow(/HTTP 404/)
   })
