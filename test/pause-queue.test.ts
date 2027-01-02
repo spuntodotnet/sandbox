@@ -5,11 +5,13 @@ import { PAUSE_WAIT_MAX_MS, hurry, inTurn, isWaiting, isWriting, leave } from ".
 function pause(handle: string, log: string[]) {
   let end!: (err?: Error) => void
   const writing = new Promise<void>((ok, no) => (end = (err) => (err ? no(err) : ok())))
-  const done = inTurn(handle, async () => {
+  let written!: () => void
+  const done = inTurn(handle, async (_waited, w) => {
     log.push(handle)
+    written = w
     await writing
   })
-  return { done, end }
+  return { done, end, written: () => written() }
 }
 const settle = () => vi.advanceTimersByTimeAsync(0)
 
@@ -56,6 +58,33 @@ describe("one pause at a time", () => {
     c.end()
     await c.done
     expect(log).toEqual(["a", "c"])
+  })
+
+  it("one whose RAM is written lets the next go, and is taken for neither waiting nor given up until its end; its turn is given once", async () => {
+    const log: string[] = []
+    const all = ["a", "b", "c", "d"].map((h) => pause(h, log))
+    const [a, b, c, d] = all as [(typeof all)[0], (typeof all)[0], (typeof all)[0], (typeof all)[0]]
+    await settle()
+    a.written()
+    expect([isWriting("a"), isWaiting("a"), isWriting("b"), isWaiting("c")]).toEqual([true, false, true, true])
+    a.written()
+    await settle()
+    expect(log).toEqual(["a", "b"])
+    // A refused start: what ends writes no more, so a second one may be written beside `b`.
+    expect(hurry()).toMatch(/2 pauses waiting to free theirs, the next one goes now/)
+    await settle()
+    expect(hurry()).toMatch(/1 pause waiting to free theirs, 2 being written already/)
+    a.end(new Error("sync"))
+    await expect(a.done).rejects.toThrow("sync")
+    expect(isWriting("a")).toBe(false)
+    expect(log).toEqual(["a", "b", "c"])
+    b.written()
+    c.written()
+    await settle()
+    expect(log).toEqual(["a", "b", "c", "d"])
+    for (const p of [b, c, d]) p.end()
+    await Promise.all([b.done, c.done, d.done])
+    expect(["b", "c", "d"].some(isWriting)).toBe(false)
   })
 
   it("waits 10 minutes at most, and says so", async () => {
