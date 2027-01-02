@@ -12,6 +12,7 @@ import https from "node:https"
 import { Readable, Transform, type Writable } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import zlib from "node:zlib"
+import { SILENCE_MS, way } from "./bucket-address"
 import { SandboxError, type ReadTarget, type WriteTarget } from "./types"
 
 /** GCS wants chunks in multiples of 256 KiB; 32 MiB like an S3 part. */
@@ -71,6 +72,7 @@ export type Again = {
   failed?(what: string, err: unknown, waitMs: number | undefined): void
 }
 const THREE_TIMES: Again = { wait: (attempt) => (attempt < 3 ? attempt * 1000 : undefined) }
+// The system picks the address: an export goes by `sender`.
 const fetched: Put = (url, body, headers) => fetch(url, { method: "PUT", headers, body: new Uint8Array(Buffer.concat(body)) })
 
 /** `ms`, or less when `signal` says stop. */
@@ -196,11 +198,11 @@ export async function upload(source: AsyncIterable<Buffer>, target: WriteTarget,
   throw new Error(`unknown upload target "${(target as { kind?: string }).kind}"`)
 }
 
-/** Compress `source` with zstd and upload it — what an export is, whatever produced the bytes. */
-export async function compressAndUpload(source: Readable, target: WriteTarget, onBytes?: (n: number) => void): Promise<Uploaded> {
+/** Compress `source` with zstd and upload it — what an export is, whatever produced the bytes. `by`: how (`sender`). */
+export async function compressAndUpload(source: Readable, target: WriteTarget, onBytes?: (n: number) => void, by?: { send: Put; again: Again }): Promise<Uploaded> {
   const zstd = zlib.createZstdCompress({ params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 } })
   source.on("error", (err) => zstd.destroy(err))
-  return upload(source.pipe(zstd), target, onBytes)
+  return upload(source.pipe(zstd), target, onBytes, by?.send, by?.again)
 }
 
 /**
@@ -213,7 +215,9 @@ export async function downloadInto(target: ReadTarget, sink: NodeJS.WritableStre
   // 2026-10-13 fetching a 588 MB build into `docker load`.
   const res = await new Promise<http.IncomingMessage>((resolve, reject) => {
     const url = new URL(target.url)
-    const req = (url.protocol === "https:" ? https : http).get(url, { headers: target.headers }, resolve)
+    let answer: http.IncomingMessage | undefined
+    const req = (url.protocol === "https:" ? https : http).get(url, { headers: target.headers, ...way(url) }, (r) => resolve((answer = r)))
+    req.setTimeout(SILENCE_MS, () => (answer ?? req).destroy(Object.assign(new Error(`the download stood still for ${SILENCE_MS / 60_000} minutes`), { code: "ETIMEDOUT" })))
     req.on("error", reject)
   })
   if ((res.statusCode ?? 0) < 200 || (res.statusCode ?? 0) >= 300) {

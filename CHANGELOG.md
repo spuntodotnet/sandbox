@@ -5,7 +5,12 @@
 - **A build that could not be fetched from its bucket, or sent there, says why.** When `zfs receive` stopped, its log said `write EPIPE` or
   `aborted`: it now says what `zfs` said. A download cut short is said as such.
   - Of what a bucket answers, only the status and S3's `<Code>` are in an error or a log, never the first words of its body.
-  - A part of a build that S3 refuses with `RequestTimeout` (a 400) is sent again, as after a 408, a 429 or a 500.
+- **A build goes to its bucket, and comes from it, by IPv4 when the bucket has an IPv4 address**, by IPv6 only when it has none, as the
+  copies of a sandbox do since 0.8.11. A machine with no way out by IPv4 can no longer reach a bucket that has both kinds of address.
+  - A part of a build that stands still, or that S3 refuses with `RequestTimeout` (a 400), a 408 or a 429, is sent again by a new connection, for up to
+    10 minutes, where three attempts within seconds were all. The journal has a line for each attempt that failed.
+  - A download that stands still for 5 minutes ends, and the build starts over from its recipe: it waited forever.
+  - An upload no longer follows a redirection.
 
 ## 0.8.11
 

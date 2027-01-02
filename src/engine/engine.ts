@@ -23,6 +23,7 @@ import { asyncTrace, background, detached, op, type Outcome } from "./trace"
 import { assertStarts, bootLate, bootWith, isDry, nextOf, pendingOf, restartOf, restartVm, sizesOf, updateVm, updateView } from "./update"
 import { boxUsage } from "./usage"
 import { clearDisks, clonesMade, dropReady, exportTemplate, holdTemplate, importDetail, importTemplate, isImport, leavingTemplates, readyOf, settleTransfers, stopTransfers, templateDisks, templateExportStatus } from "./transfers"
+import { sender } from "./transfer-io"
 import { bootExtraOf, bootstrapFor, fc, loadSnapshot, refreshDrives, settleIfDead, stopVmm, unitActive, unitOf } from "./vmm"
 import { hasten, limitScratch } from "./throttle"
 import { checkVolumes, singleDisk, singleDiskDefault, workspaceOnly, diskToGrow, tplPart, volParent } from "./volumes"
@@ -499,7 +500,8 @@ export const engine: Engine = {
         const done = exited(child, "zfs send")
         let up: Awaited<ReturnType<typeof compressAndUpload>>
         try {
-          up = await compressAndUpload(child.stdout!, target, (n) => (st.bytes = n))
+          const by = sender(target, { signal: new AbortController().signal, onFailed: (line) => console.warn(`[firecracker] export of ${ref}: ${line}`) })
+          up = await compressAndUpload(child.stdout!, target, (n) => (st.bytes = n), by)
         } catch (err) {
           // The bucket refused half-way: `zfs send` would wait on a full pipe forever.
           child.kill()
