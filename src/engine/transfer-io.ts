@@ -4,7 +4,7 @@ import https from "node:https"
 import { Readable, Transform, Writable, type TransformCallback } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import zlib from "node:zlib"
-import { upload, type Uploaded } from "./artifact"
+import { upload, type Put, type Uploaded } from "./artifact"
 import { SandboxError, type ImportSource, type WriteTarget } from "./types"
 
 // ── A disk's bytes, to a bucket and back ────────────────────────────────────
@@ -110,6 +110,46 @@ export class Pacer extends Transform {
   }
 }
 
+/**
+ * By `node:http`, which follows no redirection, and writes the chunks as they are: `fetch` copies a body twice, and a part may be
+ * of 512 MiB.
+ */
+function put(at: string, body: Buffer[], headers: Record<string, string> | undefined, signal: AbortSignal): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const url = new URL(at)
+    const length = body.reduce((n, c) => n + c.length, 0)
+    const req = (url.protocol === "https:" ? https : http).request(url, { method: "PUT", headers: { ...headers, "content-length": length }, signal })
+    req.setTimeout(SILENCE_MS, () => req.destroy(Object.assign(new Error("silent"), { code: "ETIMEDOUT" })))
+    let answered = false
+    req.on("error", (err) => answered || reject(err))
+    req.on("response", (res) => {
+      // A refusal may come before the whole part is sent: the rest is not.
+      answered = true
+      void (async () => {
+        const kept: Buffer[] = []
+        let n = 0
+        try {
+          for await (const c of res) if ((n += (c as Buffer).length) <= MAX_ERROR_BODY) kept.push(c as Buffer)
+        } catch {
+          // Cut short: the status is enough.
+        }
+        if (!req.writableFinished) req.destroy()
+        const h = new Headers()
+        for (const k of ["etag", "range", "location"]) if (typeof res.headers[k] === "string") h.set(k, res.headers[k])
+        const status = res.statusCode ?? 0
+        resolve(new Response(status === 204 || status === 304 ? null : Buffer.concat(kept), { status, headers: h }))
+      })().catch(reject)
+    })
+    void (async () => {
+      for (const c of body) {
+        if (answered || req.destroyed) return
+        if (!req.write(c)) await new Promise<void>((r) => (req.once("drain", r), req.once("close", r)))
+      }
+      req.end()
+    })()
+  })
+}
+
 export type Sent = Uploaded & { sha256: string }
 
 /**
@@ -134,10 +174,10 @@ export async function sendObject(source: Readable, ended: Promise<void>, target:
       yield c
     }
   }
-  const send = async (url: string, init: RequestInit) => {
+  const send: Put = async (url, body, headers) => {
     let res: Response
     try {
-      res = await fetch(url, { ...init, redirect: "manual", signal })
+      res = await put(url, body, headers, signal)
     } catch (err) {
       throw unanswered("the upload", err, signal)
     }

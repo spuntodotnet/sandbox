@@ -96,6 +96,7 @@ vi.mock("node:child_process", async (original) => {
         const source = host.pool.get(from!)!
         there().snaps = new Set([...source.snaps, ...there().snaps])
         source.snaps = new Set()
+        for (const d of host.pool.values()) if (d !== there() && d.origin?.startsWith(`${from}@`)) d.origin = d.origin.replace(from!, name)
         source.origin = there().origin!.replace(from!, name)
         there().origin = undefined
         return ""
@@ -109,6 +110,7 @@ vi.mock("node:child_process", async (original) => {
         return ""
       }
       case "destroy":
+        if ([...host.pool.values()].some((d) => (snap ? d.origin === last : d.origin?.startsWith(`${name}@`)))) throw new Error(`cannot destroy '${last}': snapshot has dependent clones`)
         if (snap) return (there(), host.pool.get(name).snaps.delete(snap), "")
         there()
         host.pool.delete(name)
@@ -750,6 +752,26 @@ describe("delete", () => {
     expect(left("imp-x1")).toEqual([])
     for (const d of ["vms/sbx-x-root", "ws/x"]) expect(pool.get(`default/spunto/${d}`)).toMatchObject({ snaps: new Set(), origin: undefined })
   })
+})
+
+it("leaves nothing of a copy once it and the boxes made from it are gone, in whatever order", async () => {
+  for (const order of [["x", "y"], ["y", "x"]]) {
+    for (const d of ["vms/sbx-a-root", "ws/a"]) pool.set(`default/spunto/${d}`, disk(Buffer.from("a")))
+    pool.get("default/spunto/vms/sbx-a-root")!.snaps = new Set(["dsk-a-1"])
+    pool.get("default/spunto/ws/a")!.snaps = new Set(["dsk-a-1"])
+    template("dsk-a-1")
+    pool.get(`${T}dsk-a-1-root`)!.origin = "default/spunto/vms/sbx-a-root@dsk-a-1"
+    pool.get(`${T}dsk-a-1-ws`)!.origin = "default/spunto/ws/a@dsk-a-1"
+    for (const id of order) await engine.create({ sandboxId: id, name: id, image: "i", bootstrap: "true", env: {}, from: "dsk-a-1" })
+    await engine.deleteTemplate({ ref: "dsk-a-1" })
+    await vi.waitFor(() => expect(Object.values(reg().vms).map((v) => v.state)).toEqual(["running", "running"]))
+    for (const id of order) {
+      await engine.destroy({ handle: `sbx-${id}` })
+      await vi.waitFor(() => expect(reg().vms[`sbx-${id}`]).toBeUndefined())
+      if (id === order[0]) expect(pool.get(`default/spunto/vms/sbx-${order[1]}-root`)).toBeTruthy()
+    }
+    expect([...pool].flatMap(([n, d]) => [n, ...[...d.snaps].map((s) => `${n}@${s}`)])).toEqual(["default/spunto", "default/spunto/vms/sbx-a-root", "default/spunto/ws/a"])
+  }
 })
 
 it("says what an object can be at most: over what real streams came to, and what zstd makes of random bytes", async () => {

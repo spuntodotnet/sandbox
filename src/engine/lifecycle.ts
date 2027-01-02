@@ -223,12 +223,16 @@ export async function createInBackground(vm: Vm, input: CreateInput, cloned: () 
 
 // ── Removal ─────────────────────────────────────────────────────────────────
 
-/** The `@frk-…` snapshots these datasets are clones of (a fork's), to drop once they are gone. */
+/**
+ * The snapshots these datasets are clones of that are of no more use once they are gone: a fork's (`@frk-…`), and a disks
+ * copy's (`@dsk-…`) once it is deleted — its delete could not drop them, boxes made from it still needed them.
+ */
 export async function forkOrigins(datasets: string[]) {
   const out: string[] = []
   for (const d of datasets) {
     const origin = (await run("zfs", ["get", "-H", "-o", "value", "origin", d]).catch(() => "")).trim()
-    if (/@frk-/.test(origin)) out.push(origin)
+    const copy = /@(dsk-.+)$/.exec(origin)?.[1]
+    if (/@frk-/.test(origin) || (copy && !reg().templates[copy])) out.push(origin)
   }
   return out
 }
